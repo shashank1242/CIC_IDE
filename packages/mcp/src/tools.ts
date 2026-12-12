@@ -33,11 +33,12 @@ export const TOOLS: ToolDef[] = [
       [
         `Project: ${r.project}`,
         `Working directory: ${r.workingDirectory}${r.isolated ? ` (isolated worktree on branch ${r.branch})` : ' (shared project folder)'}`,
+        r.setup === 'running' ? "CIC is installing this worktree's dependencies; don't install them yourself. cic_checks_run waits for it." : r.setup === 'failed' ? "Installing this worktree's dependencies failed: run cic_checks_run to see why." : '',
         `Index: ${r.snippets} snippets, ${r.links} links. Languages: ${r.languages.map((l: any) => `${l.lang} ${l.files}f`).join(', ')}`,
         r.task ? `\nYour task T-${r.task.number} [${r.task.status}] ${r.task.title}\n${r.task.body}\nSnippets in scope: ${r.task.snippetIds.join(', ') || 'none'}` : '\nNo task assigned yet.',
         `\nGalaxies (clusters of related code):\n${r.galaxies.map((g: any) => `- ${g.label} (${g.size} snippets, mostly ${g.area})`).join('\n')}`,
         `\nEntry points:\n${r.entryPoints.map((s: any) => `- ${line(s)}`).join('\n')}`,
-      ].join('\n'),
+      ].filter((l) => l !== '').join('\n'),
   },
   {
     name: 'cic_search',
@@ -162,7 +163,7 @@ export const TOOLS: ToolDef[] = [
     input: {},
     readOnly: false,
     render: (r) =>
-      `Checks ${r.status.toUpperCase()}\n` +
+      `Checks ${r.status.toUpperCase()}${r.note ? `\n${r.note}` : ''}\n` +
       r.results
         .map((c: any) => `- ${c.name} (${c.command}): ${c.timedOut ? 'TIMED OUT' : c.exitCode === 0 ? 'passed' : `failed (exit ${c.exitCode})`} in ${Math.round(c.durationMs / 1000)}s${c.exitCode === 0 ? '' : `\n${c.output.slice(-3000)}`}`)
         .join('\n'),
@@ -170,7 +171,7 @@ export const TOOLS: ToolDef[] = [
   {
     name: 'cic_verification_status',
     method: 'agent.verification_status',
-    description: 'Whether the current code was verified by checks (verified / failed / checked_then_edited / never_checked), plus suspicious patterns ("smells") in the diff such as skipped tests or deleted assertions.',
+    description: 'Whether the current code was verified by checks (verified / checks_altered = passed, but the change touched the tests or how they run, so a person must approve / failed / checked_then_edited / never_checked), plus suspicious patterns ("smells") in the diff such as skipped tests, deleted assertions or a changed test command.',
     input: { paneId: z.string().optional().describe('Pane to inspect (default: yours, or the one you review)') },
     readOnly: true,
     render: (r) =>

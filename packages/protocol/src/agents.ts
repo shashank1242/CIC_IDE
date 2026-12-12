@@ -9,6 +9,8 @@ export const AgentProfile = z.object({
   command: z.string().nullable(),
   /** CIC tools (MCP) are wired into this agent automatically. */
   cicTools: z.boolean(),
+  /** A stopped conversation can be continued (otherwise only started fresh). */
+  resume: z.boolean(),
   note: z.string().nullable(),
 });
 export type AgentProfile = z.infer<typeof AgentProfile>;
@@ -37,8 +39,33 @@ export const Pane = z.object({
   reviewTaskId: z.string().nullable(),
   /** User who started it (null for panes from before multiplayer). */
   startedBy: z.string().nullable(),
+  /** For verifier/reviewer panes: signature of the frozen copy of the work they look at. */
+  reviewSignature: z.string().nullable(),
+  /** The agent CLI's own conversation id, when CIC chose it (to resume it later). */
+  sessionId: z.string().nullable(),
+  /** How many times the agent was started in this pane. */
+  launches: z.number(),
 });
 export type Pane = z.infer<typeof Pane>;
+
+/**
+ * Things the user should know about a pane that the terminal doesn't show:
+ * its worktree being set up, and text CIC is holding back for the agent.
+ */
+export const PaneNotice = z.object({
+  paneId: z.string(),
+  projectId: z.string(),
+  setup: z.object({ state: z.enum(['running', 'ok', 'failed']), command: z.string(), output: z.string() }).nullable(),
+  delivery: z
+    .object({
+      /** Messages waiting to be given to the agent. */
+      count: z.number(),
+      /** starting: still loading. question: the agent is asking something on screen. typing: someone is typing. unsure: CIC can't tell if it is ready. */
+      reason: z.enum(['starting', 'question', 'typing', 'unsure']),
+    })
+    .nullable(),
+});
+export type PaneNotice = z.infer<typeof PaneNotice>;
 
 export const TaskStatus = z.enum(['queued', 'working', 'verifying', 'approved', 'shipped', 'cancelled']);
 export type TaskStatus = z.infer<typeof TaskStatus>;
@@ -59,6 +86,8 @@ export const Task = z.object({
   prUrl: z.string().nullable(),
   /** Name of the person who approved it (null until approved). */
   approvedBy: z.string().nullable(),
+  /** Signature of the exact code that was approved; the approval covers nothing else. */
+  approvedSignature: z.string().nullable(),
   createdBy: z.string(),
   createdAt: z.number(),
   updatedAt: z.number(),
@@ -115,8 +144,24 @@ export const PaneMethods = {
   },
   /** Stop the agent. Its worktree and branch are kept until discarded. */
   'panes.close': { params: z.object({ paneId: Id }).strict(), result: z.object({ ok: z.boolean() }) },
-  /** Remove a stopped pane, deleting its worktree and branch (the work is lost). */
-  'panes.discard': { params: z.object({ paneId: Id }).strict(), result: z.object({ ok: z.boolean() }) },
+  /** Start a stopped pane's agent again in the same folder: continue its conversation, or begin a new one (`fresh`). */
+  'panes.resume': {
+    params: z.object({
+      paneId: Id,
+      fresh: z.boolean().optional(),
+      cols: z.number().int().min(20).max(500).optional(),
+      rows: z.number().int().min(5).max(200).optional(),
+    }).strict(),
+    result: Pane,
+  },
+  /**
+   * Remove a stopped pane, deleting its worktree and branch. Refused with `conflict` when
+   * that would lose work that isn't merged, unless `force` is set.
+   */
+  'panes.discard': { params: z.object({ paneId: Id, force: z.boolean().optional() }).strict(), result: z.object({ ok: z.boolean() }) },
+  'panes.notices': { params: z.object({ projectId: Id }).strict(), result: z.array(PaneNotice) },
+  /** Type held-back text into the agent now, although CIC isn't sure it is ready. */
+  'panes.deliverNow': { params: z.object({ paneId: Id }).strict(), result: z.object({ ok: z.boolean() }) },
   'panes.activity': { params: z.object({ projectId: Id }).strict(), result: z.array(PaneActivity) },
   'tasks.list': { params: z.object({ projectId: Id }).strict(), result: z.array(Task) },
   'tasks.create': {
@@ -136,6 +181,8 @@ export const PaneMethods = {
       title: z.string().min(1).max(200).optional(),
       body: z.string().max(20_000).optional(),
       status: TaskStatus.optional(),
+      /** When approving: the Review.signature you looked at. Refused if the code changed since. */
+      signature: z.string().max(100).nullable().optional(),
     }).strict(),
     result: Task,
   },
@@ -162,6 +209,8 @@ export const AgentMethods = {
       galaxies: z.array(z.object({ label: z.string(), area: z.string(), size: z.number() })),
       entryPoints: z.array(SnippetSummary),
       task: Task.nullable(),
+      /** Dependency install in this worktree: running, ok, failed, or null when there is none. */
+      setup: z.enum(['running', 'ok', 'failed']).nullable(),
     }),
   },
   'agent.search': {

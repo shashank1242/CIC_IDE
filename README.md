@@ -47,24 +47,27 @@ npm run typecheck
 
 1. **Open or clone** a repo on the start screen. It is indexed into a universe of snippets. The **⎇ branch** menu next to the project name fetches, pulls (fast-forward only: it never merges or rebases) and switches branches, including remote branches you haven't checked out yet. It refuses to switch while tracked files have uncommitted changes. Git runs normally in trusted projects; in a repository CIC cloned itself and you haven't trusted yet, it runs with hooks and fsmonitor off; in an untrusted local folder it doesn't run at all.
 2. **Explore** on the Universe tab: lenses, Ctrl+K, Shift+click to trace a path, F to focus, and Alt+drag a snippet onto another galaxy to propose a move. Switch **2D / 3D** in the toolbar: in 3D each depth is a shell around the Origin (looking down the pole gives the 2D map); drag to orbit, right-drag to pan, scroll to zoom.
-3. **Trust** the project, then start agents in the right-hand dock. Each agent gets its own git worktree and CIC's 22 MCP tools (claude and codex).
-4. **Give work:** drag a snippet from the inspector or the breadcrumbs onto an agent, or use the Tasks board.
-5. **Review** on the Reports tab: run checks, see the verification state, smells, diffs and history, or start a verifier or reviewer agent.
-6. **Ship** from the review: commit, then the gate (checks verified on this exact code, plus an approval), then push and open a PR (gh, or a GitHub token in the OS keychain), or merge locally.
+3. **Trust** the project, then start agents in the right-hand dock. Each agent gets its own git worktree and CIC's 22 MCP tools (claude and codex). CIC installs the project's dependencies in each new worktree (`npm ci` and the like, detected from the lockfile; change it in Settings) so that checks can run there. A stopped agent can be **resumed** in the same folder, with its conversation (claude, codex) or fresh.
+4. **Give work:** drag a snippet from the inspector or the breadcrumbs onto an agent, or use the Tasks board. CIC only types into an agent while its input box is showing. If the agent is asking something (trust this folder? run this command?), CIC holds the text back, tells you, and sends it after you answer.
+5. **Review** on the Reports tab: run checks, see the verification state, smells, diffs and history, or start a verifier or reviewer agent. They work in their own frozen copy of the code, and a verifier can't pass code unless CIC's own checks passed on exactly that code.
+6. **Ship** from the review: commit, then the gate (checks verified on this exact code, plus an approval), then push and open a PR (gh, or a GitHub token in the OS keychain), or merge locally. If the base branch has moved on, a local merge first runs the checks on the two combined, and leaves the branch alone if they fail.
+
+   An approval covers one exact version of the code: any later change needs approving again. When a change also touches the tests or how they run (a deleted or skipped test, a different test command or configuration), only a person can approve it, not a verifier agent.
 7. **Skills** (Skills tab) are SKILL.md instructions, at built-in, global or project level. Claude panes load them natively; other agents read them through `cic_skills`.
 
 ## Security model
 
 - The daemon binds to **127.0.0.1 only**. Agent panes give shell access, so never expose the daemon to a network. To reach it from another machine, tunnel over SSH (see below).
-- A random 256-bit token is generated each time the daemon starts; whoever has it is the **owner**. Opening the printed link (or `Authorization: Bearer <token>`) signs the owner in.
+- A random 256-bit token is generated each time the daemon starts; whoever has it is the **owner**. It is shown in CIC's own terminal and never written to disk, because agents run as your user and could read it. Opening the printed link (or `Authorization: Bearer <token>`) signs the owner in.
 - Every person gets their own session: a random secret in an HttpOnly cookie, of which CIC stores only a hash. Sessions survive daemon restarts, end after 30 days unused, on **Sign out**, or when the owner removes the person. Invite codes are likewise single-use, expire, and are stored only as hashes.
 - Owner-only: inviting and removing people, GitHub sign-in settings, network sharing, trusting projects and the GitHub PR token. Everything else, including typing into agent terminals, is open to members, so **a member effectively has a shell on the owner's machine**.
 - Sign-in attempts are throttled per address (exponential back-off), and every sign-in, invite, removal, takeover and sharing change goes to the audit log on the Team page.
+- **What this can't stop:** agents run under your own user account, so one that set out to cheat could still tamper with CIC's files or database. The rules above catch careless agents and honest mistakes. For agents you don't trust, run CIC and its agents in a separate user account or a container.
 - Requests are refused when the `Host` header doesn't name loopback on CIC's own port (protection against DNS rebinding), or when the `Origin` header comes from another site.
 - New projects start **untrusted**. Nothing inside them is executed until you trust the project.
 - The session cookie is HttpOnly, SameSite=Strict (Secure over HTTPS), and named per port, so a local daemon and a tunnelled one don't clash.
 - Every response carries a strict Content-Security-Policy (only CIC's own scripts, no eval, no framing) and `Referrer-Policy: no-referrer`. The UI displays code from repositories you may not have written, and a script injected into it would reach the agent shells, so this is a second line of defence.
-- On Linux/macOS, `CIC_HOME` is kept at mode 0700 and `daemon.json` at 0600, so other users of a shared machine can't read the session or agent tokens.
+- On Linux/macOS, `CIC_HOME` is kept at mode 0700 and `daemon.json` at 0600, so other users of a shared machine can't read CIC's data or agent tokens.
 
 ## Remote use over SSH
 
@@ -72,7 +75,7 @@ Run CIC on the machine that has the code (for example a dev server), and use it 
 
 1. On the server: `npm start`. Started from an SSH session, CIC prints the exact tunnel command and link, and turns off credential pop-ups that nobody could answer, so git fails fast with a clear message instead of hanging.
 2. On your computer: `ssh -N -L 7777:127.0.0.1:7777 you@server`, then open the printed `http://localhost:7777/?token=…` link.
-3. Lost the link? Run `npm run url` on the server.
+3. Lost the link? Run `npm run url` on the server: CIC prints it again in the terminal (or log) it was started in.
 
 To use a different local port (say `ssh -L 9000:127.0.0.1:7777`), start CIC with `CIC_ALLOW_PORTS=9000`; only loopback host names are accepted on it. The connection keeps itself alive through the tunnel and reconnects after drops. If your session ends (signed out, removed, or expired), the browser returns to the sign-in screen and says why. Settings has **Sign out** for shared machines.
 

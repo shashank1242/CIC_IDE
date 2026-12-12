@@ -44,6 +44,29 @@ export async function addWorktree(root: string, dir: string, branch: string): Pr
   return { baseRef };
 }
 
+/**
+ * A worktree without a branch, at a commit. With `empty` no files are written, but git
+ * already knows the commit's files, so whatever is put there diffs against it.
+ */
+export async function addDetachedWorktree(root: string, dir: string, commit: string, empty = false): Promise<void> {
+  fs.mkdirSync(path.dirname(dir), { recursive: true });
+  const r = await git(root, ['worktree', 'add', '--detach', ...(empty ? ['--no-checkout'] : []), dir, commit], 180_000);
+  if (r.code !== 0) throw new Error(`git worktree add failed: ${r.stderr.trim() || r.stdout.trim()}`);
+  if (empty) {
+    const idx = await git(dir, ['read-tree', 'HEAD']);
+    if (idx.code !== 0) throw new Error(`git read-tree failed: ${idx.stderr.trim()}`);
+  }
+}
+
+/** Work in a worktree that exists nowhere else: uncommitted files, and commits not in the main checkout or on the remote. */
+export async function unmergedWork(root: string, dir: string): Promise<{ files: number; commits: number }> {
+  if (!fs.existsSync(dir)) return { files: 0, commits: 0 };
+  const status = await git(dir, ['status', '--porcelain', '--untracked-files=all']);
+  const main = (await git(root, ['rev-parse', 'HEAD'])).stdout.trim();
+  const commits = await git(dir, ['rev-list', '--count', 'HEAD', ...(main ? [`^${main}`] : []), '--not', '--remotes']);
+  return { files: status.stdout.split('\n').filter(Boolean).length, commits: commits.code === 0 ? Number(commits.stdout.trim()) : 0 };
+}
+
 /** Remove a worktree and its branch. Refuses paths that are not CIC worktrees. */
 export async function removeWorktree(root: string, dir: string, branch: string | null, worktreesRoot: string): Promise<void> {
   const resolved = path.resolve(dir);
@@ -56,21 +79,33 @@ export async function removeWorktree(root: string, dir: string, branch: string |
 
 export interface ChangedRange {
   file: string;
-  /** 0-based inclusive line ranges in the new version; empty = whole file (new/untracked). */
+  /** 0-based inclusive line ranges in the new version; empty = whole file (new/untracked). A deleted file counts as every line. */
   ranges: [number, number][];
 }
 
 /** Lines changed in a worktree compared with its base commit (committed + uncommitted + untracked). */
 export async function changedRanges(cwd: string, baseRef: string): Promise<ChangedRange[]> {
   const out = new Map<string, ChangedRange>();
-  const diff = await git(cwd, ['diff', '--unified=0', '--no-color', '--no-ext-diff', baseRef, '--']);
+  const diff = await git(cwd, ['-c', 'core.quotepath=off', 'diff', '--unified=0', '--no-color', '--no-ext-diff', baseRef, '--']);
   if (diff.code === 0) {
     let file: string | null = null;
+    let before = '';
+    let header = false;
     for (const line of diff.stdout.split('\n')) {
-      if (line.startsWith('+++ ')) {
+      if (line.startsWith('diff --git ')) {
+        header = true;
+        file = null;
+      } else if (header && line.startsWith('--- ')) {
+        before = line.slice(4).trim().replace(/^a\//, '');
+      } else if (header && line.startsWith('+++ ')) {
+        header = false;
         const p = line.slice(4).trim();
-        file = p === '/dev/null' ? null : p.replace(/^b\//, '');
-        if (file && !out.has(file)) out.set(file, { file, ranges: [] });
+        if (p === '/dev/null') {
+          out.set(before, { file: before, ranges: [[0, Number.MAX_SAFE_INTEGER]] });
+          continue;
+        }
+        file = p.replace(/^b\//, '');
+        if (!out.has(file)) out.set(file, { file, ranges: [] });
       } else if (line.startsWith('@@') && file) {
         const m = /\+(\d+)(?:,(\d+))?/.exec(line);
         if (!m) continue;

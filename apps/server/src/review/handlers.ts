@@ -29,12 +29,12 @@ export function createReviewHandlers(deps: { projects: ProjectRegistry; agents: 
       const p = project(projectId);
       return review.settings.get(p.id, p.root);
     },
-    'checks.setConfig': ({ projectId, checks, timeoutSec, autoRun, autoVerifier }) => {
+    'checks.setConfig': ({ projectId, checks, setup, timeoutSec, autoRun, autoVerifier }) => {
       const p = project(projectId);
       if (autoVerifier && !resolveProfile(autoVerifier)?.def.cicTools) {
         throw new RpcError('invalid_params', 'The automatic verifier must be an agent with CIC tools (claude or codex).');
       }
-      review.settings.set(p.id, { checks, timeoutSec, autoRun, autoVerifier });
+      review.settings.set(p.id, { checks, ...(setup === undefined ? {} : { setup: setup?.trim() || null }), timeoutSec, autoRun, autoVerifier });
       return review.settings.get(p.id, p.root);
     },
     'checks.run': ({ projectId, paneId }) => {
@@ -58,25 +58,25 @@ export function createReviewHandlers(deps: { projects: ProjectRegistry; agents: 
     // ---------------------------------------------------------------- agent tools
     'agent.checks_run': (_p, scope) => {
       const me = caller(scope);
-      const subject = review.subjectPane(me);
-      return review.runChecks(project(me.projectId), subject, me.reviewTaskId ?? agents.activeTask(subject.id)?.id ?? null);
+      return review.runChecks(project(me.projectId), review.codePane(me), me.reviewTaskId ?? agents.activeTask(me.id)?.id ?? null);
     },
     'agent.verification_status': async ({ paneId }, scope) => {
       const me = caller(scope);
-      const target = paneId ? agents.requirePane(paneId) : review.subjectPane(me);
+      const target = paneId ? agents.requirePane(paneId) : review.codePane(me);
       if (target.projectId !== me.projectId) throw new RpcError('not_found', 'Unknown pane');
       return review.status(target);
     },
     'agent.diff': async ({ taskId, maxChars }, scope) => {
       const me = caller(scope);
-      let target = review.subjectPane(me);
-      if (taskId) {
+      let target = review.codePane(me);
+      if (taskId && taskId !== me.reviewTaskId) {
         const task = agents.requireTask(taskId, me.projectId);
         if (!task.paneId) throw new RpcError('invalid_params', 'That task has no agent pane');
         target = agents.requirePane(task.paneId);
       }
       const d = await review.diff(target, maxChars ?? 120_000);
-      return { paneId: target.id, branch: target.branch, ...d };
+      const subject = review.subjectPane(target);
+      return { paneId: subject.id, branch: subject.branch, ...d };
     },
     'agent.report_submit': (input, scope) => {
       const me = caller(scope);

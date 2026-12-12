@@ -527,3 +527,12 @@ textarea.input { resize: vertical; font-family: var(--sans); }
 .branch-row:disabled { cursor: default; opacity: 0.6; }
 .branch-row.current { opacity: 1; color: var(--accent); }
 .branch-row > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Pane notices: dependency install, held-back instructions */
+.pane-notice { display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: 12px; border-top: 1px solid var(--border); color: var(--muted); }
+.pane-notice.attention { color: var(--warn); background: color-mix(in srgb, var(--warn) 8%, transparent); }
+details.pane-notice { display: block; }
+details.pane-notice summary { cursor: pointer; }
+.confirm-inline { display: inline-block; padding: 2px 0; }
+.run-note { color: var(--warn); margin: 4px 0; }
+.attention-badge { margin-left: 6px; padding: 0 6px; border-radius: 999px; font-size: 11px; color: var(--warn); border: 1px solid color-mix(in srgb, var(--warn) 50%, transparent); }

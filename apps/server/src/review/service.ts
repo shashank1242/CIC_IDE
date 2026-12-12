@@ -23,10 +23,13 @@ import type { IndexService } from '../indexing/service.js';
 import type { IndexStore } from '../indexing/store.js';
 import type { ProjectRegistry } from '../projects/registry.js';
 import { snippetsForRanges } from '../agents/activity.js';
-import { changedRanges, git } from '../agents/git.js';
+import { addDetachedWorktree, changedRanges, git, removeWorktree } from '../agents/git.js';
+import type { PaneNotices } from '../agents/notices.js';
 import type { PaneManager } from '../agents/panes.js';
 import type { AgentStore } from '../agents/store.js';
 import { ChecksSettings, evidenceLine, parseLocations, runCommand } from './checks.js';
+import { WEAKENING, checkDefinitionChanges } from './integrity.js';
+import { WorktreeSetup } from './setup.js';
 import { ShadowHistory } from './shadow.js';
 import { reviewFeedbackPrompt, reviewerPrompt, verifierPrompt } from './skills.js';
 import { detectSmells } from './smells.js';
@@ -44,6 +47,7 @@ export interface ReviewDeps {
   indexStore: IndexStore;
   graph: GraphService;
   cicHome: string;
+  notices: PaneNotices;
   log: { warn(obj: unknown, msg?: string): void };
   /** Role skills (cic-verifier / cic-reviewer) shape the verifier and reviewer prompts. */
   skills?: import('../skills/store.js').SkillStore;
@@ -53,31 +57,61 @@ export interface ReviewDeps {
 
 interface RunRow {
   id: string; project_id: string; pane_id: string | null; task_id: string | null; signature: string | null;
-  status: CheckRun['status']; started_at: number; finished_at: number | null; results_json: string;
+  status: CheckRun['status']; started_at: number; finished_at: number | null; results_json: string; note: string | null;
 }
 interface ReportRow {
   id: string; project_id: string; task_id: string | null; pane_id: string | null; author: string;
-  kind: Report['kind']; verdict: Report['verdict']; summary: string; findings_json: string; created_at: number;
+  kind: Report['kind']; verdict: Report['verdict']; summary: string; findings_json: string; created_at: number; signature: string | null;
 }
 
 const toRun = (r: RunRow): CheckRun => ({
-  id: r.id, projectId: r.project_id, paneId: r.pane_id, taskId: r.task_id, signature: r.signature, status: r.status,
+  id: r.id, projectId: r.project_id, paneId: r.pane_id, taskId: r.task_id, signature: r.signature, status: r.status, note: r.note ?? null,
   startedAt: Number(r.started_at), finishedAt: r.finished_at === null ? null : Number(r.finished_at), results: JSON.parse(r.results_json),
 });
 const toReport = (r: ReportRow): Report => ({
   id: r.id, projectId: r.project_id, taskId: r.task_id, paneId: r.pane_id, author: r.author, kind: r.kind,
-  verdict: r.verdict, summary: r.summary, findings: JSON.parse(r.findings_json), createdAt: Number(r.created_at),
+  verdict: r.verdict, summary: r.summary, findings: JSON.parse(r.findings_json), signature: r.signature ?? null, createdAt: Number(r.created_at),
 });
 
 /** Checks, verification state, smells, reports, history and verifier/reviewer agents. */
 export class ReviewService {
   readonly shadow: ShadowHistory;
   readonly settings: ChecksSettings;
+  readonly setup: WorktreeSetup;
+  private closed = false;
   private readonly running = new Map<string, { run: CheckRun; done: Promise<CheckRun> }>();
 
   constructor(private readonly d: ReviewDeps) {
     this.shadow = new ShadowHistory(path.join(d.cicHome, 'shadow'));
     this.settings = new ChecksSettings(d.db);
+    this.setup = new WorktreeSetup(path.join(d.cicHome, 'setup'));
+  }
+
+  /** Daemon shutdown: stop installs in progress, and write nothing more. */
+  async close(): Promise<void> {
+    this.closed = true;
+    await this.setup.close();
+  }
+
+  // ------------------------------------------------------------ worktree setup
+
+  /**
+   * Install the project's dependencies in a pane's own worktree if that hasn't happened yet.
+   * Resolves to the failed result, or null when the worktree is ready to use.
+   */
+  async prepare(project: Project, pane: Pane): Promise<Omit<CheckRun['results'][number], 'locations'> | null> {
+    if (!pane.isolated || !project.trusted) return null;
+    const { setup: command } = this.settings.get(project.id, project.root);
+    const run = this.setup.ensure(pane.cwd, command);
+    if (!run) {
+      if (command) this.d.notices.update(pane, { setup: { state: 'ok', command, output: '' } });
+      return null;
+    }
+    this.d.notices.update(pane, { setup: { state: 'running', command: command!, output: '' } });
+    const r = await run;
+    const ok = r.exitCode === 0;
+    if (!this.closed) this.d.notices.update(pane, { setup: { state: ok ? 'ok' : 'failed', command: r.command, output: ok ? '' : r.output.slice(-3000) } });
+    return ok ? null : r;
   }
 
   private project(id: string): Project {
@@ -110,14 +144,34 @@ export class ReviewService {
     return (task?.paneId && this.d.agents.pane(task.paneId)) || pane;
   }
 
+  /** The pane whose folder holds the code to look at: a verifier's own frozen copy when it has one. */
+  codePane(pane: Pane): Pane {
+    return pane.reviewSignature ? pane : this.subjectPane(pane);
+  }
+
   lastRun(paneId: string): CheckRun | null {
     const r = this.d.db.prepare('SELECT * FROM check_runs WHERE pane_id = ? ORDER BY started_at DESC LIMIT 1').get(paneId) as RunRow | undefined;
     return r ? toRun(r) : null;
   }
 
+  /** The latest finished run on exactly this code, whoever ran it. */
+  private runOn(paneId: string, signature: string | null): CheckRun | null {
+    if (!signature) return null;
+    const r = this.d.db
+      .prepare("SELECT * FROM check_runs WHERE pane_id = ? AND signature = ? AND status IN ('passed', 'failed') ORDER BY started_at DESC LIMIT 1")
+      .get(paneId, signature) as RunRow | undefined;
+    return r ? toRun(r) : null;
+  }
+
+  /** Signature of the code in a pane's folder right now. */
+  signature(pane: Pane): Promise<string | null> {
+    return this.shadow.tree(pane.projectId, pane.id, pane.cwd);
+  }
+
   /**
-   * Start the project's checks. Resolves once the run is recorded (with its content
-   * signature); `done` resolves when every command has finished.
+   * Start the project's checks in a pane's folder. Resolves once the run is recorded;
+   * `done` resolves when every command has finished. A verifier checks its own frozen
+   * copy, and the result is recorded for the worker whose code that is.
    */
   async startChecks(project: Project, pane: Pane | null, taskId: string | null): Promise<{ run: CheckRun; done: Promise<CheckRun> }> {
     if (!project.trusted) throw new RpcError('forbidden', 'Trust this project before running its checks.');
@@ -129,16 +183,15 @@ export class ReviewService {
     const existing = this.running.get(key);
     if (existing) return existing;
     const cwd = pane?.cwd ?? project.root;
-    const signature = pane ? await this.snapshot(pane) : null;
+    const subject = pane ? this.subjectPane(pane) : null;
     const run: CheckRun = {
-      id: crypto.randomUUID(), projectId: project.id, paneId: pane?.id ?? null, taskId, signature, status: 'running',
+      id: crypto.randomUUID(), projectId: project.id, paneId: subject?.id ?? null, taskId, signature: null, note: null, status: 'running',
       startedAt: Date.now(), finishedAt: null, results: [],
     };
-    this.d.db
-      .prepare('INSERT INTO check_runs (id, project_id, pane_id, task_id, signature, status, started_at, finished_at, results_json) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)')
-      .run(run.id, run.projectId, run.paneId, run.taskId, run.signature, run.status, run.startedAt, '[]');
-    this.d.hub.broadcast(Topics.checkRun, run);
-    const done = this.execute(project, run, cwd, cfg.checks, cfg.timeoutSec).finally(() => this.running.delete(key));
+    this.record(run);
+    const done = this.execute(project, run, cwd, cfg.checks, cfg.timeoutSec, pane).finally(() => this.running.delete(key));
+    // Callers that only start a run never look at `done`.
+    done.catch((err) => this.d.log.warn({ err }, 'checks failed to run'));
     const entry = { run, done };
     this.running.set(key, entry);
     return entry;
@@ -149,7 +202,31 @@ export class ReviewService {
     return (await this.startChecks(project, pane, taskId)).done;
   }
 
-  private async execute(project: Project, run: CheckRun, cwd: string, checks: { name: string; command: string }[], timeoutSec: number): Promise<CheckRun> {
+  private record(run: CheckRun): void {
+    this.d.db
+      .prepare('INSERT INTO check_runs (id, project_id, pane_id, task_id, signature, status, started_at, finished_at, results_json, note) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)')
+      .run(run.id, run.projectId, run.paneId, run.taskId, run.signature, run.status, run.startedAt, '[]', run.note);
+    this.d.hub.broadcast(Topics.checkRun, run);
+  }
+
+  private async execute(project: Project, run: CheckRun, cwd: string, checks: { name: string; command: string }[], timeoutSec: number, pane: Pane | null): Promise<CheckRun> {
+    if (pane) {
+      const failed = await this.prepare(project, pane);
+      // Dependencies that don't install are a failed check, not a mystery in every check after it.
+      if (failed) return this.finish(run, [{ ...failed, locations: [] }]);
+      run.signature = pane.role === 'worker' ? await this.snapshot(pane) : await this.signature(pane);
+      this.d.hub.broadcast(Topics.checkRun, run);
+    }
+    await this.runAll(project, run, cwd, checks, timeoutSec);
+    // The result vouches for the code only if that code is still what was there at the end.
+    if (pane && !this.closed && (await this.signature(pane)) !== run.signature) {
+      run.signature = null;
+      run.note = 'Files changed while the checks were running, so this result does not count. Run the checks again.';
+    }
+    return this.finish(run);
+  }
+
+  private async runAll(project: Project, run: CheckRun, cwd: string, checks: { name: string; command: string }[], timeoutSec: number): Promise<void> {
     for (const check of checks) {
       const r = await runCommand(cwd, check, timeoutSec);
       const locations = parseLocations(r.output, cwd).map((l) => ({
@@ -159,30 +236,77 @@ export class ReviewService {
       run.results.push({ ...r, locations });
       this.d.hub.broadcast(Topics.checkRun, run);
     }
+  }
+
+  private finish(run: CheckRun, results: CheckRun['results'] = run.results): CheckRun {
+    run.results = results;
     run.status = run.results.every((r) => r.exitCode === 0 && !r.timedOut) ? 'passed' : 'failed';
     run.finishedAt = Date.now();
+    if (this.closed) return run;
     this.d.db
-      .prepare('UPDATE check_runs SET status = ?, finished_at = ?, results_json = ? WHERE id = ?')
-      .run(run.status, run.finishedAt, JSON.stringify(run.results), run.id);
+      .prepare('UPDATE check_runs SET status = ?, finished_at = ?, results_json = ?, signature = ?, note = ? WHERE id = ?')
+      .run(run.status, run.finishedAt, JSON.stringify(run.results), run.signature, run.note, run.id);
     this.d.hub.broadcast(Topics.checkRun, run);
     return run;
   }
 
+  /**
+   * Check a merge commit in a throwaway worktree. Both sides can pass on their own and
+   * still break together, so this runs before the merge reaches the main checkout.
+   */
+  async checkMerge(project: Project, pane: Pane, worktree: string, base: string): Promise<CheckRun> {
+    const cfg = this.settings.get(project.id, project.root);
+    const run: CheckRun = {
+      id: crypto.randomUUID(), projectId: project.id, paneId: pane.id, taskId: null, signature: null, status: 'running',
+      note: `Checks on this work merged together with the latest ${base}.`, startedAt: Date.now(), finishedAt: null, results: [],
+    };
+    this.record(run);
+    const setup = await this.setup.ensure(worktree, cfg.setup);
+    if (setup && setup.exitCode !== 0) return this.finish(run, [{ ...setup, locations: [] }]);
+    await this.runAll(project, run, worktree, cfg.checks, cfg.timeoutSec);
+    return this.finish(run);
+  }
+
   // ------------------------------------------------------------ verification
 
-  async status(pane: Pane): Promise<{ state: VerificationState; evidence: string | null; smells: Smell[] }> {
+  async status(pane: Pane): Promise<{ state: VerificationState; evidence: string | null; smells: Smell[]; signature: string | null }> {
     const project = this.project(pane.projectId);
     const changes = pane.baseRef ? await changedRanges(pane.cwd, pane.baseRef) : [];
     const smells = await this.smells(project, pane);
-    if (pane.baseRef && changes.length === 0) return { state: 'no_changes', evidence: null, smells };
-    const tree = await this.shadow.tree(project.id, pane.id, pane.cwd);
-    const last = this.lastRun(pane.id);
-    if (!last || last.status === 'running') return { state: 'never_checked', evidence: null, smells };
-    const evidence = evidenceLine(last.results);
-    if (last.signature && tree && last.signature === tree) {
-      return { state: last.status === 'passed' ? 'verified' : 'failed', evidence, smells };
+    const signature = await this.signature(pane);
+    if (pane.baseRef && changes.length === 0) return { state: 'no_changes', evidence: null, smells, signature };
+    const subject = this.subjectPane(pane);
+    const run = this.runOn(subject.id, signature);
+    if (run) {
+      const altered = smells.some((s) => WEAKENING.has(s.rule));
+      return { state: run.status !== 'passed' ? 'failed' : altered ? 'checks_altered' : 'verified', evidence: evidenceLine(run.results), smells, signature };
     }
-    return { state: 'checked_then_edited', evidence, smells };
+    const last = this.d.db
+      .prepare("SELECT * FROM check_runs WHERE pane_id = ? AND status != 'running' ORDER BY started_at DESC LIMIT 1")
+      .get(subject.id) as RunRow | undefined;
+    if (!last) return { state: 'never_checked', evidence: null, smells, signature };
+    return { state: 'checked_then_edited', evidence: evidenceLine(toRun(last).results), smells, signature };
+  }
+
+  /**
+   * Who vouches for this exact code, if anyone: the person who approved it, or agent
+   * reviews of it that all pass. Nothing said about another version of the code counts.
+   */
+  approval(pane: Pane, task: Task | null, signature: string | null): { by: string | null; person: boolean; reason: string | null } {
+    const none = (reason: string) => ({ by: null, person: false, reason });
+    if (!task) return none('This work belongs to no task, so nobody can approve it. Give the agent a task first.');
+    const approvedOnce = task.status === 'approved' || task.status === 'shipped';
+    if (approvedOnce && task.approvedBy && signature && task.approvedSignature === signature) return { by: task.approvedBy, person: true, reason: null };
+
+    const reports = this.listReports(pane.projectId).filter((r) => r.paneId === pane.id && r.taskId === task.id);
+    const current = reports.filter((r) => signature !== null && r.signature === signature);
+    const latest = [...new Set(current.map((r) => r.kind))].map((k) => current.find((r) => r.kind === k)!);
+    const against = latest.find((r) => r.verdict !== 'pass');
+    if (against) return none(`The ${against.kind} agent did not pass this code.`);
+    if (latest.length) return { by: `${latest[0]!.kind} report`, person: false, reason: null };
+    if (approvedOnce) return none('The code changed after it was approved. Look at it again and approve it.');
+    if (reports.some((r) => r.verdict === 'pass')) return none('The code changed after it was reviewed. Review it again, or approve it.');
+    return none('Not approved yet (approve the task, or get a passing verifier/reviewer report).');
   }
 
   private async rawDiff(pane: Pane): Promise<string> {
@@ -198,11 +322,48 @@ export class ReviewService {
   }
 
   private async smells(project: Project, pane: Pane): Promise<Smell[]> {
-    const diff = await this.rawDiff(pane);
-    return detectSmells(diff).map((s) => ({
+    if (!pane.baseRef) return [];
+    const base = pane.baseRef;
+    const { diff, tampered } = await this.inspect(project, pane, base);
+    return [...tampered, ...detectSmells(diff)].map((s) => ({
       ...s,
       snippetId: s.line ? (snippetsForRanges(this.d.indexStore.inFile(project.id, s.file), [[s.line - 1, s.line - 1]])[0] ?? null) : null,
     }));
+  }
+
+  private async inspect(project: Project, pane: Pane, base: string) {
+    const [diff, names] = await Promise.all([this.rawDiff(pane), this.nameStatus(pane, base)]);
+    const tampered = await checkDefinitionChanges({
+      checks: this.settings.get(project.id, project.root).checks,
+      changes: [...names].map(([file, status]) => ({ file, status })),
+      before: async (file) => {
+        const r = await git(pane.cwd, ['show', `${base}:${file}`]);
+        return r.code === 0 ? r.stdout : null;
+      },
+      after: async (file) => {
+        try {
+          return fs.readFileSync(insideProject(pane.cwd, file), 'utf8');
+        } catch {
+          return null;
+        }
+      },
+    });
+    return { diff, tampered };
+  }
+
+  /** Every changed file (new untracked ones included) and what happened to it. */
+  private async nameStatus(pane: Pane, base: string): Promise<Map<string, FileChange['status']>> {
+    const [tracked, untracked] = await Promise.all([
+      git(pane.cwd, ['-c', 'core.quotepath=off', 'diff', '--name-status', '--no-renames', base, '--']),
+      git(pane.cwd, ['ls-files', '--others', '--exclude-standard', '-z']),
+    ]);
+    const out = new Map<string, FileChange['status']>();
+    for (const l of tracked.stdout.split('\n')) {
+      const [s, f] = l.split('\t');
+      if (s && f) out.set(f.replace(/\r$/, ''), s.startsWith('A') ? 'added' : s.startsWith('D') ? 'deleted' : 'modified');
+    }
+    for (const f of untracked.stdout.split('\0').filter(Boolean)) out.set(f, 'added');
+    return out;
   }
 
   async diff(pane: Pane, maxChars: number): Promise<{ diff: string; truncated: boolean; files: FileChange[] }> {
@@ -246,7 +407,7 @@ export class ReviewService {
       const deletions = st?.d ?? 0;
       const smelly = smells.some((s) => s.file === c.file);
       const attention: FileChange['attention'] =
-        smelly || fanIn >= 5 ? 'careful' : PROSE_OR_CONFIG.test(c.file) || (additions + deletions <= 3 && fanIn === 0) ? 'skim' : 'read';
+        smelly || fanIn >= 5 ? 'careful' : PROSE_OR_CONFIG.test(c.file) || (kinds.has(c.file) && additions + deletions <= 3 && fanIn === 0) ? 'skim' : 'read';
       return { file: c.file, status: kinds.get(c.file) ?? (st ? 'modified' : 'added'), additions, deletions, snippetIds, attention };
     });
   }
@@ -297,8 +458,18 @@ export class ReviewService {
     return (this.d.db.prepare('SELECT * FROM reports WHERE project_id = ? ORDER BY created_at DESC LIMIT 500').all(projectId) as unknown as ReportRow[]).map(toReport);
   }
 
-  submitReport(author: Pane, input: { taskId: string; verdict: Report['verdict']; summary: string; findings?: { severity: Finding['severity']; message: string; snippetId?: string; file?: string; line?: number }[] }): Report {
+  async submitReport(author: Pane, input: { taskId: string; verdict: Report['verdict']; summary: string; findings?: { severity: Finding['severity']; message: string; snippetId?: string; file?: string; line?: number }[] }): Promise<Report> {
     const task = this.d.agents.requireTask(input.taskId, author.projectId);
+    if (task.id !== author.reviewTaskId) throw new RpcError('forbidden', 'You can only report on the task you were asked to review.');
+    const subject = this.subjectPane(author);
+    const signature = author.reviewSignature ?? (subject.id === author.id ? null : await this.signature(subject));
+    if (input.verdict === 'pass' && author.role === 'verifier') {
+      const { checks } = this.settings.get(author.projectId, this.project(author.projectId).root);
+      const run = this.runOn(subject.id, signature);
+      if (checks.length && run?.status !== 'passed') {
+        throw new RpcError('conflict', run ? 'The checks fail on this code, so it cannot pass. Report needs_changes or fail with what you found.' : 'CIC has no passing checks for this exact code. Run cic_checks_run first, then report.');
+      }
+    }
     const findings: Finding[] = (input.findings ?? []).map((f) => {
       let snippetId = f.snippetId ?? null;
       if (!snippetId && f.file && f.line) {
@@ -308,11 +479,11 @@ export class ReviewService {
     });
     const report: Report = {
       id: crypto.randomUUID(), projectId: author.projectId, taskId: task.id, paneId: task.paneId, author: author.id,
-      kind: author.role === 'reviewer' ? 'reviewer' : 'verifier', verdict: input.verdict, summary: input.summary, findings, createdAt: Date.now(),
+      kind: author.role === 'reviewer' ? 'reviewer' : 'verifier', verdict: input.verdict, summary: input.summary, findings, signature, createdAt: Date.now(),
     };
     this.d.db
-      .prepare('INSERT INTO reports (id, project_id, task_id, pane_id, author, kind, verdict, summary, findings_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(report.id, report.projectId, report.taskId, report.paneId, report.author, report.kind, report.verdict, report.summary, JSON.stringify(findings), report.createdAt);
+      .prepare('INSERT INTO reports (id, project_id, task_id, pane_id, author, kind, verdict, summary, findings_json, created_at, signature) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(report.id, report.projectId, report.taskId, report.paneId, report.author, report.kind, report.verdict, report.summary, JSON.stringify(findings), report.createdAt, report.signature);
     this.d.hub.broadcast(Topics.report, report);
     // Close the loop: send the findings back to the worker agent.
     const worker = task.paneId ? this.d.agents.pane(task.paneId) : null;
@@ -321,7 +492,7 @@ export class ReviewService {
       this.d.hub.broadcast(Topics.taskChanged, this.d.agents.updateTask(task.id, { status: 'working' }));
       if (worker && worker.agent !== 'shell' && this.d.panes.isLive(worker.id)) {
         const prompt = reviewFeedbackPrompt(task, report.verdict, report.summary, findings);
-        const send = () => this.d.panes.isLive(worker.id) && this.d.panes.paste(worker.id, prompt);
+        const send = () => this.d.panes.deliver(worker.id, prompt);
         // If someone is typing in that pane, the feedback waits until they leave it.
         if (this.d.live) this.d.live.whenFree(worker.id, () => void send());
         else send();
@@ -337,14 +508,22 @@ export class ReviewService {
     const project = this.project(task.projectId);
     const worker = task.paneId ? this.d.agents.pane(task.paneId) : null;
     if (!worker) throw new RpcError('invalid_params', 'This task has no agent pane whose work could be checked.');
-    const pane = await this.d.panes.create(project, {
-      agent,
-      title: `${role === 'verifier' ? 'Verify' : 'Review'} T-${task.number}`,
-      isolate: false,
-      cwd: worker.cwd,
-      role,
-      reviewTaskId: task.id,
-    });
+    const copy = await this.freeze(project, worker);
+    let pane: Pane;
+    try {
+      pane = await this.d.panes.create(project, {
+        agent,
+        title: `${role === 'verifier' ? 'Verify' : 'Review'} T-${task.number}`,
+        isolate: false,
+        cwd: copy?.dir ?? worker.cwd,
+        ...(copy ? { ownCopy: copy } : {}),
+        role,
+        reviewTaskId: task.id,
+      });
+    } catch (err) {
+      if (copy) await removeWorktree(project.root, copy.dir, null, this.d.panes.worktreesRoot).catch(() => undefined);
+      throw err;
+    }
     const skill = this.d.skills?.resolve(project.id, project.root, role === 'verifier' ? 'cic-verifier' : 'cic-reviewer');
     const prompt = skill
       ? renderTemplate(skill.body, {
@@ -359,9 +538,29 @@ export class ReviewService {
       : role === 'verifier'
         ? verifierPrompt(task, worker.branch)
         : reviewerPrompt(task, worker.branch);
-    // Give the CLI a moment to draw its input box before pasting.
-    setTimeout(() => this.d.panes.paste(pane.id, prompt), 6000);
+    void this.d.panes.deliver(pane.id, prompt);
     return pane;
+  }
+
+  /**
+   * Copy a worker's code as it is now into a worktree of its own. The reviewer then reads and
+   * tests exactly the code its verdict is recorded for, and can't change the worker's files.
+   * Null when the worker has no worktree to copy (it works in the project folder itself).
+   */
+  private async freeze(project: Project, worker: Pane): Promise<{ id: string; dir: string; baseRef: string; signature: string } | null> {
+    if (!worker.isolated || !worker.baseRef) return null;
+    const signature = await this.snapshot(worker);
+    if (!signature) throw new RpcError('internal', 'Could not copy the code to review (see the daemon log).');
+    const id = crypto.randomUUID();
+    const dir = path.join(this.d.panes.worktreesRoot, project.id, id.slice(0, 8));
+    try {
+      await addDetachedWorktree(project.root, dir, worker.baseRef, true);
+      await this.shadow.export(project.id, id, signature, dir);
+    } catch (err) {
+      await removeWorktree(project.root, dir, null, this.d.panes.worktreesRoot).catch(() => undefined);
+      throw new RpcError('internal', `Could not copy the code to review: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    return { id, dir, baseRef: worker.baseRef, signature };
   }
 
   /** Called when an agent completes a task: run checks, optionally start the verifier. */

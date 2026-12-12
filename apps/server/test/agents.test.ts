@@ -222,7 +222,8 @@ describe('agent panes', () => {
     await until(() => events.find((e) => e.topic === 'pane.changed' && e.data.id === paneId && e.data.status === 'exited'));
     await expect(connect(token)).rejects.toThrow(/401/);
     const pane = (await call(ui, 'panes.list', { projectId })).result.find((p: any) => p.id === paneId);
-    expect((await call(ui, 'panes.discard', { paneId })).ok).toBe(true);
+    expect(await call(ui, 'panes.discard', { paneId })).toMatchObject({ ok: false, error: { code: 'conflict' } }); // unmerged edit
+    expect((await call(ui, 'panes.discard', { paneId, force: true })).ok).toBe(true);
     expect(fs.existsSync(pane.cwd)).toBe(false);
     expect(git(repo, 'branch', '--list', pane.branch).trim()).toBe('');
     expect((await call(ui, 'panes.list', { projectId })).result).toEqual([]);

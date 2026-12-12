@@ -58,7 +58,8 @@ export class Connection {
     return () => set!.delete(fn);
   }
 
-  request<M extends MethodName>(method: M, params: MethodParams<M>): Promise<MethodResult<M>> {
+  /** `timeoutMs`: for work that really takes long (running checks before a merge, pushing). */
+  request<M extends MethodName>(method: M, params: MethodParams<M>, timeoutMs = REQUEST_TIMEOUT_MS): Promise<MethodResult<M>> {
     const ws = this.ws;
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       return Promise.reject(new RpcFailure('disconnected', 'Not connected to the CIC daemon'));
@@ -68,7 +69,7 @@ export class Connection {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new RpcFailure('timeout', `${method} timed out`));
-      }, REQUEST_TIMEOUT_MS);
+      }, timeoutMs);
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
       ws.send(JSON.stringify({ t: 'req', id, method, params }));
     });

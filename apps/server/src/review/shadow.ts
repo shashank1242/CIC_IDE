@@ -160,9 +160,28 @@ export class ShadowHistory {
     if (files.code !== 0) throw new Error(files.stderr.trim() || 'Unknown snapshot');
     const list = files.stdout.split('\n').filter(Boolean);
     if (list.length === 0) throw new Error(file ? `${file} is not in that snapshot` : 'Empty snapshot');
+    // Keep the current state first, so a restore can itself be undone.
+    const { tree: current } = await this.snapshotNow(projectId, paneId, workTree, 'Before restoring');
+    if (!current) throw new Error('Could not save the current state first, so nothing was restored.');
     const r = await this.run(projectId, workTree, paneId, ['checkout', snapshot, '--', ...(file ? [file] : ['.'])]);
     if (r.code !== 0) throw new Error(r.stderr.trim() || 'Restore failed');
+    if (!file) {
+      // `checkout` only writes files: also remove the ones created after that snapshot.
+      const added = await this.run(projectId, workTree, paneId, ['diff', '--name-only', '--no-renames', '--diff-filter=A', '-z', snapshot, current]);
+      if (added.code !== 0) throw new Error(added.stderr.trim() || 'Restore failed');
+      for (const f of added.stdout.split('\0').filter(Boolean)) fs.rmSync(path.join(workTree, f), { force: true });
+    }
     return list.length;
+  }
+
+  /** Write every file of a snapshot tree into an empty folder (using `paneId`'s own index). */
+  export(projectId: string, paneId: string, tree: string, dest: string): Promise<void> {
+    return this.serial(paneId, async () => {
+      await this.ensure(projectId);
+      const read = await this.run(projectId, dest, paneId, ['read-tree', tree]);
+      const write = read.code === 0 ? await this.run(projectId, dest, paneId, ['checkout-index', '-a', '-f']) : read;
+      if (write.code !== 0) throw new Error(write.stderr.trim() || 'Could not copy the code');
+    });
   }
 
   removePane(projectId: string, paneId: string): void {

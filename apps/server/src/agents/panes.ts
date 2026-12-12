@@ -5,8 +5,10 @@ import * as pty from '@lydell/node-pty';
 import { Topics, type Pane, type Project } from '@cic/protocol';
 import type { Hub } from '../hub.js';
 import { RpcError } from '../errors.js';
+import { Deliveries, Screen, type DeliveryOptions } from './delivery.js';
+import type { PaneNotices } from './notices.js';
 import { addWorktree, isGitRepoWithCommit, removeWorktree, slug } from './git.js';
-import { SYSTEM_PROMPT, platformLaunch, resolveProfile } from './profiles.js';
+import { SYSTEM_PROMPT, platformLaunch, resolveProfile, type ProfileDef } from './profiles.js';
 import { serializeSkill } from '../skills/store.js';
 import type { AgentStore } from './store.js';
 
@@ -22,9 +24,16 @@ interface Live {
   total: number;
   pending: string;
   timer: NodeJS.Timeout | null;
+  /** What the user would see in this terminal (agents only). */
+  screen: Screen | null;
+  startedAt: number;
+  lastOutputAt: number;
   /** Kill requested: no more input. */
   stopping?: boolean;
 }
+
+/** A started process that has no pane record yet. */
+type Launched = Omit<Live, 'pane'>;
 
 export interface PaneManagerDeps {
   store: AgentStore;
@@ -34,6 +43,10 @@ export interface PaneManagerDeps {
   daemonUrl: () => string;
   /** Absolute path of the cic-mcp server script. */
   mcpScript: string;
+  notices: PaneNotices;
+  /** An agent was started in a pane (first time or again). */
+  onStarted?: (project: Project, pane: Pane) => void;
+  delivery?: Partial<DeliveryOptions>;
   log: { warn(obj: unknown, msg?: string): void };
   /** Skills a pane in this project should get (project + global + built-in, enabled). */
   skillsFor?: (project: Project) => { name: string; description: string; body: string; dir: string }[];
@@ -50,10 +63,20 @@ export class PaneManager {
   private readonly live = new Map<string, Live>();
   private readonly byToken = new Map<string, AgentScope>();
   readonly worktreesRoot: string;
+  private readonly deliveries: Deliveries;
 
   constructor(private readonly deps: PaneManagerDeps) {
     this.worktreesRoot = path.join(deps.cicHome, 'worktrees');
-    deps.store.markAllExited();
+    this.deliveries = new Deliveries(
+      (id) => {
+        const l = this.live.get(id);
+        return l && !l.stopping && l.screen
+          ? { pane: l.pane, startedAt: l.startedAt, lastOutputAt: l.lastOutputAt, screen: l.screen, write: (data) => this.write(id, data) }
+          : null;
+      },
+      deps.notices,
+      deps.delivery,
+    );
   }
 
   private publish(pane: Pane) {
@@ -72,8 +95,10 @@ export class PaneManager {
       isolate?: boolean;
       cols?: number;
       rows?: number;
-      /** Internal: run in this folder (e.g. a verifier in the worker's worktree). */
+      /** Internal: run in this folder instead of making a worktree. */
       cwd?: string;
+      /** Internal: `cwd` is a worktree made for this pane (a verifier's frozen copy), to be removed with it. */
+      ownCopy?: { id: string; baseRef: string; signature: string };
       role?: Pane['role'];
       reviewTaskId?: string;
       /** User who started it. */
@@ -92,11 +117,11 @@ export class PaneManager {
     if (isolate && !isGit) {
       throw new RpcError('invalid_params', 'Isolated panes need a git repository with at least one commit. Turn isolation off to work in the folder directly.');
     }
-    const id = crypto.randomUUID();
+    const id = opts.ownCopy?.id ?? crypto.randomUUID();
     const title = (opts.title?.trim() || resolved.def.label).slice(0, 80);
     let cwd = opts.cwd ?? project.root;
     let branch: string | null = null;
-    let baseRef: string | null = null;
+    let baseRef: string | null = opts.ownCopy?.baseRef ?? null;
     if (isolate) {
       cwd = path.join(this.worktreesRoot, project.id, id.slice(0, 8));
       branch = `cic/${slug(title)}-${id.slice(0, 6)}`;
@@ -107,18 +132,63 @@ export class PaneManager {
       }
     }
 
+    const sessionId = resolved.def.ownSessionId ? crypto.randomUUID() : null;
+    const size = { cols: opts.cols ?? 100, rows: opts.rows ?? 30 };
+    let live: Launched;
+    try {
+      live = this.spawn(project, { id, cwd }, resolved.def, resolved.exe, { ...size, sessionId, resume: false, extraSkills: opts.extraSkills ?? [] });
+    } catch (err) {
+      if (isolate && branch) await removeWorktree(project.root, cwd, branch, this.worktreesRoot).catch(() => undefined);
+      throw err;
+    }
+    const pane = this.deps.store.createPane({
+      id, projectId: project.id, agent: resolved.def.id, title, cwd, isolated: isolate || Boolean(opts.ownCopy), branch, baseRef,
+      role: opts.role ?? 'worker', reviewTaskId: opts.reviewTaskId ?? null, startedBy: opts.startedBy ?? null,
+      reviewSignature: opts.ownCopy?.signature ?? null, sessionId,
+    });
+    this.adopt(live, project, pane);
+    return pane;
+  }
+
+  /** Start a stopped pane's agent again, in the same folder: continue its conversation, or begin a new one. */
+  async resume(project: Project, paneId: string, opts: { fresh?: boolean; cols?: number; rows?: number } = {}): Promise<Pane> {
+    if (!project.trusted) throw new RpcError('forbidden', 'Trust this project before starting agents in it.');
+    const old = this.deps.store.requirePane(paneId);
+    if (this.live.has(paneId)) throw new RpcError('conflict', 'That agent is still running.');
+    const resolved = resolveProfile(old.agent);
+    if (!resolved?.exe) throw new RpcError('not_found', `${resolved?.def.label ?? old.agent} is not installed any more.`);
+    if (!fs.existsSync(old.cwd)) throw new RpcError('not_found', `The folder this agent worked in is gone: ${old.cwd}`);
+    const resume = !opts.fresh && resolved.def.resume;
+    const sessionId = resume ? old.sessionId : resolved.def.ownSessionId ? crypto.randomUUID() : null;
+    const live = this.spawn(project, old, resolved.def, resolved.exe, { cols: opts.cols ?? 100, rows: opts.rows ?? 30, sessionId, resume, extraSkills: [] });
+    const pane = this.deps.store.setPaneRelaunched(paneId, sessionId);
+    this.adopt(live, project, pane);
+    return pane;
+  }
+
+  /** Launch the CLI. The caller records the pane and then adopts the returned process. */
+  private spawn(
+    project: Project,
+    at: { id: string; cwd: string },
+    def: ProfileDef,
+    exe: string,
+    opts: { cols: number; rows: number; sessionId: string | null; resume: boolean; extraSkills: { name: string; description: string; body: string; dir: string }[] },
+  ): Launched {
+    const { id, cwd } = at;
     const token = crypto.randomBytes(32).toString('hex');
     const stateDir = path.join(this.deps.cicHome, 'panes', id);
     fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-    const pluginDir = this.writeSkillsPlugin(stateDir, project, opts.extraSkills ?? []);
+    const pluginDir = this.writeSkillsPlugin(stateDir, project, opts.extraSkills);
     const launch = platformLaunch(
-      resolved.def.launch(resolved.exe, {
+      def.launch(exe, {
         mcpCommand: process.execPath,
         mcpArgs: [this.deps.mcpScript],
         mcpEnv: { CIC_DAEMON_URL: this.deps.daemonUrl(), CIC_AGENT_TOKEN: token },
         stateDir,
         systemPrompt: SYSTEM_PROMPT,
         pluginDir,
+        sessionId: opts.sessionId,
+        resume: opts.resume,
       }),
     );
     // Never hand the daemon's own session token to an agent.
@@ -130,23 +200,30 @@ export class PaneManager {
 
     let proc: pty.IPty;
     try {
-      proc = pty.spawn(launch.file, launch.args, { name: 'xterm-256color', cols: opts.cols ?? 100, rows: opts.rows ?? 30, cwd, env });
+      proc = pty.spawn(launch.file, launch.args, { name: 'xterm-256color', cols: opts.cols, rows: opts.rows, cwd, env });
     } catch (err) {
-      if (isolate && branch) await removeWorktree(project.root, cwd, branch, this.worktreesRoot).catch(() => undefined);
-      throw new RpcError('internal', `Could not start ${resolved.def.label}: ${err instanceof Error ? err.message : String(err)}`);
+      throw new RpcError('internal', `Could not start ${def.label}: ${err instanceof Error ? err.message : String(err)}`);
     }
 
-    const pane = this.deps.store.createPane({
-      id, projectId: project.id, agent: resolved.def.id, title, cwd, isolated: isolate, branch, baseRef,
-      role: opts.role ?? 'worker', reviewTaskId: opts.reviewTaskId ?? null, startedBy: opts.startedBy ?? null,
-    });
-    const live: Live = { pane, proc, token, buffer: '', total: 0, pending: '', timer: null };
+    const now = Date.now();
+    // A plain shell never gets text from CIC, so its screen isn't tracked.
+    const screen = def.binary === null ? null : new Screen(opts.cols, opts.rows);
+    return { proc, token, buffer: '', total: 0, pending: '', timer: null, screen, startedAt: now, lastOutputAt: now };
+  }
+
+  /** Wire a launched process to its pane: output, exit, access token. */
+  private adopt(launched: Launched, project: Project, pane: Pane): void {
+    const live: Live = { ...launched, pane };
+    const { proc, token } = live;
+    const { id } = pane;
     this.live.set(id, live);
     this.byToken.set(token, { paneId: id, projectId: project.id });
 
     proc.onData((data) => {
       live.buffer = (live.buffer + data).slice(-SCROLLBACK_CHARS);
       live.total += data.length;
+      live.lastOutputAt = Date.now();
+      live.screen?.write(data);
       live.pending += data;
       live.timer ??= setTimeout(() => {
         live.timer = null;
@@ -159,17 +236,21 @@ export class PaneManager {
     // process exiting (EAGAIN/EPIPE) would be an uncaught exception and take the daemon down.
     const inSocket = (proc as unknown as { _agent?: { inSocket?: NodeJS.EventEmitter } })._agent?.inSocket;
     inSocket?.on('error', (err: Error) => this.deps.log.warn({ err, paneId: id }, 'pane input pipe error (pane exiting?)'));
+    // The output side is the same on every platform: node-pty rethrows its errors unless someone else listens too.
+    (proc as unknown as NodeJS.EventEmitter).on('error', (err: Error) => this.deps.log.warn({ err, paneId: id }, 'pane output pipe error (pane exiting?)'));
     proc.onExit(({ exitCode }) => {
       if (live.timer) clearTimeout(live.timer);
       this.byToken.delete(token);
       this.live.delete(id);
+      this.deliveries.drop(id);
+      live.screen?.dispose();
       // Exit events can arrive after the daemon shut down (state already closed).
       if (this.shutDown) return;
       if (live.pending) this.deps.hub.broadcast(Topics.paneOutput, { paneId: id, data: live.pending, start: live.total - live.pending.length });
       this.publish(this.deps.store.setPaneStatus(id, 'exited', exitCode));
     });
     this.publish(pane);
-    return pane;
+    this.deps.onStarted?.(project, pane);
   }
 
   /**
@@ -229,24 +310,34 @@ export class PaneManager {
     if (!l) return false;
     try {
       l.proc.resize(cols, rows);
+      l.screen?.resize(cols, rows);
     } catch (err) {
       this.deps.log.warn({ err }, 'pty resize failed');
     }
     return true;
   }
 
-  /** Paste text into the agent as one bracketed paste, then press Enter. */
-  paste(paneId: string, text: string): boolean {
-    const clean = text.replace(/\x1b/g, '').replace(/\r\n/g, '\n');
-    if (!this.write(paneId, `\x1b[200~${clean}\x1b[201~`)) return false;
-    setTimeout(() => this.write(paneId, '\r'), 200);
-    return true;
+  /** Keyboard input from a person. */
+  type(paneId: string, data: string): boolean {
+    this.deliveries.typed(paneId);
+    return this.write(paneId, data);
+  }
+
+  /** Give the agent a message as soon as its input box is ready. Resolves false if it stopped before that. */
+  deliver(paneId: string, text: string): Promise<boolean> {
+    return this.deliveries.send(paneId, text);
+  }
+
+  /** The user says the agent is ready for what CIC is holding back. */
+  deliverNow(paneId: string): boolean {
+    return this.deliveries.now(paneId);
   }
 
   close(paneId: string): boolean {
     const l = this.live.get(paneId);
     if (!l) return false;
     l.stopping = true;
+    this.deliveries.drop(paneId);
     try {
       l.proc.kill();
     } catch (err) {
@@ -268,6 +359,7 @@ export class PaneManager {
     }
     fs.rmSync(path.join(this.deps.cicHome, 'panes', paneId), { recursive: true, force: true });
     this.deps.store.deletePane(paneId);
+    this.deps.notices.forget(paneId);
   }
 
   /** Map an agent token to its pane (only while the pane runs). */
@@ -282,6 +374,11 @@ export class PaneManager {
     return this.live.get(paneId)?.token ?? null;
   }
 
+  /** The daemon is shutting down. */
+  get closing(): boolean {
+    return this.shutDown;
+  }
+
   livePanes(): Pane[] {
     return [...this.live.values()].map((l) => l.pane);
   }
@@ -289,6 +386,7 @@ export class PaneManager {
   /** Daemon shutdown: stop every pane; their exit events are ignored from now on. */
   closeAll(): void {
     this.shutDown = true;
+    this.deliveries.close();
     for (const id of [...this.live.keys()]) this.close(id);
   }
 }

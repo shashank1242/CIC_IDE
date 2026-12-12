@@ -16,6 +16,7 @@ export function SettingsPage({ projectId }: { projectId: string }) {
   const profiles = useAgents((s) => s.profiles);
   const [cfg, setCfg] = useState<ChecksConfig | null>(null);
   const [rows, setRows] = useState<{ name: string; command: string }[]>([]);
+  const [setup, setSetup] = useState('');
   const [timeoutSec, setTimeoutSec] = useState(600);
   const [autoRun, setAutoRun] = useState(true);
   const [autoVerifier, setAutoVerifier] = useState<string>('');
@@ -26,6 +27,7 @@ export function SettingsPage({ projectId }: { projectId: string }) {
       (c) => {
         setCfg(c);
         setRows(c.checks.length ? c.checks : [{ name: 'test', command: '' }]);
+        setSetup(c.setup ?? '');
         setTimeoutSec(c.timeoutSec);
         setAutoRun(c.autoRun);
         setAutoVerifier(c.autoVerifier ?? '');
@@ -40,6 +42,7 @@ export function SettingsPage({ projectId }: { projectId: string }) {
       const next = await connection.request('checks.setConfig', {
         projectId,
         checks: rows.filter((r) => r.name.trim() && r.command.trim()).map((r) => ({ name: r.name.trim(), command: r.command.trim() })),
+        setup: setup.trim() || null,
         timeoutSec,
         autoRun,
         autoVerifier: autoVerifier || null,
@@ -68,6 +71,11 @@ export function SettingsPage({ projectId }: { projectId: string }) {
         ))}
         {!readOnly && <button type="button" className="btn ghost small" onClick={() => setRows([...rows, { name: '', command: '' }])}>＋ Add check</button>}
       </div>
+      <h2>Worktree setup</h2>
+      <p className="muted small">
+        Each agent works in a fresh copy of the project, without installed dependencies. CIC runs this command there once, and again when the lockfile changes.
+      </p>
+      <input className="input mono" aria-label="Setup command" value={setup} disabled={readOnly} placeholder="e.g. npm ci (leave empty for none)" onChange={(e) => setSetup(e.target.value)} />
       <label className="row small">
         Timeout per check
         <input className="input" type="number" min={10} max={7200} style={{ width: 90 }} value={timeoutSec} onChange={(e) => setTimeoutSec(Number(e.target.value))} />

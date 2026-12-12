@@ -77,6 +77,8 @@ export const Topics = {
   paneOutput: 'pane.output',
   /** payload: Pane */
   paneChanged: 'pane.changed',
+  /** payload: PaneNotice */
+  paneNotice: 'pane.notice',
   /** payload: PaneActivity */
   paneActivity: 'pane.activity',
   /** payload: Task */

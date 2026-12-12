@@ -44,6 +44,7 @@ export function AgentDock({ project }: { project: Project }) {
             <i style={{ background: p.color }} />
             {p.title}
             {p.status === 'exited' && <span className="muted"> (stopped)</span>}
+            <AttentionBadge paneId={p.id} />
             <LockBadge paneId={p.id} />
           </button>
         ))}
@@ -78,16 +79,18 @@ export function AgentDock({ project }: { project: Project }) {
           </div>
         )}
         {panes.map((p) => (
-          <TerminalView key={p.id} paneId={p.id} active={p.id === activePane} running={p.status === 'running'} />
+          <TerminalView key={`${p.id}:${p.launches}`} paneId={p.id} active={p.id === activePane} running={p.status === 'running'} />
         ))}
         {dropTarget && <div className="drop-hint">Drop to give these snippets to {active?.title}</div>}
         {active?.status === 'running' && <PaneLockBar paneId={active.id} />}
       </div>
 
+      {active && <PaneNoticeBar pane={active} />}
+
       {active && (
         <div className="pane-foot small">
           <div className="pane-meta">
-            <span className="mono muted" title={active.cwd}>{active.isolated ? `⎇ ${active.branch}` : 'shared project folder'}</span>
+            <span className="mono muted" title={active.cwd}>{active.branch ? `⎇ ${active.branch}` : active.isolated ? 'own copy of the work under review' : 'shared project folder'}</span>
             {task && <span className="pane-task">T-{task.number} {task.title}</span>}
             {active.intent && <span className="pane-intent" title="Declared with cic_intent">“{active.intent}”</span>}
           </div>
@@ -95,13 +98,7 @@ export function AgentDock({ project }: { project: Project }) {
             {active.status === 'running' ? (
               <button className="btn ghost small" onClick={() => void useAgents.getState().closePane(active.id)}>Stop</button>
             ) : (
-              <button
-                className="btn ghost small danger"
-                title={active.isolated ? 'Delete the pane, its worktree and its branch (unmerged work is lost)' : 'Remove the pane'}
-                onClick={() => void useAgents.getState().discardPane(active.id)}
-              >
-                Discard{active.isolated ? ' worktree' : ''}
-              </button>
+              <StoppedActions key={active.id} pane={active} canResume={profiles.find((p) => p.id === active.agent)?.resume ?? false} />
             )}
           </div>
         </div>
@@ -109,6 +106,83 @@ export function AgentDock({ project }: { project: Project }) {
 
       {drop && <TaskDialog pane={drop.pane} snippets={drop.snippets} onClose={() => setDrop(null)} />}
     </div>
+  );
+}
+
+/** What to do with a stopped agent. Its worktree is still there, so nothing is lost until it is discarded. */
+function StoppedActions({ pane, canResume }: { pane: Pane; canResume: boolean }) {
+  const [warning, setWarning] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const { resumePane, discardPane } = useAgents.getState();
+  const act = (fn: () => Promise<unknown>) => {
+    setBusy(true);
+    void fn().finally(() => setBusy(false));
+  };
+  return (
+    <>
+      {canResume && (
+        <button className="btn small" disabled={busy} title="Continue its conversation, in the same folder" onClick={() => act(() => resumePane(pane.id, false))}>Resume</button>
+      )}
+      <button
+        className="btn ghost small"
+        disabled={busy}
+        title={canResume ? 'Start the agent again in the same folder, without its earlier conversation' : 'Start it again in the same folder'}
+        onClick={() => act(() => resumePane(pane.id, true))}
+      >
+        {canResume ? 'Start fresh' : 'Start again'}
+      </button>
+      <button className="btn ghost small danger" disabled={busy} onClick={() => act(async () => setWarning(await discardPane(pane.id)))}>
+        Discard{pane.branch ? ' worktree' : ''}
+      </button>
+      {warning && (
+        <div className="modal-backdrop" onClick={() => setWarning(null)}>
+          <div className="modal" role="alertdialog" aria-label="Discard unmerged work" onClick={(e) => e.stopPropagation()}>
+            <h2>Delete this work?</h2>
+            <p>{warning}</p>
+            <div className="row">
+              <span className="grow" />
+              <button className="btn" autoFocus onClick={() => setWarning(null)}>Keep it</button>
+              <button className="btn danger" onClick={() => { setWarning(null); act(() => discardPane(pane.id, true)); }}>Delete for good</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+const DELIVERY_TEXT = {
+  starting: 'CIC has instructions for this agent and will send them once it has started.',
+  question: 'This agent is asking you something. Answer it above; CIC sends its instructions afterwards.',
+  typing: 'CIC has instructions for this agent and will send them when you stop typing.',
+  unsure: "CIC has instructions for this agent but can't tell whether it is ready. Is its input box empty and waiting?",
+} as const;
+
+/** What the terminal doesn't show: dependencies being installed, and text CIC is holding back. */
+function PaneNoticeBar({ pane }: { pane: Pane }) {
+  const notice = useAgents((s) => s.notices[pane.id]);
+  if (!notice) return null;
+  const { setup, delivery } = notice;
+  return (
+    <>
+      {delivery && pane.status === 'running' && (
+        <div className={`pane-notice ${delivery.reason === 'question' || delivery.reason === 'unsure' ? 'attention' : ''}`} role="status">
+          <span className="grow">{DELIVERY_TEXT[delivery.reason]}</span>
+          {delivery.reason === 'unsure' && (
+            <button className="btn small" onClick={() => void connection.request('panes.deliverNow', { paneId: pane.id }).catch(() => undefined)}>Yes, send now</button>
+          )}
+        </div>
+      )}
+      {setup?.state === 'running' && (
+        <div className="pane-notice" role="status">Installing this worktree&apos;s dependencies (<span className="mono">{setup.command}</span>)…</div>
+      )}
+      {setup?.state === 'failed' && (
+        <details className="pane-notice attention">
+          <summary>Installing dependencies failed (<span className="mono">{setup.command}</span>), so checks can&apos;t pass here. Change the command in Settings, or run checks to try again.</summary>
+          <pre className="check-output">{setup.output}</pre>
+        </details>
+      )}
+    </>
   );
 }
 
@@ -249,6 +323,13 @@ function PaneLockBar({ paneId }: { paneId: string }) {
       )}
     </div>
   );
+}
+
+/** Tab marker: this agent needs you before it can go on. */
+function AttentionBadge({ paneId }: { paneId: string }) {
+  const reason = useAgents((s) => s.notices[paneId]?.delivery?.reason);
+  if (reason !== 'question' && reason !== 'unsure') return null;
+  return <span className="attention-badge" title={DELIVERY_TEXT[reason]}>needs you</span>;
 }
 
 /** Tab marker: someone else is typing in this pane. */

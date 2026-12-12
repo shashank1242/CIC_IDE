@@ -7,6 +7,7 @@ import { ShipPanel } from './ShipPanel';
 
 const STATE_LABEL: Record<VerificationState, { text: string; cls: string; hint: string }> = {
   verified: { text: 'Verified', cls: 'ok', hint: 'Checks passed on exactly this code' },
+  checks_altered: { text: 'Passed, but checks changed', cls: 'warn', hint: 'The checks passed, but this change also altered the tests or how they run. A person has to approve it.' },
   failed: { text: 'Checks failed', cls: 'bad', hint: 'The latest checks on this code failed' },
   checked_then_edited: { text: 'Edited after checks', cls: 'warn', hint: 'Checks ran, then the code changed again: re-run them' },
   never_checked: { text: 'Never checked', cls: 'warn', hint: 'No checks have run on this code' },
@@ -114,6 +115,9 @@ function ReviewPanel({ paneId, onOpenSnippet }: { paneId: string; onOpenSnippet:
         <div>
           <h2>{pane.title} {task && <span className="muted">· T-{task.number} {task.title}</span>}</h2>
           <div className="mono muted small">{pane.branch ? `⎇ ${pane.branch}` : 'shared project folder'}</div>
+          {task?.status === 'approved' && review && task.approvedSignature !== review.signature && (
+            <p className="error small">The code changed after {task.approvedBy ?? 'someone'} approved it, so that approval no longer counts.</p>
+          )}
         </div>
         {state && (
           <span className={`state-badge ${state.cls}`} title={state.hint}>{state.text}</span>
@@ -136,8 +140,14 @@ function ReviewPanel({ paneId, onOpenSnippet }: { paneId: string; onOpenSnippet:
             <button className="btn ghost small" onClick={() => void startReviewer(task.id, 'reviewer', v.id)}>Review with {v.label}</button>
           </span>
         ))}
-        {task && task.status === 'verifying' && (
-          <button className="btn primary small" onClick={() => void useAgents.getState().setTaskStatus(task.id, 'approved')}>Approve</button>
+        {task && review && (task.status === 'verifying' || (task.status === 'approved' && task.approvedSignature !== review.signature)) && (
+          <button
+            className="btn primary small"
+            title="Approves exactly the code shown here. If it changes, it needs approving again."
+            onClick={() => void useAgents.getState().setTaskStatus(task.id, 'approved', review.signature)}
+          >
+            {task.status === 'approved' ? 'Approve the new version' : 'Approve'}
+          </button>
         )}
       </div>
 
@@ -212,7 +222,7 @@ function ReviewPanel({ paneId, onOpenSnippet }: { paneId: string; onOpenSnippet:
                 {file && (
                   <button className="link" onClick={() => void restore(paneId, s.id, file)}>restore {file.split('/').pop()}</button>
                 )}
-                <button className="link" onClick={() => void restore(paneId, s.id, null)}>restore all</button>
+                <RestoreAll onConfirm={() => restore(paneId, s.id, null)} />
               </li>
             ))}
           </ol>
@@ -231,6 +241,18 @@ async function startReviewer(taskId: string, role: 'verifier' | 'reviewer', agen
   }
 }
 
+function RestoreAll({ onConfirm }: { onConfirm: () => Promise<void> }) {
+  const [asking, setAsking] = useState(false);
+  if (!asking) return <button className="link" onClick={() => setAsking(true)}>restore all…</button>;
+  return (
+    <span className="confirm-inline">
+      Replace every file with this version? The current state is saved in the history first.{' '}
+      <button className="btn small" onClick={() => { setAsking(false); void onConfirm(); }}>Restore all</button>{' '}
+      <button className="btn ghost small" onClick={() => setAsking(false)}>Cancel</button>
+    </span>
+  );
+}
+
 async function restore(paneId: string, snapshotId: string, file: string | null) {
   try {
     await connection.request('history.restore', { paneId, snapshotId, file });
@@ -246,6 +268,7 @@ function RunSummary({ run, onOpenSnippet }: { run: CheckRun; onOpenSnippet?: (id
         <span className={`tag ${run.status === 'passed' ? 'ok' : run.status === 'running' ? 'muted' : 'bad'}`}>{run.status}</span>{' '}
         <span className="muted">{new Date(run.startedAt).toLocaleTimeString()}</span>
       </div>
+      {run.note && <p className="small run-note">{run.note}</p>}
       {run.results.map((r) => (
         <details key={r.name} className="check-result" open={r.exitCode !== 0 && run.status !== 'running'}>
           <summary className="small">

@@ -69,7 +69,8 @@ export class ActivityTracker {
     if (!project) return null;
     let touched: string[] = [];
     let changedFiles: string[] = [];
-    if (pane.baseRef && pane.status === 'running') {
+    // A verifier's frozen copy of someone else's work is not something it is editing.
+    if (pane.baseRef && pane.status === 'running' && pane.role === 'worker') {
       const changes = await changedRanges(pane.cwd, pane.baseRef);
       changedFiles = changes.map((c) => c.file);
       for (const c of changes) {

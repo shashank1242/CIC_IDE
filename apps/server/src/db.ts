@@ -192,6 +192,13 @@ const MIGRATIONS: string[] = [
    );
    ALTER TABLE panes ADD COLUMN started_by TEXT;`,
   `ALTER TABLE tasks ADD COLUMN approved_by TEXT;`,
+  // Approvals and verdicts belong to one exact version of the code.
+  `ALTER TABLE tasks ADD COLUMN approved_signature TEXT;
+   ALTER TABLE reports ADD COLUMN signature TEXT;
+   ALTER TABLE check_runs ADD COLUMN note TEXT;
+   ALTER TABLE panes ADD COLUMN review_signature TEXT;
+   ALTER TABLE panes ADD COLUMN session_id TEXT;
+   ALTER TABLE panes ADD COLUMN launches INTEGER NOT NULL DEFAULT 1;`,
 ];
 
 export type Db = DatabaseSync;

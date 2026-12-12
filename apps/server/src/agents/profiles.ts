@@ -32,6 +32,10 @@ export interface LaunchContext {
   systemPrompt: string;
   /** Claude plugin folder carrying the project's skills, if any. */
   pluginDir: string | null;
+  /** The conversation id CIC chose (agents with `ownSessionId`). */
+  sessionId: string | null;
+  /** Continue the pane's earlier conversation instead of starting one. */
+  resume: boolean;
 }
 
 export interface Launch {
@@ -44,6 +48,10 @@ export interface ProfileDef {
   label: string;
   binary: string | null;
   cicTools: boolean;
+  /** Can continue a stopped conversation. */
+  resume: boolean;
+  /** Accepts a conversation id from CIC, so exactly that conversation can be continued. */
+  ownSessionId: boolean;
   note: string | null;
   launch(exe: string, ctx: LaunchContext): Launch;
 }
@@ -64,6 +72,7 @@ export const SYSTEM_PROMPT = `You are working inside CIC, a graph IDE. The \`cic
 - cic_task_create: file follow-up work you notice but should not do now
 - cic_message / cic_messages / cic_agents: coordinate with other agents
 - cic_skills / cic_skill: the project's skills (team instructions); read any that fit your task
+CIC installs the project's dependencies in your worktree by itself when you start. If cic_overview says that is still running, don't install them yourself.
 Work only inside your working directory.`;
 
 const PROFILES: ProfileDef[] = [
@@ -72,6 +81,8 @@ const PROFILES: ProfileDef[] = [
     label: 'Claude Code',
     binary: 'claude',
     cicTools: true,
+    resume: true,
+    ownSessionId: true,
     note: null,
     launch: (exe, ctx) => {
       const configPath = path.join(ctx.stateDir, 'mcp.json');
@@ -82,7 +93,9 @@ const PROFILES: ProfileDef[] = [
       );
       return {
         file: exe,
-        args: ['--mcp-config', configPath, '--append-system-prompt', ctx.systemPrompt, ...(ctx.pluginDir ? ['--plugin-dir', ctx.pluginDir] : [])],
+        args: ['--mcp-config', configPath, '--append-system-prompt', ctx.systemPrompt, ...(ctx.pluginDir ? ['--plugin-dir', ctx.pluginDir] : []),
+          ...(ctx.resume ? (ctx.sessionId ? ['--resume', ctx.sessionId] : ['--continue']) : ctx.sessionId ? ['--session-id', ctx.sessionId] : []),
+        ],
       };
     },
   },
@@ -91,12 +104,16 @@ const PROFILES: ProfileDef[] = [
     label: 'Codex',
     binary: 'codex',
     cicTools: true,
+    resume: true,
+    ownSessionId: false,
     note: null,
     launch: (exe, ctx) => {
       const env = Object.entries(ctx.mcpEnv).map(([k, v]) => `${k}=${tomlLiteral(v)}`).join(', ');
       return {
         file: exe,
         args: [
+          // --last only looks at conversations from this folder, and each pane has its own.
+          ...(ctx.resume ? ['resume', '--last'] : []),
           '-c', `mcp_servers.cic.command=${tomlLiteral(ctx.mcpCommand)}`,
           '-c', `mcp_servers.cic.args=[${ctx.mcpArgs.map(tomlLiteral).join(', ')}]`,
           '-c', `mcp_servers.cic.env={ ${env} }`,
@@ -109,6 +126,8 @@ const PROFILES: ProfileDef[] = [
     label: 'Gemini CLI',
     binary: 'gemini',
     cicTools: false,
+    resume: false,
+    ownSessionId: false,
     note: 'Runs without CIC tools for now (not yet verified with this CLI).',
     launch: (exe) => ({ file: exe, args: [] }),
   },
@@ -117,6 +136,8 @@ const PROFILES: ProfileDef[] = [
     label: 'OpenCode',
     binary: 'opencode',
     cicTools: false,
+    resume: false,
+    ownSessionId: false,
     note: 'Runs without CIC tools for now (not yet verified with this CLI).',
     launch: (exe) => ({ file: exe, args: [] }),
   },
@@ -125,6 +146,8 @@ const PROFILES: ProfileDef[] = [
     label: 'Aider',
     binary: 'aider',
     cicTools: false,
+    resume: false,
+    ownSessionId: false,
     note: 'Runs without CIC tools for now (not yet verified with this CLI).',
     launch: (exe) => ({ file: exe, args: [] }),
   },
@@ -133,6 +156,8 @@ const PROFILES: ProfileDef[] = [
     label: process.platform === 'win32' ? 'PowerShell' : 'Shell',
     binary: null,
     cicTools: false,
+    resume: false,
+    ownSessionId: false,
     note: 'A plain terminal in the working directory.',
     launch: (exe) => ({ file: exe, args: process.platform === 'win32' ? ['-NoLogo'] : ['-l'] }),
   },
@@ -152,17 +177,46 @@ export function resolveProfile(id: string): { def: ProfileDef; exe: string | nul
 export function listProfiles(): AgentProfile[] {
   return PROFILES.map((def) => {
     const exe = def.binary ? which(def.binary) : shellExe();
-    return { id: def.id, label: def.label, command: exe, cicTools: def.cicTools, note: def.note };
+    return { id: def.id, label: def.label, command: exe, cicTools: def.cicTools, resume: def.resume, note: def.note };
   });
 }
 
-/**
- * Windows can't CreateProcess a .cmd/.bat directly: run it through cmd.exe.
- * node-pty quotes the argument list itself.
- */
-export function platformLaunch(l: Launch): Launch {
-  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(l.file)) {
-    return { file: process.env.ComSpec ?? 'cmd.exe', args: ['/d', '/s', '/c', l.file, ...l.args] };
+/** What a pty is started with. On Windows `args` can be a ready-made command line. */
+export interface PlatformLaunch {
+  file: string;
+  args: string[] | string;
+}
+
+/** The program an npm-style `.cmd` shim starts (`"%~dp0\\node_modules\\pkg\\cli.js" %*`), or null for other batch files. */
+function shimTarget(cmdFile: string): string | null {
+  let text: string;
+  try {
+    text = fs.readFileSync(cmdFile, 'utf8');
+  } catch {
+    return null;
   }
-  return l;
+  const m = /"%(?:~dp0|dp0%)\\?([^"%]+\.(?:[cm]?js|exe))"\s+%\*/i.exec(text);
+  if (!m) return null;
+  const target = path.join(path.dirname(cmdFile), m[1]!);
+  return fs.existsSync(target) ? target : null;
+}
+
+const CMD_META = /([()\][%!^"`<>&|;, *?])/g;
+/** Quote one argument for a batch file that passes it on with %* (parsed twice by cmd.exe). */
+function cmdArgument(arg: string): string {
+  const quoted = `"${arg.replace(/\r?\n/g, ' ').replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, '$1$1')}"`;
+  return quoted.replace(CMD_META, '^$1').replace(CMD_META, '^$1');
+}
+
+/**
+ * Windows can't start a .cmd/.bat directly, and cmd.exe mangles arguments with spaces,
+ * newlines or `&`. Most CLIs are npm shims: start the program behind the shim instead.
+ * Other batch files go through cmd.exe with everything escaped (newlines become spaces).
+ */
+export function platformLaunch(l: Launch): PlatformLaunch {
+  if (process.platform !== 'win32' || !/\.(cmd|bat)$/i.test(l.file)) return l;
+  const target = shimTarget(l.file);
+  if (target) return /\.exe$/i.test(target) ? { file: target, args: l.args } : { file: which('node') ?? process.execPath, args: [target, ...l.args] };
+  const line = [l.file.replace(CMD_META, '^$1'), ...l.args.map(cmdArgument)].join(' ');
+  return { file: process.env.ComSpec ?? 'cmd.exe', args: `/d /s /c "${line}"` };
 }

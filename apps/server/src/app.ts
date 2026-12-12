@@ -22,6 +22,7 @@ import { createRequire } from 'node:module';
 import { ActivityTracker } from './agents/activity.js';
 import { createAgentHandlers } from './agents/handlers.js';
 import { PaneManager } from './agents/panes.js';
+import { PaneNotices } from './agents/notices.js';
 import { AgentStore } from './agents/store.js';
 import { ReviewService } from './review/service.js';
 import { createReviewHandlers } from './review/handlers.js';
@@ -116,6 +117,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
   const agents = new AgentStore(db);
   let boundPort = config.port;
   const skills = new SkillStore(db, config.cicHome);
+  const notices = new PaneNotices(hub);
   const panes = new PaneManager({
     store: agents,
     hub,
@@ -124,8 +126,12 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
     mcpScript: resolveMcpScript(),
     log: app.log,
     skillsFor: (project) => skills.effective(project.id, project.root),
+    notices,
+    // Install dependencies right away, so the agent can run the project's tests.
+    onStarted: (project, pane) => void review.prepare(project, pane).catch((err) => app.log.warn({ err, pane: pane.id }, 'worktree setup failed')),
+    ...(config.delivery ? { delivery: config.delivery } : {}),
   });
-  const review = new ReviewService({ db, hub, projects, agents, panes, index, indexStore, graph, cicHome: config.cicHome, log: app.log, skills });
+  const review = new ReviewService({ db, hub, projects, agents, panes, index, indexStore, graph, cicHome: config.cicHome, notices, log: app.log, skills, live });
   const activity = new ActivityTracker(panes, agents, indexStore, hub, (id) => projects.get(id), (pane) => review.snapshot(pane));
   const sharing = new SharingService({
     db,
@@ -166,9 +172,13 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
       },
     }),
     ...createAgentHandlers({
-      projects, hub, panes, agents, index, indexStore, graph, activity, live,
+      projects, hub, panes, agents, index, indexStore, graph, activity, live, notices,
+      signature: (pane) => review.signature(pane),
       onTaskComplete: (task) => review.onTaskComplete(task),
-      onDiscard: (pane) => review.shadow.removePane(pane.projectId, pane.id),
+      onDiscard: async (pane) => {
+        await review.setup.forget(pane.cwd);
+        review.shadow.removePane(pane.projectId, pane.id);
+      },
     }),
     ...createReviewHandlers({ projects, agents, review }),
     ...createSkillHandlers({ projects, skills, panes, hub }),
@@ -176,7 +186,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
     ...createRepoHandlers({ projects, branches, hub, team }),
     ...createShipHandlers(
       new ShipService({
-        db, hub, projects, agents, review,
+        db, hub, projects, agents, review, worktreesRoot: panes.worktreesRoot,
         ...(config.githubApi ? { githubApi: config.githubApi } : {}),
         ...(config.tokenStore ? { tokens: config.tokenStore } : {}),
       }),
@@ -192,7 +202,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
       return reply.code(403).send({ error: 'forbidden_origin' });
     }
     const url = req.url.split('?')[0] ?? '';
-    const open = url === '/api/health' || url === '/api/session' || url.startsWith('/api/join/') || !url.startsWith('/api/');
+    const open = url === '/api/health' || url === '/api/print-link' || url === '/api/session' || url.startsWith('/api/join/') || !url.startsWith('/api/');
     if (!open && !personFor(req.headers)) {
       req.log.warn({ path: url }, 'rejected an API request without a valid session');
       return reply.code(401).send({ error: 'unauthorized' });
@@ -205,7 +215,18 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
     return payload;
   });
 
-  app.get('/api/health', async () => ({ ok: true }));
+  app.get('/api/health', async () => ({ ok: true, app: 'cic' }));
+
+  // `npm run url`: print the sign-in link again, in the daemon's own terminal only. Whoever
+  // asks learns nothing, so agents running as the same user can't use this to become the owner.
+  let lastPrint = 0;
+  app.post('/api/print-link', async (req, reply) => {
+    if (!config.printLink || !/^(::ffff:)?127\.|^::1$/.test(req.socket.remoteAddress ?? '')) return reply.code(404).send({ error: 'not_found' });
+    if (Date.now() - lastPrint < 3000) return reply.code(429).send({ error: 'too_many_attempts' });
+    lastPrint = Date.now();
+    config.printLink();
+    return reply.code(204).send();
+  });
 
   /** Sign-in attempts are throttled per address; returns false (and replies 429) when blocked. */
   const throttled = (req: { socket: { remoteAddress?: string | undefined } }, reply: import('fastify').FastifyReply, kind: string): boolean => {
@@ -391,6 +412,8 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
       const addr = app.server.address();
       const port = typeof addr === 'object' && addr ? addr.port : config.port;
       boundPort = port;
+      // Only now is it certain that no other CIC is running these panes.
+      agents.markAllExited();
       activity.start();
       await sharing.restore();
       // Port 0 (tests) binds a random port: trust that one.
@@ -403,6 +426,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
       clones.closeAll();
       await activity.stop();
       panes.closeAll();
+      await review.close();
       hub.closeAll();
       clearInterval(heartbeat);
       live.close();

@@ -12,6 +12,8 @@ export const ChecksConfig = z.object({
   /** Where the commands came from. */
   source: z.enum(['repo', 'project', 'detected', 'none']),
   checks: z.array(CheckSpec),
+  /** Command that prepares a new worktree (e.g. `npm ci`), or null for none. */
+  setup: z.string().nullable(),
   timeoutSec: z.number(),
   /** Run checks automatically when an agent completes a task. */
   autoRun: z.boolean(),
@@ -40,8 +42,10 @@ export const CheckRun = z.object({
   projectId: z.string(),
   paneId: z.string().nullable(),
   taskId: z.string().nullable(),
-  /** Content signature (shadow tree id) of the code the checks ran against. */
+  /** Content signature (shadow tree id) of the code the checks ran against; null when the result vouches for no particular code. */
   signature: z.string().nullable(),
+  /** Why this result needs explaining (e.g. the code changed during the run). */
+  note: z.string().nullable(),
   status: z.enum(['running', 'passed', 'failed', 'error']),
   startedAt: z.number(),
   finishedAt: z.number().nullable(),
@@ -73,12 +77,14 @@ export const Report = z.object({
   verdict: z.enum(['pass', 'needs_changes', 'fail']),
   summary: z.string(),
   findings: z.array(Finding),
+  /** Signature of the code this verdict is about. */
+  signature: z.string().nullable(),
   createdAt: z.number(),
 });
 export type Report = z.infer<typeof Report>;
 
 export const Smell = z.object({
-  rule: z.enum(['tests_with_code', 'deleted_assertions', 'skipped_tests', 'new_suppressions', 'lowered_thresholds']),
+  rule: z.enum(['tests_with_code', 'deleted_assertions', 'skipped_tests', 'new_suppressions', 'lowered_thresholds', 'deleted_tests', 'checks_changed']),
   message: z.string(),
   file: z.string(),
   line: z.number().nullable(),
@@ -86,7 +92,8 @@ export const Smell = z.object({
 });
 export type Smell = z.infer<typeof Smell>;
 
-export const VerificationState = z.enum(['verified', 'failed', 'checked_then_edited', 'never_checked', 'no_changes']);
+/** checks_altered: the checks passed, but this change also weakened the tests or changed how they run. */
+export const VerificationState = z.enum(['verified', 'checks_altered', 'failed', 'checked_then_edited', 'never_checked', 'no_changes']);
 export type VerificationState = z.infer<typeof VerificationState>;
 
 export const Snapshot = z.object({
@@ -113,6 +120,8 @@ export const Review = z.object({
   branch: z.string().nullable(),
   baseRef: z.string().nullable(),
   state: VerificationState,
+  /** Signature of the code being shown; approvals are tied to it. */
+  signature: z.string().nullable(),
   /** Line quoted from the check output that decided the state, if any. */
   evidence: z.string().nullable(),
   changes: z.array(FileChange),
@@ -140,6 +149,8 @@ export const ReviewMethods = {
     params: z.object({
       projectId: Id,
       checks: z.array(CheckSpec).max(20),
+      /** Command preparing new worktrees; null for none, left out to use the detected one. */
+      setup: z.string().max(2000).nullable().optional(),
       timeoutSec: z.number().int().min(10).max(7200),
       autoRun: z.boolean(),
       autoVerifier: z.string().max(40).nullable(),

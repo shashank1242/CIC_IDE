@@ -110,8 +110,8 @@ describe('sign-in help', () => {
   });
 
   it('finds the running daemon from daemon.json', () => {
-    fs.writeFileSync(path.join(home, 'daemon.json'), JSON.stringify({ pid: process.pid, port: 7777, token: 'x'.repeat(64) }));
-    expect(readDaemonInfo(home)).toEqual({ pid: process.pid, port: 7777, token: 'x'.repeat(64) });
+    fs.writeFileSync(path.join(home, 'daemon.json'), JSON.stringify({ pid: process.pid, port: 7777 }));
+    expect(readDaemonInfo(home)).toEqual({ pid: process.pid, port: 7777 });
     expect(isRunning(process.pid)).toBe(true);
     fs.writeFileSync(path.join(home, 'daemon.json'), '{"pid":"nope"}');
     expect(readDaemonInfo(home)).toBeNull();

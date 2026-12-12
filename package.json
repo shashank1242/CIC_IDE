@@ -15,6 +15,8 @@
   "scripts": {
     "build": "npm run build -w @cic/protocol && npm run build -w @cic/indexer && npm run build -w @cic/mcp && npm run build -w @cic/server && npm run build -w @cic/web",
     "typecheck": "npm run build -w @cic/protocol && npm run build -w @cic/indexer && npm run typecheck --workspaces --if-present",
+    "build:libs": "npm run build -w @cic/protocol && npm run build -w @cic/indexer && npm run build -w @cic/mcp",
+    "pretest": "npm run build:libs",
     "test": "vitest run",
     "test:watch": "vitest",
     "dev": "npm run build -w @cic/mcp && concurrently -k -n server,web -c cyan,magenta \"npm run dev -w @cic/server\" \"npm run dev -w @cic/web\"",

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from './app.js';
 import { loadConfig } from './config.js';
-import { signInMessage } from './remote.js';
+import { cicAnswers, runningDaemon, signInMessage } from './remote.js';
 
 async function main() {
   const config = loadConfig();
@@ -19,14 +19,31 @@ async function main() {
     if (fs.existsSync(path.join(builtWeb, 'index.html'))) config.webDist = builtWeb;
   }
 
-  const server = await createServer(config);
-  const port = await server.listen();
+  // A second daemon on the same state folder would fight the first over it.
+  const other = await runningDaemon(config.cicHome);
+  if (other) {
+    console.error(`\n  CIC is already running at http://127.0.0.1:${other.port}/ (process ${other.pid}).\n  Open that address, or run "npm run url" to see its sign-in link again.\n`);
+    process.exit(1);
+  }
 
-  // Local tools (the MCP proxy, CLI) find the running daemon through this file.
+  let printLink = () => {};
+  config.printLink = () => printLink();
+  const server = await createServer(config);
+  let port: number;
+  try {
+    port = await server.listen();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw err;
+    const who = (await cicAnswers(config.port)) ? 'another CIC (with a different CIC_HOME)' : 'another program';
+    console.error(`\n  Port ${config.port} is already used by ${who}.\n  Stop it, or start CIC on another port by setting CIC_PORT, for example CIC_PORT=${config.port + 1}.\n`);
+    process.exit(1);
+  }
+
+  // `npm run url` and a second start find the running daemon through this file. The token stays out of it.
   const daemonFile = path.join(config.cicHome, 'daemon.json');
   fs.writeFileSync(
     daemonFile,
-    JSON.stringify({ pid: process.pid, port, token: server.token }, null, 2),
+    JSON.stringify({ pid: process.pid, port }, null, 2),
     { mode: 0o600 },
   );
   // A file left by a crashed run keeps its old mode: make sure it's private now.
@@ -34,7 +51,8 @@ async function main() {
 
   const uiPort = config.webDist ? port : (config.extraAllowedPorts[0] ?? port);
   // Printed to the terminal only. Opening this URL signs the browser in.
-  console.log(signInMessage({ port: uiPort, token: server.token, remote: config.remote ?? false, forwardedPorts: config.forwardedPorts ?? [] }));
+  printLink = () => console.log(signInMessage({ port: uiPort, token: server.token, remote: config.remote ?? false, forwardedPorts: config.forwardedPorts ?? [] }));
+  printLink();
 
   let closing = false;
   const shutdown = async () => {
@@ -47,6 +65,15 @@ async function main() {
       process.exit(0);
     }
   };
+  // Say why, instead of just disappearing with everyone's agents.
+  process.on('uncaughtException', (err) => {
+    console.error('\n  CIC stopped because of an unexpected error. Please report this:\n', err);
+    try {
+      fs.rmSync(daemonFile, { force: true });
+    } finally {
+      process.exit(1);
+    }
+  });
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
 }

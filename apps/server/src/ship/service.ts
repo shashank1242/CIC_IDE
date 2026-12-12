@@ -5,10 +5,14 @@ import type { Db } from '../db.js';
 import { RpcError } from '../errors.js';
 import type { Hub } from '../hub.js';
 import type { ProjectRegistry } from '../projects/registry.js';
-import { git } from '../agents/git.js';
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { addDetachedWorktree, git, removeWorktree } from '../agents/git.js';
 import { which } from '../agents/profiles.js';
 import type { AgentStore } from '../agents/store.js';
+import { WEAKENING } from '../review/integrity.js';
 import type { ReviewService } from '../review/service.js';
+import { evidenceLine } from '../review/checks.js';
 import { parseRepoUrl } from '../repos/url.js';
 
 const KEYCHAIN_SERVICE = 'cic-ide';
@@ -20,6 +24,8 @@ export interface ShipDeps {
   projects: ProjectRegistry;
   agents: AgentStore;
   review: ReviewService;
+  /** Where CIC puts its git worktrees. */
+  worktreesRoot: string;
   /** GitHub REST API base (tests point this at a local fake). */
   githubApi?: string;
   /** Token store (tests inject an in-memory one instead of the OS keychain). */
@@ -122,12 +128,17 @@ export class ShipService {
   }
 
   async gate(pane: Pane): Promise<ShipGate> {
-    const { state } = await this.d.review.status(pane);
-    const task = this.task(pane);
-    const pass = this.d.review.listReports(pane.projectId).find((r) => r.paneId === pane.id && r.verdict === 'pass');
-    const approvedBy = task?.status === 'approved' || task?.status === 'shipped' ? (task.approvedBy ?? 'you') : pass ? `${pass.kind} report` : null;
+    const { state, signature, smells } = await this.d.review.status(pane);
+    const approval = this.d.review.approval(pane, this.task(pane), signature);
+    const approvedBy = approval.by;
     const reasons: string[] = [];
-    if (state !== 'verified') {
+    if (state === 'checks_altered') {
+      // Passing checks prove less when the change also touched the checks: an agent's word isn't enough.
+      if (!approval.person) {
+        const files = [...new Set(smells.filter((s) => WEAKENING.has(s.rule)).map((s) => s.file))];
+        reasons.push(`This change also alters the tests or how they run (${files.slice(0, 5).join(', ')}${files.length > 5 ? ', …' : ''}), so a person has to approve it.`);
+      }
+    } else if (state !== 'verified') {
       reasons.push(
         state === 'never_checked' ? 'Checks have not run on this code.'
           : state === 'failed' ? 'The latest checks failed.'
@@ -135,7 +146,7 @@ export class ShipService {
               : 'There are no changes to ship.',
       );
     }
-    if (!approvedBy) reasons.push('Not approved yet (approve the task, or get a passing verifier/reviewer report).');
+    if (approval.reason && !(state === 'checks_altered' && reasons.length)) reasons.push(approval.reason);
     return { checks: state, approved: Boolean(approvedBy), approvedBy, ok: reasons.length === 0, reasons };
   }
 
@@ -280,15 +291,46 @@ export class ShipService {
     const dirtyRoot = await git(root, ['status', '--porcelain', '--untracked-files=no']);
     if (dirtyRoot.stdout.trim()) throw new RpcError('conflict', 'The main checkout has uncommitted changes. Commit or stash them first.');
     const message = `Merge ${pane.branch}${override ? `\n\nShipped past the CIC gate${by ? ` by ${by}` : ''}: ${override}` : ''}`;
-    // (merge has no stdin message option; execFile passes -m safely without a shell)
-    const m = await run('git', ['merge', '--no-ff', '-m', message, pane.branch!], root);
-    if (m.code !== 0) {
-      await git(root, ['merge', '--abort']);
-      throw new RpcError('conflict', `Merge conflict, nothing was changed: ${(m.stdout || m.stderr).trim().slice(0, 800)}`);
+    // When main hasn't moved since this work started, the merged code is the code that was checked.
+    const upToDate = (await git(root, ['merge-base', '--is-ancestor', 'HEAD', pane.branch!])).code === 0;
+    if (!upToDate && !override) await this.mergeChecked(pane, root, base, message);
+    else {
+      // (merge has no stdin message option; execFile passes -m safely without a shell)
+      const m = await run('git', ['merge', '--no-ff', '-m', message, pane.branch!], root);
+      if (m.code !== 0) {
+        await git(root, ['merge', '--abort']);
+        throw new RpcError('conflict', `Merge conflict, nothing was changed: ${(m.stdout || m.stderr).trim().slice(0, 800)}`);
+      }
     }
     const commit = (await git(root, ['rev-parse', 'HEAD'])).stdout.trim();
     this.markShipped(pane, {});
     return { commit };
+  }
+
+  /** Merge in a throwaway worktree, run the checks there, and only then move the main checkout to the result. */
+  private async mergeChecked(pane: Pane, root: string, base: string, message: string): Promise<void> {
+    const project = this.d.projects.get(pane.projectId)!;
+    const start = (await git(root, ['rev-parse', 'HEAD'])).stdout.trim();
+    const dir = path.join(this.d.worktreesRoot, project.id, `merge-${crypto.randomUUID().slice(0, 8)}`);
+    try {
+      await addDetachedWorktree(root, dir, start);
+      const m = await run('git', ['merge', '--no-ff', '-m', message, pane.branch!], dir);
+      if (m.code !== 0) throw new RpcError('conflict', `Merge conflict, nothing was changed: ${(m.stdout || m.stderr).trim().slice(0, 800)}`);
+      const merged = (await git(dir, ['rev-parse', 'HEAD'])).stdout.trim();
+      const checks = await this.d.review.checkMerge(project, pane, dir, base);
+      if (checks.status !== 'passed') {
+        throw new RpcError(
+          'conflict',
+          `This work passes on its own, but the checks fail once it is put together with the latest ${base} (${evidenceLine(checks.results) ?? 'no output'}). ${base} was not changed. Ask the agent to merge ${base} into its branch and fix it.`,
+        );
+      }
+      const ff = await run('git', ['merge', '--ff-only', merged], root);
+      const now = (await git(root, ['rev-parse', 'HEAD'])).stdout.trim();
+      if (ff.code !== 0 || now !== merged) throw new RpcError('conflict', `${base} changed while the merge was being checked, so nothing was merged. Try again.`);
+    } finally {
+      await this.d.review.setup.forget(dir);
+      await removeWorktree(root, dir, null, this.d.worktreesRoot).catch(() => undefined);
+    }
   }
 
   private markShipped(pane: Pane, patch: { prUrl?: string }) {

@@ -7,11 +7,12 @@ interface PaneRow {
   id: string; project_id: string; agent: string; title: string; cwd: string; isolated: number;
   branch: string | null; base_ref: string | null; color: string; status: string; exit_code: number | null;
   intent: string | null; created_at: number; role: string; review_task_id: string | null; started_by: string | null;
+  review_signature: string | null; session_id: string | null; launches: number;
 }
 interface TaskRow {
   id: string; project_id: string; number: number; title: string; body: string; snippet_ids: string;
   pane_id: string | null; status: string; intent: string | null; summary: string | null;
-  created_by: string; created_at: number; updated_at: number; pr_url: string | null; approved_by: string | null;
+  created_by: string; created_at: number; updated_at: number; pr_url: string | null; approved_by: string | null; approved_signature: string | null;
 }
 
 const toPane = (r: PaneRow): Pane => ({
@@ -19,11 +20,12 @@ const toPane = (r: PaneRow): Pane => ({
   branch: r.branch, baseRef: r.base_ref, color: r.color, status: r.status as Pane['status'],
   exitCode: r.exit_code === null ? null : Number(r.exit_code), createdAt: Number(r.created_at), intent: r.intent,
   role: (r.role ?? 'worker') as Pane['role'], reviewTaskId: r.review_task_id ?? null, startedBy: r.started_by ?? null,
+  reviewSignature: r.review_signature ?? null, sessionId: r.session_id ?? null, launches: Number(r.launches ?? 1),
 });
 const toTask = (r: TaskRow): Task => ({
   id: r.id, number: Number(r.number), projectId: r.project_id, title: r.title, body: r.body,
   snippetIds: JSON.parse(r.snippet_ids) as string[], paneId: r.pane_id, status: r.status as TaskStatus,
-  intent: r.intent, summary: r.summary, prUrl: r.pr_url ?? null, approvedBy: r.approved_by ?? null, createdBy: r.created_by, createdAt: Number(r.created_at), updatedAt: Number(r.updated_at),
+  intent: r.intent, summary: r.summary, prUrl: r.pr_url ?? null, approvedBy: r.approved_by ?? null, approvedSignature: r.approved_signature ?? null, createdBy: r.created_by, createdAt: Number(r.created_at), updatedAt: Number(r.updated_at),
 });
 
 /** Distinct pane colours on a dark background. */
@@ -35,11 +37,13 @@ export class AgentStore {
   // ---------------------------------------------------------------- panes
 
   createPane(
-    p: Omit<Pane, 'id' | 'color' | 'status' | 'exitCode' | 'createdAt' | 'intent' | 'role' | 'reviewTaskId' | 'startedBy'> & {
+    p: Omit<Pane, 'id' | 'color' | 'status' | 'exitCode' | 'createdAt' | 'intent' | 'role' | 'reviewTaskId' | 'startedBy' | 'reviewSignature' | 'sessionId' | 'launches'> & {
       id?: string;
       role?: Pane['role'];
       reviewTaskId?: string | null;
       startedBy?: string | null;
+      reviewSignature?: string | null;
+      sessionId?: string | null;
     },
   ): Pane {
     const used = this.listPanes(p.projectId).filter((x) => x.status === 'running').map((x) => x.color);
@@ -47,13 +51,14 @@ export class AgentStore {
     const pane: Pane = {
       ...p, id: p.id ?? crypto.randomUUID(), color, status: 'running', exitCode: null, createdAt: this.now(), intent: null,
       role: p.role ?? 'worker', reviewTaskId: p.reviewTaskId ?? null, startedBy: p.startedBy ?? null,
+      reviewSignature: p.reviewSignature ?? null, sessionId: p.sessionId ?? null, launches: 1,
     };
     this.db
       .prepare(
-        `INSERT INTO panes (id, project_id, agent, title, cwd, isolated, branch, base_ref, color, status, exit_code, intent, created_at, role, review_task_id, started_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?)`,
+        `INSERT INTO panes (id, project_id, agent, title, cwd, isolated, branch, base_ref, color, status, exit_code, intent, created_at, role, review_task_id, started_by, review_signature, session_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(pane.id, pane.projectId, pane.agent, pane.title, pane.cwd, pane.isolated ? 1 : 0, pane.branch, pane.baseRef, pane.color, pane.status, pane.createdAt, pane.role, pane.reviewTaskId, pane.startedBy);
+      .run(pane.id, pane.projectId, pane.agent, pane.title, pane.cwd, pane.isolated ? 1 : 0, pane.branch, pane.baseRef, pane.color, pane.status, pane.createdAt, pane.role, pane.reviewTaskId, pane.startedBy, pane.reviewSignature, pane.sessionId);
     return pane;
   }
 
@@ -74,6 +79,12 @@ export class AgentStore {
 
   setPaneStatus(id: string, status: Pane['status'], exitCode: number | null): Pane {
     this.db.prepare('UPDATE panes SET status = ?, exit_code = ? WHERE id = ?').run(status, exitCode, id);
+    return this.requirePane(id);
+  }
+
+  /** The pane's agent was started again. */
+  setPaneRelaunched(id: string, sessionId: string | null): Pane {
+    this.db.prepare("UPDATE panes SET status = 'running', exit_code = NULL, launches = launches + 1, session_id = ? WHERE id = ?").run(sessionId, id);
     return this.requirePane(id);
   }
 
@@ -99,7 +110,7 @@ export class AgentStore {
     const row = this.db.prepare('SELECT COALESCE(MAX(number), 0) + 1 AS n FROM tasks WHERE project_id = ?').get(t.projectId) as { n: number };
     const task: Task = {
       id: crypto.randomUUID(), number: Number(row.n), projectId: t.projectId, title: t.title, body: t.body,
-      snippetIds: t.snippetIds, paneId: null, status: 'queued', intent: null, summary: null, prUrl: null, approvedBy: null, createdBy: t.createdBy,
+      snippetIds: t.snippetIds, paneId: null, status: 'queued', intent: null, summary: null, prUrl: null, approvedBy: null, approvedSignature: null, createdBy: t.createdBy,
       createdAt: this.now(), updatedAt: this.now(),
     };
     this.db
@@ -134,12 +145,17 @@ export class AgentStore {
     return r ? toTask(r) : null;
   }
 
-  updateTask(id: string, patch: Partial<Pick<Task, 'title' | 'body' | 'status' | 'paneId' | 'intent' | 'summary' | 'prUrl' | 'approvedBy'>>): Task {
+  updateTask(id: string, patch: Partial<Pick<Task, 'title' | 'body' | 'status' | 'paneId' | 'intent' | 'summary' | 'prUrl' | 'approvedBy' | 'approvedSignature'>>): Task {
     const cur = this.requireTask(id);
     const next = { ...cur, ...patch, updatedAt: this.now() };
+    // Moving a task back out of "approved" takes the approval with it.
+    if (patch.status && patch.status !== 'approved' && patch.status !== 'shipped') {
+      next.approvedBy = null;
+      next.approvedSignature = null;
+    }
     this.db
-      .prepare('UPDATE tasks SET title = ?, body = ?, status = ?, pane_id = ?, intent = ?, summary = ?, pr_url = ?, approved_by = ?, updated_at = ? WHERE id = ?')
-      .run(next.title, next.body, next.status, next.paneId, next.intent, next.summary, next.prUrl, next.approvedBy, next.updatedAt, id);
+      .prepare('UPDATE tasks SET title = ?, body = ?, status = ?, pane_id = ?, intent = ?, summary = ?, pr_url = ?, approved_by = ?, approved_signature = ?, updated_at = ? WHERE id = ?')
+      .run(next.title, next.body, next.status, next.paneId, next.intent, next.summary, next.prUrl, next.approvedBy, next.approvedSignature, next.updatedAt, id);
     return next;
   }
 

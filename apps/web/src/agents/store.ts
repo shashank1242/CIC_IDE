@@ -1,6 +1,7 @@
 import { create } from 'zustand';
-import { Topics, type AgentMessage, type AgentProfile, type CheckRun, type Pane, type PaneActivity, type Report, type Task } from '@cic/protocol';
+import { Topics, type AgentMessage, type AgentProfile, type CheckRun, type Pane, type PaneActivity, type PaneNotice, type Report, type Task } from '@cic/protocol';
 import { connection, message, useApp } from '../store';
+import { RpcFailure } from '../lib/connection';
 
 interface AgentsState {
   projectId: string | null;
@@ -8,6 +9,8 @@ interface AgentsState {
   panes: Pane[];
   tasks: Task[];
   activity: Record<string, PaneActivity>;
+  /** Worktree setup and held-back text, per pane. */
+  notices: Record<string, PaneNotice>;
   messages: AgentMessage[];
   reports: Report[];
   /** Latest check run per pane (or "project" for runs in the project folder). */
@@ -19,10 +22,14 @@ interface AgentsState {
   setActive(id: string | null): void;
   createPane(opts: { agent: string; title?: string; isolate?: boolean; cols?: number; rows?: number }): Promise<Pane | null>;
   closePane(id: string): Promise<void>;
-  discardPane(id: string): Promise<void>;
+  /** Resolves to a warning when discarding would lose work (nothing deleted yet): ask, then call with force. */
+  discardPane(id: string, force?: boolean): Promise<string | null>;
+  /** Start a stopped agent again: continue its conversation, or a fresh one. */
+  resumePane(id: string, fresh: boolean): Promise<void>;
   createTask(opts: { title: string; body?: string; snippetIds?: string[]; paneId?: string }): Promise<Task | null>;
   assignTask(id: string, paneId: string): Promise<void>;
-  setTaskStatus(id: string, status: Task['status']): Promise<void>;
+  /** `signature`: when approving from a review, the code that was on screen. */
+  setTaskStatus(id: string, status: Task['status'], signature?: string | null): Promise<void>;
 }
 
 const fail = (err: unknown) => {
@@ -44,21 +51,23 @@ export const useAgents = create<AgentsState>((set, get) => ({
   panes: [],
   tasks: [],
   activity: {},
+  notices: {},
   messages: [],
   reports: [],
   runs: {},
   snapshotTick: {},
   activePane: null,
   async load(projectId) {
-    set({ projectId, panes: [], tasks: [], activity: {}, messages: [], reports: [], runs: {}, snapshotTick: {}, activePane: null });
+    set({ projectId, panes: [], tasks: [], activity: {}, notices: {}, messages: [], reports: [], runs: {}, snapshotTick: {}, activePane: null });
     try {
-      const [profiles, panes, tasks, activity, messages, reports] = await Promise.all([
+      const [profiles, panes, tasks, activity, messages, reports, notices] = await Promise.all([
         connection.request('agents.profiles', {}),
         connection.request('panes.list', { projectId }),
         connection.request('tasks.list', { projectId }),
         connection.request('panes.activity', { projectId }),
         connection.request('messages.list', { projectId }),
         connection.request('reports.list', { projectId }),
+        connection.request('panes.notices', { projectId }),
       ]);
       if (get().projectId !== projectId) return;
       const running = panes.filter((p) => p.status === 'running');
@@ -69,6 +78,7 @@ export const useAgents = create<AgentsState>((set, get) => ({
         messages,
         reports,
         activity: Object.fromEntries(activity.map((a) => [a.paneId, a])),
+        notices: Object.fromEntries(notices.map((n) => [n.paneId, n])),
         activePane: (running.at(-1) ?? panes.at(-1))?.id ?? null,
       });
     } catch (err) {
@@ -80,7 +90,7 @@ export const useAgents = create<AgentsState>((set, get) => ({
     const projectId = get().projectId;
     if (!projectId) return null;
     try {
-      const pane = await connection.request('panes.create', { projectId, ...opts });
+      const pane = await connection.request('panes.create', { projectId, ...opts }, 180_000);
       set((s) => ({ panes: upsert(s.panes, pane), activePane: pane.id }));
       return pane;
     } catch (err) {
@@ -90,14 +100,24 @@ export const useAgents = create<AgentsState>((set, get) => ({
   async closePane(id) {
     await connection.request('panes.close', { paneId: id }).catch(fail);
   },
-  async discardPane(id) {
+  async discardPane(id, force = false) {
     try {
-      await connection.request('panes.discard', { paneId: id });
+      await connection.request('panes.discard', { paneId: id, ...(force ? { force } : {}) }, 120_000);
       set((s) => {
         const panes = s.panes.filter((p) => p.id !== id);
         const { [id]: _gone, ...activity } = s.activity;
         return { panes, activity, activePane: s.activePane === id ? (panes.at(-1)?.id ?? null) : s.activePane };
       });
+    } catch (err) {
+      if (!force && err instanceof RpcFailure && err.code === 'conflict') return err.message;
+      fail(err);
+    }
+    return null;
+  },
+  async resumePane(id, fresh) {
+    try {
+      const pane = await connection.request('panes.resume', { paneId: id, ...(fresh ? { fresh } : {}) });
+      set((s) => ({ panes: upsert(s.panes, pane), activePane: pane.id }));
     } catch (err) {
       fail(err);
     }
@@ -121,9 +141,9 @@ export const useAgents = create<AgentsState>((set, get) => ({
       fail(err);
     }
   },
-  async setTaskStatus(id, status) {
+  async setTaskStatus(id, status, signature) {
     try {
-      const task = await connection.request('tasks.update', { id, status });
+      const task = await connection.request('tasks.update', { id, status, ...(signature ? { signature } : {}) });
       set((s) => ({ tasks: upsert(s.tasks, task) }));
     } catch (err) {
       fail(err);
@@ -154,6 +174,11 @@ export function wireAgentEvents(): void {
     const a = data as PaneActivity;
     if (a.projectId !== useAgents.getState().projectId) return;
     useAgents.setState((s) => ({ activity: { ...s.activity, [a.paneId]: a } }));
+  });
+  connection.on(Topics.paneNotice, (data) => {
+    const n = data as PaneNotice;
+    if (n.projectId !== useAgents.getState().projectId) return;
+    useAgents.setState((s) => ({ notices: { ...s.notices, [n.paneId]: n } }));
   });
   connection.on(Topics.checkRun, (data) => {
     const run = data as CheckRun;

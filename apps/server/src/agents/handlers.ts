@@ -1,4 +1,4 @@
-import { Topics, type Project, type SnippetSummary, type Task } from '@cic/protocol';
+import { Topics, type Pane, type Project, type SnippetSummary, type Task } from '@cic/protocol';
 import { RpcError } from '../errors.js';
 import type { GraphService } from '../graph.js';
 import type { Hub } from '../hub.js';
@@ -7,6 +7,8 @@ import type { IndexStore } from '../indexing/store.js';
 import type { ProjectRegistry } from '../projects/registry.js';
 import type { Handlers, Scope } from '../rpc.js';
 import type { ActivityTracker } from './activity.js';
+import { unmergedWork } from './git.js';
+import type { PaneNotices } from './notices.js';
 import type { PaneManager } from './panes.js';
 import { listProfiles, resolveProfile } from './profiles.js';
 import type { AgentStore } from './store.js';
@@ -24,10 +26,13 @@ export interface AgentHandlerDeps {
   activity: ActivityTracker;
   /** Presence and pane keyboard locks. */
   live: LiveTeam;
+  notices: PaneNotices;
+  /** Signature of the code in a pane's folder right now (what an approval is tied to). */
+  signature: (pane: Pane) => Promise<string | null>;
   /** Hook run after an agent completes a task (checks, verifier). */
   onTaskComplete?: (task: Task) => void;
-  /** Hook run after a pane is discarded (history cleanup). */
-  onDiscard?: (pane: import('@cic/protocol').Pane) => void;
+  /** Hook run before a pane's folder is deleted (stop what still runs there, history cleanup). */
+  onDiscard?: (pane: Pane) => Promise<void> | void;
 }
 
 type PaneAndAgentHandlers = Pick<
@@ -71,6 +76,11 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
     hub.broadcast(Topics.taskChanged, t);
     return t;
   };
+  /** An agent may move its own task, or pick up one nobody has. */
+  const mayMove = (task: Task, paneId: string) => {
+    if (agents.requirePane(paneId).role !== 'worker') throw new RpcError('forbidden', 'Verifiers and reviewers report with cic_report_submit; the task belongs to the agent doing it.');
+    if (task.paneId && task.paneId !== paneId) throw new RpcError('forbidden', `T-${task.number} belongs to another agent. Message it with cic_message, or add a note.`);
+  };
   const assign = (task: Task, paneId: string, by: string | null): Task => {
     const pane = agents.requirePane(paneId);
     // Pasting a task into a pane someone else is typing in would mix into their input.
@@ -84,7 +94,11 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
       throw new RpcError('invalid_params', 'Tasks go to agent panes. This pane is a plain terminal, which would run the text as commands.');
     }
     const updated = agents.updateTask(task.id, { paneId, status: 'working' });
-    panes.paste(paneId, taskPrompt(updated, indexStore.summaries(task.projectId, task.snippetIds), profile.cicTools));
+    void panes.deliver(paneId, taskPrompt(updated, indexStore.summaries(task.projectId, task.snippetIds), profile.cicTools)).then((delivered) => {
+      // The agent stopped before it ever saw the task: put it back on the board.
+      const now = delivered || panes.closing ? null : agents.task(task.id);
+      if (now?.paneId === paneId && now.status === 'working') taskChanged(agents.updateTask(task.id, { status: 'queued', paneId: null }));
+    });
     return taskChanged(updated);
   };
 
@@ -97,7 +111,7 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
     'panes.input': ({ paneId, data }, scope) => {
       const me = person(scope);
       live.input(paneId, { id: me.userId, name: me.name }); // throws pane_in_use when someone else has it
-      return { ok: panes.write(paneId, data) };
+      return { ok: panes.type(paneId, data) };
     },
     // Every viewer's terminal reports its size; only the person in control (or anyone, when free) sets it.
     'panes.resize': ({ paneId, cols, rows }, scope) =>
@@ -106,12 +120,26 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
       live.forgetPane(paneId);
       return { ok: panes.close(paneId) };
     },
-    'panes.discard': async ({ paneId }) => {
+    'panes.resume': ({ paneId, ...opts }) => panes.resume(project(agents.requirePane(paneId).projectId), paneId, opts),
+    'panes.notices': ({ projectId }) => deps.notices.list(project(projectId).id),
+    'panes.deliverNow': ({ paneId }) => ({ ok: panes.deliverNow(agents.requirePane(paneId).id) }),
+    'panes.discard': async ({ paneId, force }) => {
       const pane = agents.requirePane(paneId);
+      const p = project(pane.projectId);
+      if (panes.isLive(paneId)) throw new RpcError('conflict', 'Stop the agent before discarding its pane.');
+      // A verifier's copy holds nothing of its own; a worker's may be the only copy of its work.
+      if (pane.isolated && pane.role === 'worker' && !force) {
+        const { files, commits } = await unmergedWork(p.root, pane.cwd);
+        if (files + commits > 0) {
+          const n = (k: number, what: string) => `${k} ${what}${k === 1 ? '' : 's'}`;
+          const lost = [files && n(files, 'changed file'), commits && n(commits, 'commit')].filter(Boolean).join(' and ');
+          throw new RpcError('conflict', `“${pane.title}” has work that is not merged or pushed: ${lost}. Discarding deletes it for good.`);
+        }
+      }
       live.forgetPane(paneId);
-      await panes.discard(project(pane.projectId), paneId);
+      await deps.onDiscard?.(pane);
+      await panes.discard(p, paneId);
       activity.forget(paneId);
-      deps.onDiscard?.(pane);
       hub.broadcast(Topics.paneChanged, { ...pane, status: 'exited', discarded: true });
       return { ok: true };
     },
@@ -130,8 +158,16 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
       const task = taskChanged(agents.createTask({ projectId, title, body: body ?? '', snippetIds: snippetIds ?? [], createdBy: `user:${by}` }));
       return paneId ? assign(task, paneId, by) : task;
     },
-    'tasks.update': ({ id, ...patch }, scope) =>
-      taskChanged(agents.updateTask(id, patch.status === 'approved' ? { ...patch, approvedBy: person(scope).name } : patch)),
+    'tasks.update': async ({ id, signature, ...patch }, scope) => {
+      if (patch.status !== 'approved') return taskChanged(agents.updateTask(id, patch));
+      const task = agents.requireTask(id);
+      const pane = task.paneId ? agents.pane(task.paneId) : null;
+      const current = pane ? await deps.signature(pane) : null;
+      if (signature && signature !== current) {
+        throw new RpcError('conflict', 'The code changed since you opened this review. Look at the changes again, then approve.');
+      }
+      return taskChanged(agents.updateTask(id, { ...patch, approvedBy: person(scope).name, approvedSignature: current }));
+    },
     'tasks.assign': ({ id, paneId }, scope) => assign(agents.requireTask(id), paneId, person(scope).userId),
     'messages.list': ({ projectId }) => agents.listMessages(project(projectId).id),
 
@@ -158,6 +194,7 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
         galaxies: u.galaxies.slice(0, 15).map((g) => ({ label: g.label, area: g.area, size: g.size })),
         entryPoints: indexStore.summaries(projectId, entries),
         task: agents.activeTask(paneId),
+        setup: deps.notices.get(paneId)?.setup?.state ?? null,
       };
     },
     'agent.search': ({ query, limit }, scope) => indexStore.search(agentScope(scope).projectId, { query, limit: limit ?? 20 }).items,
@@ -203,17 +240,24 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
       return taskChanged(agents.createTask({ projectId, title, body: body ?? '', snippetIds: snippetIds ?? [], createdBy: paneId }));
     },
     'agent.task_update': ({ id, status, note }, scope) => {
-      const { projectId } = agentScope(scope);
+      const { paneId, projectId } = agentScope(scope);
       const task = agents.requireTask(id, projectId);
+      // Anyone may leave a note; only the agent doing a task moves it, and never out of a person's decision.
+      if (status) {
+        mayMove(task, paneId);
+        if (task.status === 'shipped' || task.status === 'cancelled' || (task.status === 'approved' && status !== 'working')) {
+          throw new RpcError('forbidden', `T-${task.number} is ${task.status}: only a person can change that. Add a note instead.`);
+        }
+      }
       const body = note ? `${task.body}${task.body ? '\n\n' : ''}[note] ${note}` : task.body;
-      return taskChanged(agents.updateTask(id, { ...(status ? { status } : {}), body }));
+      return taskChanged(agents.updateTask(id, { ...(status ? { status } : {}), ...(status === 'working' ? { paneId } : {}), body }));
     },
     'agent.task_complete': ({ id, summary }, scope) => {
       const { paneId, projectId } = agentScope(scope);
-      agents.requireTask(id, projectId);
-      const me = agents.requirePane(paneId);
-      // Verifier/reviewer panes report with cic_report_submit; completion belongs to the worker.
-      const done = taskChanged(agents.updateTask(id, { status: 'verifying', summary, ...(me.role === 'worker' ? { paneId } : {}) }));
+      const task = agents.requireTask(id, projectId);
+      mayMove(task, paneId);
+      if (task.status === 'shipped' || task.status === 'cancelled') throw new RpcError('forbidden', `T-${task.number} is already ${task.status}.`);
+      const done = taskChanged(agents.updateTask(id, { status: 'verifying', summary, paneId }));
       deps.onTaskComplete?.(done);
       return done;
     },

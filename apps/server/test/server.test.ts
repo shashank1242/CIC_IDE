@@ -90,7 +90,7 @@ describe('HTTP', () => {
   it('serves health without auth', async () => {
     const res = await request('GET', '/api/health');
     expect(res.status).toBe(200);
-    expect(JSON.parse(res.body)).toEqual({ ok: true });
+    expect(JSON.parse(res.body)).toEqual({ ok: true, app: 'cic' });
   });
 
   it('rejects foreign Host headers (DNS rebinding)', async () => {

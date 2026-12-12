@@ -168,8 +168,7 @@ describe('live co-editing', () => {
     await Promise.all([ann.flush(), bob.flush()]);
     const expected = '# shared\ndef alpha():\n    return 1 + 41';
     await until('convergence', () => ann.text.toString() === expected && bob.text.toString() === expected);
-    await until('dirty state', () => ann.state.dirty && bob.state.dirty);
-    expect(ann.state.editors).toHaveLength(2);
+    await until('dirty state', () => ann.state.dirty && bob.state.dirty && ann.state.editors.length === 2);
 
     // Cursors are relayed (as relative positions) with who they belong to.
     const pos = Buffer.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(bob.text, 3))).toString('base64');

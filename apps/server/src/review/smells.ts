@@ -8,6 +8,7 @@ const THRESHOLD = /(threshold|coverage|minimum|min_?cov|fail_under|branches|func
 
 interface FileDiff {
   file: string;
+  deleted: boolean;
   added: { line: number; text: string }[];
   removed: string[];
 }
@@ -16,19 +17,23 @@ export function parseUnifiedDiff(diff: string): FileDiff[] {
   const files: FileDiff[] = [];
   let cur: FileDiff | null = null;
   let newLine = 0;
+  let oldPath = '';
   for (const raw of diff.split('\n')) {
     const line = raw.replace(/\r$/, '');
     if (line.startsWith('diff --git ')) {
       cur = null;
       continue;
     }
-    if (line.startsWith('+++ ')) {
+    if (!cur && line.startsWith('+++ ')) {
       const p = line.slice(4).trim();
-      cur = p === '/dev/null' ? null : { file: p.replace(/^b\//, ''), added: [], removed: [] };
-      if (cur) files.push(cur);
+      cur = { file: p === '/dev/null' ? oldPath : p.replace(/^b\//, ''), deleted: p === '/dev/null', added: [], removed: [] };
+      files.push(cur);
       continue;
     }
-    if (line.startsWith('--- ')) continue;
+    if (!cur && line.startsWith('--- ')) {
+      oldPath = line.slice(4).trim().replace(/^a\//, '');
+      continue;
+    }
     const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
     if (hunk) {
       newLine = Number(hunk[1]);
@@ -47,8 +52,12 @@ export function parseUnifiedDiff(diff: string): FileDiff[] {
  * correct. They are prompts for a human look, not verdicts.
  */
 export function detectSmells(diff: string): Omit<Smell, 'snippetId'>[] {
-  const files = parseUnifiedDiff(diff);
+  const all = parseUnifiedDiff(diff);
   const smells: Omit<Smell, 'snippetId'>[] = [];
+  for (const f of all) {
+    if (f.deleted && isTestPath(f.file)) smells.push({ rule: 'deleted_tests', message: 'Test file deleted', file: f.file, line: null });
+  }
+  const files = all.filter((f) => !f.deleted);
   const tests = files.filter((f) => isTestPath(f.file));
   const code = files.filter((f) => !isTestPath(f.file));
   if (tests.length && code.length) {

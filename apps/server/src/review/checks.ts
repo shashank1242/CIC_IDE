@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { CheckResult, CheckSpec, ChecksConfig } from '@cic/protocol';
 import type { Db } from '../db.js';
+import { detectSetup } from './setup.js';
 
 const OUTPUT_TAIL = 64 * 1024;
 
@@ -33,6 +34,8 @@ export function detectChecks(root: string): CheckSpec[] {
 
 interface Stored {
   checks: CheckSpec[];
+  /** Undefined in settings saved before worktree setup existed: use the detected command. */
+  setup?: string | null | undefined;
   timeoutSec: number;
   autoRun: boolean;
   autoVerifier: string | null;
@@ -54,15 +57,15 @@ export class ChecksSettings {
 
   get(projectId: string, root: string): ChecksConfig {
     const saved = this.stored(projectId);
-    const flags = { timeoutSec: saved?.timeoutSec ?? DEFAULTS.timeoutSec, autoRun: saved?.autoRun ?? DEFAULTS.autoRun, autoVerifier: saved?.autoVerifier ?? DEFAULTS.autoVerifier };
+    const flags = { timeoutSec: saved?.timeoutSec ?? DEFAULTS.timeoutSec, autoRun: saved?.autoRun ?? DEFAULTS.autoRun, autoVerifier: saved?.autoVerifier ?? DEFAULTS.autoVerifier, setup: saved?.setup === undefined ? detectSetup(root) : saved.setup };
     const repoFile = path.join(root, 'cic.config.json');
     if (fs.existsSync(repoFile)) {
       try {
-        const cfg = JSON.parse(fs.readFileSync(repoFile, 'utf8')) as { checks?: Record<string, string> | CheckSpec[]; timeoutSec?: number };
+        const cfg = JSON.parse(fs.readFileSync(repoFile, 'utf8')) as { checks?: Record<string, string> | CheckSpec[]; timeoutSec?: number; setup?: string | null };
         const checks = Array.isArray(cfg.checks)
           ? cfg.checks.filter((c) => c && typeof c.name === 'string' && typeof c.command === 'string')
           : Object.entries(cfg.checks ?? {}).filter(([, v]) => typeof v === 'string').map(([name, command]) => ({ name, command: command as string }));
-        return { source: 'repo', checks, ...flags, timeoutSec: typeof cfg.timeoutSec === 'number' ? cfg.timeoutSec : flags.timeoutSec };
+        return { source: 'repo', checks, ...flags, timeoutSec: typeof cfg.timeoutSec === 'number' ? cfg.timeoutSec : flags.timeoutSec, setup: cfg.setup === null || typeof cfg.setup === 'string' ? cfg.setup || null : flags.setup };
       } catch {
         // fall through to saved/detected
       }
@@ -81,12 +84,13 @@ export class ChecksSettings {
 }
 
 /** Run one shell command (the user's configured check) with a timeout, keeping the tail of its output. */
-export function runCommand(cwd: string, check: CheckSpec, timeoutSec: number): Promise<Omit<CheckResult, 'locations'>> {
+export function runCommand(cwd: string, check: CheckSpec, timeoutSec: number, signal?: AbortSignal): Promise<Omit<CheckResult, 'locations'>> {
   const started = Date.now();
   return new Promise((resolve) => {
     const env: NodeJS.ProcessEnv = { ...process.env, CI: '1', FORCE_COLOR: '0', NO_COLOR: '1' };
     delete env.CIC_TOKEN;
-    const child = spawn(check.command, { cwd, shell: true, env, windowsHide: true });
+    // Its own process group on POSIX, so a timeout can stop everything the command started.
+    const child = spawn(check.command, { cwd, shell: true, env, windowsHide: true, detached: process.platform !== 'win32' });
     let output = '';
     const onData = (d: Buffer) => {
       output = (output + d.toString('utf8')).slice(-OUTPUT_TAIL * 2);
@@ -98,8 +102,12 @@ export function runCommand(cwd: string, check: CheckSpec, timeoutSec: number): P
       timedOut = true;
       killTree(child.pid);
     }, timeoutSec * 1000);
+    const stop = () => killTree(child.pid);
+    signal?.addEventListener('abort', stop, { once: true });
+    if (signal?.aborted) stop();
     const done = (code: number | null) => {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', stop);
       resolve({
         name: check.name,
         command: check.command,

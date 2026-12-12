@@ -3,6 +3,10 @@ import type { Review, ShipStatus, Task } from '@cic/protocol';
 import { prBody } from './prBody';
 import { connection, message, useApp } from '../store';
 
+const SLOW = 5 * 60_000;
+/** A merge may install dependencies and run every check first. */
+const CHECKED_MERGE = 2 * 60 * 60_000;
+
 export function ShipPanel({ paneId, task, review, onShipped }: { paneId: string; task: Task | undefined; review: Review | null; onShipped: () => void }) {
   const [status, setStatus] = useState<ShipStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -85,7 +89,7 @@ export function ShipPanel({ paneId, task, review, onShipped }: { paneId: string;
         <h4>2. Push <span className="muted mono small">{status.branch}</span> {status.pushed && <span className="ok small">pushed</span>}</h4>
         {!status.remote && <p className="muted small">No “origin” remote: merge locally instead.</p>}
         {status.remote && (
-          <button className="btn small" disabled={busy !== null || status.uncommitted > 0 || status.ahead === 0 || gateBlocks} onClick={() => void act('push', () => connection.request('ship.push', { paneId, ...ov }), () => 'Pushed')}>
+          <button className="btn small" disabled={busy !== null || status.uncommitted > 0 || status.ahead === 0 || gateBlocks} onClick={() => void act('push', () => connection.request('ship.push', { paneId, ...ov }, SLOW), () => 'Pushed')}>
             {busy === 'push' ? 'Pushing…' : status.pushed ? 'Push again' : 'Push branch'}
           </button>
         )}
@@ -108,7 +112,7 @@ export function ShipPanel({ paneId, task, review, onShipped }: { paneId: string;
             <button
               className="btn primary small"
               disabled={busy !== null || !status.pushed || gateBlocks || !title.trim() || !base.trim()}
-              onClick={() => void act('pr', () => connection.request('ship.pr', { paneId, base, title, body, ...ov }), (r) => `Opened ${r.url}`)}
+              onClick={() => void act('pr', () => connection.request('ship.pr', { paneId, base, title, body, ...ov }, SLOW), (r) => `Opened ${r.url}`)}
             >
               {busy === 'pr' ? 'Opening…' : `Open pull request (${status.provider.kind === 'gh' ? 'gh' : 'API'})`}
             </button>
@@ -118,12 +122,13 @@ export function ShipPanel({ paneId, task, review, onShipped }: { paneId: string;
 
       <div className="ship-step">
         <h4>Or merge locally into <span className="mono">{base}</span></h4>
+        <p className="hint">If {base} has moved on since this work started, CIC first runs the checks on the two together.</p>
         <button
           className="btn ghost small"
           disabled={busy !== null || status.uncommitted > 0 || status.ahead === 0 || gateBlocks}
-          onClick={() => void act('merge', () => connection.request('ship.merge', { paneId, base, ...ov }), (r) => `Merged · ${String(r.commit).slice(0, 8)}`)}
+          onClick={() => void act('merge', () => connection.request('ship.merge', { paneId, base, ...ov }, CHECKED_MERGE), (r) => `Merged · ${String(r.commit).slice(0, 8)}`)}
         >
-          {busy === 'merge' ? 'Merging…' : 'Merge into main checkout'}
+          {busy === 'merge' ? 'Checking and merging…' : 'Merge into main checkout'}
         </button>
       </div>
       {notice && <p className="ok small">{notice}</p>}

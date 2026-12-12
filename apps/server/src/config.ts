@@ -33,6 +33,10 @@ export interface ServerConfig {
   /** Tests only: tailscale binary to run. */
   tailscaleBin?: string;
   tokenStore?: { get(): string | null; set(token: string): void; delete(): void };
+  /** Print the sign-in link again in this process's terminal (`npm run url`). */
+  printLink?: () => void;
+  /** Tests only: faster checks of whether an agent is ready for text. */
+  delivery?: Partial<import('./agents/delivery.js').DeliveryOptions>;
   /** Fixed token (tests). When null a random token is generated at startup. */
   token: string | null;
 }
