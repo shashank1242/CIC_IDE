@@ -536,3 +536,5 @@ details.pane-notice summary { cursor: pointer; }
 .confirm-inline { display: inline-block; padding: 2px 0; }
 .run-note { color: var(--warn); margin: 4px 0; }
 .attention-badge { margin-left: 6px; padding: 0 6px; border-radius: 999px; font-size: 11px; color: var(--warn); border: 1px solid color-mix(in srgb, var(--warn) 50%, transparent); }
+.modal.confirm { padding: 22px; gap: 8px; }
+.modal.confirm h2 { margin: 0; }

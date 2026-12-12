@@ -136,7 +136,7 @@ function StoppedActions({ pane, canResume }: { pane: Pane; canResume: boolean })
       </button>
       {warning && (
         <div className="modal-backdrop" onClick={() => setWarning(null)}>
-          <div className="modal" role="alertdialog" aria-label="Discard unmerged work" onClick={(e) => e.stopPropagation()}>
+          <div className="modal confirm" role="alertdialog" aria-label="Discard unmerged work" onClick={(e) => e.stopPropagation()}>
             <h2>Delete this work?</h2>
             <p>{warning}</p>
             <div className="row">
