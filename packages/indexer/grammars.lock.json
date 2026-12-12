@@ -1,0 +1,194 @@
+{
+  "comment": "Pinned tree-sitter grammars. scripts/fetch-grammars.mjs downloads these with `npm pack` (registry integrity checked) and verifies each wasm against sha256. Only packages from the tree-sitter org, tree-sitter-grammars org, elixir-lang and Microsoft are allowed here. Kotlin is intentionally absent: @tree-sitter-grammars/tree-sitter-kotlin 1.1.0 fails to parse basic classes in web-tree-sitter 0.27, so Kotlin uses the fallback chunker.",
+  "grammars": [
+    {
+      "lang": "bash",
+      "package": "tree-sitter-bash",
+      "version": "0.25.1",
+      "file": "tree-sitter-bash.wasm",
+      "sha256": "8292919c88a0f7d3fb31d0cd0253ca5a9531bc1ede82b0537f2c63dd8abe6a7a"
+    },
+    {
+      "lang": "c",
+      "package": "tree-sitter-c",
+      "version": "0.24.1",
+      "file": "tree-sitter-c.wasm",
+      "sha256": "c852c2a85ebf2beb636aa3b0ef7f7e70458684d74f6741b20dcb296885bed9f9"
+    },
+    {
+      "lang": "cpp",
+      "package": "tree-sitter-cpp",
+      "version": "0.23.4",
+      "file": "tree-sitter-cpp.wasm",
+      "sha256": "174eb0deb75b2ec7881bcacda9f995648d8e683956e5c2267e69ab6dc503fcbf"
+    },
+    {
+      "lang": "c_sharp",
+      "package": "tree-sitter-c-sharp",
+      "version": "0.24.0",
+      "file": "tree-sitter-c_sharp.wasm",
+      "sha256": "e137386fcdfc2562a058f8048c76ab77b0663a318cb62d8026cd4d2e94944231"
+    },
+    {
+      "lang": "css",
+      "package": "tree-sitter-css",
+      "version": "0.25.0",
+      "file": "tree-sitter-css.wasm",
+      "sha256": "8a23977fe271357cce6f254ef88c9bebf3854602d8046605aef6a45c02135c59"
+    },
+    {
+      "lang": "elixir",
+      "package": "tree-sitter-elixir",
+      "version": "0.3.5",
+      "file": "tree-sitter-elixir.wasm",
+      "sha256": "ed99093c548c12d43f7e337fd3440e9e2daa2ec671a5e29aadb6c6dcb2232a62"
+    },
+    {
+      "lang": "go",
+      "package": "tree-sitter-go",
+      "version": "0.25.0",
+      "file": "tree-sitter-go.wasm",
+      "sha256": "9504573f352b20be7f2f1911754d710622aedc15afff16d5ed8fb5645681aee7"
+    },
+    {
+      "lang": "groovy",
+      "package": "tree-sitter-groovy",
+      "version": "0.1.2",
+      "file": "tree-sitter-groovy.wasm",
+      "sha256": "0e68bb48ac166de25c381e05bbfbc90769f25d4709c14e180dd593696a73c197"
+    },
+    {
+      "lang": "haskell",
+      "package": "tree-sitter-haskell",
+      "version": "0.23.1",
+      "file": "tree-sitter-haskell.wasm",
+      "sha256": "37a6b07b1a838d02ffb4f4c2a06863637a8efe48432d60a275f50f1d08f1092c"
+    },
+    {
+      "lang": "java",
+      "package": "tree-sitter-java",
+      "version": "0.23.5",
+      "file": "tree-sitter-java.wasm",
+      "sha256": "4fdeac4ca6ca089f06c6f7e562abcac1733cd465728cc7031ebb73c2019122c4"
+    },
+    {
+      "lang": "javascript",
+      "package": "tree-sitter-javascript",
+      "version": "0.25.0",
+      "file": "tree-sitter-javascript.wasm",
+      "sha256": "5fb488d0cabb4775a594bab85682de5ad6ce83c0d6ac997a9f82dd084d571240"
+    },
+    {
+      "lang": "json",
+      "package": "tree-sitter-json",
+      "version": "0.24.8",
+      "file": "tree-sitter-json.wasm",
+      "sha256": "d2119fb98d5912719b13f9458574f8608d2d29dfbe45f6be1f860ea1fe2a2405"
+    },
+    {
+      "lang": "julia",
+      "package": "tree-sitter-julia",
+      "version": "0.23.1",
+      "file": "tree-sitter-julia.wasm",
+      "sha256": "e0f52c36eadf0299e46fccd6715c760d35eaa3f09721bec38633da551ac9e781"
+    },
+    {
+      "lang": "lua",
+      "package": "@tree-sitter-grammars/tree-sitter-lua",
+      "version": "0.4.1",
+      "file": "tree-sitter-lua.wasm",
+      "sha256": "6d95607fc7d78964cfdf065ccb1ba76be5ed217c5ec0d0a3cace13c59fa1ae43"
+    },
+    {
+      "lang": "objc",
+      "package": "tree-sitter-objc",
+      "version": "3.0.2",
+      "file": "tree-sitter-objc.wasm",
+      "sha256": "155bf61fc94941fa9d07c86cd46895f14dfb2549fb7f646faeb83765af05c970"
+    },
+    {
+      "lang": "ocaml",
+      "package": "tree-sitter-ocaml",
+      "version": "0.24.2",
+      "file": "tree-sitter-ocaml.wasm",
+      "sha256": "761a78a804931cfac1fa0c6238989b4b0e86cc70db461b1315d743de923f8246"
+    },
+    {
+      "lang": "php",
+      "package": "tree-sitter-php",
+      "version": "0.24.2",
+      "file": "tree-sitter-php.wasm",
+      "sha256": "d4df6a6ff08c87c3ec4f9cbb785fe09998a0cb570e03f57d7b19b3acfb146aa7"
+    },
+    {
+      "lang": "powershell",
+      "package": "@vscode/tree-sitter-wasm",
+      "version": "0.3.1",
+      "file": "wasm/tree-sitter-powershell.wasm",
+      "sha256": "55526edd3545fb7e78ff88c39dd617d8b3c03a1d1a88209fffe5c64c7c7c8500"
+    },
+    {
+      "lang": "python",
+      "package": "tree-sitter-python",
+      "version": "0.25.0",
+      "file": "tree-sitter-python.wasm",
+      "sha256": "16108b50df4ee9a30168794252ab55e7c93bfc5765d7fa0aa3e335752c515f47"
+    },
+    {
+      "lang": "ruby",
+      "package": "tree-sitter-ruby",
+      "version": "0.23.1",
+      "file": "tree-sitter-ruby.wasm",
+      "sha256": "09a96427d7c72f0613ed470cd9812223fc4a91d6a9c025c0235cc6bd59ff96f4"
+    },
+    {
+      "lang": "rust",
+      "package": "tree-sitter-rust",
+      "version": "0.24.0",
+      "file": "tree-sitter-rust.wasm",
+      "sha256": "f65f354215611fd94ad34134b3427eb3d58cbb745df7b6509ba722184db73d57"
+    },
+    {
+      "lang": "scala",
+      "package": "tree-sitter-scala",
+      "version": "0.24.0",
+      "file": "tree-sitter-scala.wasm",
+      "sha256": "b7ec2bb29c19827abcefd18ed5cb5a43596009f96a5d53c5b9d1f9676d7521c3"
+    },
+    {
+      "lang": "toml",
+      "package": "@tree-sitter-grammars/tree-sitter-toml",
+      "version": "0.7.0",
+      "file": "tree-sitter-toml.wasm",
+      "sha256": "1ac6a83826c35a68857f8325e00c78f6bcbef4eb6db3931a6cf3041f76e5e09f"
+    },
+    {
+      "lang": "tsx",
+      "package": "tree-sitter-typescript",
+      "version": "0.23.2",
+      "file": "tree-sitter-tsx.wasm",
+      "sha256": "79e5da75ea62855a0cd67177685f0164eac87d5f630b3cbe1e0a099751ad30f8"
+    },
+    {
+      "lang": "typescript",
+      "package": "tree-sitter-typescript",
+      "version": "0.23.2",
+      "file": "tree-sitter-typescript.wasm",
+      "sha256": "778025db5a8be0e70f8ccc3671e486dfeddd048c25d9e8a70c26de2e1bf6f97d"
+    },
+    {
+      "lang": "yaml",
+      "package": "@tree-sitter-grammars/tree-sitter-yaml",
+      "version": "0.7.1",
+      "file": "tree-sitter-yaml.wasm",
+      "sha256": "e752dc21c3591df9b45692fe417d101f45d1828c28c44d79005f4066dc7e4e91"
+    },
+    {
+      "lang": "zig",
+      "package": "@tree-sitter-grammars/tree-sitter-zig",
+      "version": "1.1.2",
+      "file": "tree-sitter-zig.wasm",
+      "sha256": "54b3b83dd9c62da5815f06132bc3fc914d9dcc780370b32416446a0b7969e8c6"
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "name": "@cic/mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "CIC's MCP server: gives terminal agents (claude, codex, ...) the project graph, tasks and coordination tools.",
+  "bin": { "cic-mcp": "./dist/cic-mcp.js" },
+  "exports": {
+    ".": { "source": "./src/tools.ts", "types": "./dist/tools.d.ts", "default": "./dist/tools.js" },
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "ws": "^8.23.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.1"
+  }
+}

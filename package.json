@@ -1,0 +1,30 @@
+{
+  "name": "cic-ide",
+  "version": "0.1.0",
+  "private": true,
+  "description": "CIC IDE: a graph-first, agent-first IDE where code is a universe of snippets.",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build -w @cic/protocol && npm run build -w @cic/indexer && npm run build -w @cic/mcp && npm run build -w @cic/server && npm run build -w @cic/web",
+    "typecheck": "npm run build -w @cic/protocol && npm run build -w @cic/indexer && npm run typecheck --workspaces --if-present",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "dev": "npm run build -w @cic/mcp && concurrently -k -n server,web -c cyan,magenta \"npm run dev -w @cic/server\" \"npm run dev -w @cic/web\"",
+    "start": "npm run start -w @cic/server",
+    "url": "node --disable-warning=ExperimentalWarning apps/server/dist/url.js"
+  },
+  "devDependencies": {
+    "@types/node": "^25.0.0",
+    "concurrently": "^10.1.0",
+    "typescript": "^7.0.2",
+    "vitest": "^4.1.12"
+  }
+}

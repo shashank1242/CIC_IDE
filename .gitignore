@@ -1,0 +1,12 @@
+node_modules/
+dist/
+coverage/
+*.log
+.DS_Store
+Thumbs.db
+.env
+.env.*
+# local CIC runtime state when CIC_HOME points inside the repo (tests use temp dirs)
+.cic-home/
+# downloaded by packages/indexer/scripts/fetch-grammars.mjs
+packages/indexer/grammars/

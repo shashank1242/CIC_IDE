@@ -1,0 +1,299 @@
+import { execFile } from 'node:child_process';
+import { Entry } from '@napi-rs/keyring';
+import { Topics, type GitProvider, type Pane, type ShipGate, type ShipStatus, type Task } from '@cic/protocol';
+import type { Db } from '../db.js';
+import { RpcError } from '../errors.js';
+import type { Hub } from '../hub.js';
+import type { ProjectRegistry } from '../projects/registry.js';
+import { git } from '../agents/git.js';
+import { which } from '../agents/profiles.js';
+import type { AgentStore } from '../agents/store.js';
+import type { ReviewService } from '../review/service.js';
+import { parseRepoUrl } from '../repos/url.js';
+
+const KEYCHAIN_SERVICE = 'cic-ide';
+const KEYCHAIN_ACCOUNT = 'github-token';
+
+export interface ShipDeps {
+  db: Db;
+  hub: Hub;
+  projects: ProjectRegistry;
+  agents: AgentStore;
+  review: ReviewService;
+  /** GitHub REST API base (tests point this at a local fake). */
+  githubApi?: string;
+  /** Token store (tests inject an in-memory one instead of the OS keychain). */
+  tokens?: { get(): string | null; set(token: string): void; delete(): void };
+}
+
+const keychain = {
+  get: (): string | null => {
+    try {
+      return new Entry(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).getPassword() ?? null;
+    } catch {
+      return null;
+    }
+  },
+  set: (token: string) => new Entry(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).setPassword(token),
+  delete: () => {
+    try {
+      new Entry(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).deletePassword();
+    } catch {
+      // nothing stored
+    }
+  },
+};
+
+function run(file: string, args: string[], cwd: string, input?: string): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    const child = execFile(file, args, { cwd, windowsHide: true, timeout: 120_000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1' } }, (err, stdout, stderr) => {
+      const code = err ? (typeof (err as { code?: unknown }).code === 'number' ? (err as { code: number }).code : 1) : 0;
+      resolve({ code, stdout: String(stdout), stderr: String(stderr) });
+    });
+    if (input !== undefined) {
+      child.stdin?.write(input);
+      child.stdin?.end();
+    }
+  });
+}
+
+/** Commit, gate, push, PR, merge: getting an agent's verified work into the codebase. */
+export class ShipService {
+  private readonly tokens: NonNullable<ShipDeps['tokens']>;
+
+  constructor(private readonly d: ShipDeps) {
+    this.tokens = d.tokens ?? keychain;
+  }
+
+  // ---------------------------------------------------------------- provider
+
+  private setting(key: string): string | null {
+    const r = this.d.db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key) as { value: string } | undefined;
+    return r?.value ?? null;
+  }
+
+  private setSetting(key: string, value: string): void {
+    this.d.db.prepare('INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value);
+  }
+
+  async provider(): Promise<GitProvider> {
+    const kind = (this.setting('git.provider') as GitProvider['kind'] | null) ?? 'gh';
+    if (kind === 'api') {
+      const has = Boolean(this.tokens.get());
+      return { kind, ready: has, detail: has ? 'GitHub token stored in the OS keychain.' : 'No token yet: add a GitHub token with repo access.' };
+    }
+    const gh = which('gh');
+    if (!gh) return { kind, ready: false, detail: 'GitHub CLI not found. Install it from https://cli.github.com, run `gh auth login`, then restart CIC.' };
+    const st = await run(gh, ['auth', 'status'], process.cwd());
+    return st.code === 0
+      ? { kind, ready: true, detail: 'GitHub CLI is signed in.' }
+      : { kind, ready: false, detail: 'GitHub CLI is installed but not signed in: run `gh auth login` in a terminal.' };
+  }
+
+  setProvider(kind: GitProvider['kind']): Promise<GitProvider> {
+    this.setSetting('git.provider', kind);
+    return this.provider();
+  }
+
+  setToken(token: string): Promise<GitProvider> {
+    if (!/^[A-Za-z0-9_]+$/.test(token)) throw new RpcError('invalid_params', 'That does not look like a GitHub token.');
+    this.tokens.set(token);
+    return this.provider();
+  }
+
+  deleteToken(): Promise<GitProvider> {
+    this.tokens.delete();
+    return this.provider();
+  }
+
+  // ---------------------------------------------------------------- status
+
+  private pane(paneId: string): Pane {
+    const pane = this.d.agents.requirePane(paneId);
+    if (pane.role !== 'worker') throw new RpcError('invalid_params', 'Only worker panes ship code.');
+    if (!pane.isolated || !pane.branch) throw new RpcError('invalid_params', 'This pane works in the shared project folder, not on its own branch: commit from your own tools.');
+    const project = this.d.projects.get(pane.projectId);
+    if (!project?.trusted) throw new RpcError('forbidden', 'Trust this project before shipping from it.');
+    return pane;
+  }
+
+  private task(pane: Pane): Task | null {
+    return this.d.agents.listTasks(pane.projectId).filter((t) => t.paneId === pane.id && t.status !== 'cancelled').at(-1) ?? null;
+  }
+
+  async gate(pane: Pane): Promise<ShipGate> {
+    const { state } = await this.d.review.status(pane);
+    const task = this.task(pane);
+    const pass = this.d.review.listReports(pane.projectId).find((r) => r.paneId === pane.id && r.verdict === 'pass');
+    const approvedBy = task?.status === 'approved' || task?.status === 'shipped' ? (task.approvedBy ?? 'you') : pass ? `${pass.kind} report` : null;
+    const reasons: string[] = [];
+    if (state !== 'verified') {
+      reasons.push(
+        state === 'never_checked' ? 'Checks have not run on this code.'
+          : state === 'failed' ? 'The latest checks failed.'
+            : state === 'checked_then_edited' ? 'The code changed after the last checks.'
+              : 'There are no changes to ship.',
+      );
+    }
+    if (!approvedBy) reasons.push('Not approved yet (approve the task, or get a passing verifier/reviewer report).');
+    return { checks: state, approved: Boolean(approvedBy), approvedBy, ok: reasons.length === 0, reasons };
+  }
+
+  private async requireGate(pane: Pane, override: string | undefined): Promise<ShipGate> {
+    const gate = await this.gate(pane);
+    if (!gate.ok && !override) throw new RpcError('forbidden', `Ship gate: ${gate.reasons.join(' ')} Fix this, or ship with an override reason.`);
+    return gate;
+  }
+
+  private async baseBranch(root: string): Promise<string | null> {
+    const origin = await git(root, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']);
+    if (origin.code === 0 && origin.stdout.trim()) return origin.stdout.trim().replace(/^origin\//, '');
+    const head = await git(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
+    return head.code === 0 && head.stdout.trim() !== 'HEAD' ? head.stdout.trim() : null;
+  }
+
+  private async remote(root: string): Promise<ShipStatus['remote']> {
+    const r = await git(root, ['remote', 'get-url', 'origin']);
+    if (r.code !== 0 || !r.stdout.trim()) return null;
+    const url = r.stdout.trim();
+    let github: { owner: string; repo: string } | null = null;
+    try {
+      const parsed = parseRepoUrl(url);
+      if (parsed.host === 'github.com' && parsed.segments.length === 2) github = { owner: parsed.segments[0]!, repo: parsed.segments[1]! };
+    } catch {
+      // not a URL we understand (e.g. a local path remote)
+    }
+    return { url, github };
+  }
+
+  message(task: Task | null, gate: ShipGate, evidence: string | null): string {
+    const title = task ? `${task.title} (T-${task.number})` : 'Agent changes';
+    const lines = [title, ''];
+    if (task?.summary) lines.push(task.summary, '');
+    lines.push(`Verified: ${gate.checks}${evidence ? ` (${evidence})` : ''}`);
+    if (gate.approvedBy) lines.push(`Approved by: ${gate.approvedBy}`);
+    return lines.join('\n');
+  }
+
+  async status(paneId: string): Promise<ShipStatus> {
+    const pane = this.pane(paneId);
+    const project = this.d.projects.get(pane.projectId)!;
+    const [gate, review, base, remote, porcelain, provider] = await Promise.all([
+      this.gate(pane),
+      this.d.review.status(pane),
+      this.baseBranch(project.root),
+      this.remote(project.root),
+      git(pane.cwd, ['status', '--porcelain']),
+      this.provider(),
+    ]);
+    const ahead = pane.baseRef ? await git(pane.cwd, ['rev-list', '--count', `${pane.baseRef}..HEAD`]) : null;
+    const upstream = await git(pane.cwd, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']);
+    const task = this.task(pane);
+    return {
+      paneId,
+      taskId: task?.id ?? null,
+      branch: pane.branch,
+      base,
+      remote,
+      uncommitted: porcelain.stdout.split('\n').filter(Boolean).length,
+      ahead: ahead && ahead.code === 0 ? Number(ahead.stdout.trim()) : 0,
+      pushed: upstream.code === 0,
+      prUrl: task?.prUrl ?? null,
+      gate,
+      provider,
+      message: this.message(task, gate, review.evidence),
+    };
+  }
+
+  // ---------------------------------------------------------------- actions
+
+  async commit(paneId: string, message: string): Promise<{ commit: string; files: number }> {
+    const pane = this.pane(paneId);
+    const add = await git(pane.cwd, ['add', '-A']);
+    if (add.code !== 0) throw new RpcError('internal', `git add failed: ${add.stderr.trim()}`);
+    const staged = await git(pane.cwd, ['diff', '--cached', '--name-only']);
+    const files = staged.stdout.split('\n').filter(Boolean).length;
+    if (files === 0) throw new RpcError('invalid_params', 'Nothing to commit.');
+    // Trusted project: its own commit hooks (pre-commit, lint) run as usual.
+    const c = await run('git', ['commit', '-q', '-F', '-'], pane.cwd, message);
+    if (c.code !== 0) throw new RpcError('internal', `git commit failed: ${(c.stderr || c.stdout).trim().slice(0, 800)}`);
+    const head = await git(pane.cwd, ['rev-parse', 'HEAD']);
+    return { commit: head.stdout.trim(), files };
+  }
+
+  async push(paneId: string, override?: string): Promise<{ branch: string; output: string }> {
+    const pane = this.pane(paneId);
+    await this.requireGate(pane, override);
+    const dirty = await git(pane.cwd, ['status', '--porcelain']);
+    if (dirty.stdout.trim()) throw new RpcError('invalid_params', 'Commit the changes before pushing.');
+    const r = await git(pane.cwd, ['push', '-u', 'origin', `HEAD:refs/heads/${pane.branch}`], 180_000);
+    if (r.code !== 0) throw new RpcError('internal', `git push failed: ${(r.stderr || r.stdout).trim().slice(0, 800)}`);
+    return { branch: pane.branch!, output: (r.stderr || r.stdout).trim().slice(0, 2000) };
+  }
+
+  async pr(paneId: string, opts: { base: string; title: string; body: string; override?: string; draft?: boolean; by?: string }): Promise<{ url: string }> {
+    const pane = this.pane(paneId);
+    const gate = await this.requireGate(pane, opts.override);
+    const project = this.d.projects.get(pane.projectId)!;
+    const remote = await this.remote(project.root);
+    if (!remote?.github) throw new RpcError('invalid_params', 'Pull requests need a github.com "origin" remote.');
+    const upstream = await git(pane.cwd, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']);
+    if (upstream.code !== 0) throw new RpcError('invalid_params', 'Push the branch first.');
+    const body = opts.override && !gate.ok ? `${opts.body}\n\n> Shipped past the CIC gate${opts.by ? ` by ${opts.by}` : ''}: ${opts.override}\n> (${gate.reasons.join(' ')})` : opts.body;
+    const provider = await this.provider();
+    if (!provider.ready) throw new RpcError('invalid_params', provider.detail);
+    let url: string;
+    if (provider.kind === 'gh') {
+      const args = ['pr', 'create', '--repo', `${remote.github.owner}/${remote.github.repo}`, '--base', opts.base, '--head', pane.branch!, '--title', opts.title, '--body-file', '-'];
+      if (opts.draft) args.push('--draft');
+      const r = await run(which('gh')!, args, pane.cwd, body);
+      if (r.code !== 0) throw new RpcError('internal', `gh pr create failed: ${(r.stderr || r.stdout).trim().slice(0, 800)}`);
+      url = r.stdout.trim().split('\n').at(-1)!;
+    } else {
+      const token = this.tokens.get();
+      if (!token) throw new RpcError('invalid_params', 'No GitHub token stored.');
+      const api = this.d.githubApi ?? 'https://api.github.com';
+      const res = await fetch(`${api}/repos/${encodeURIComponent(remote.github.owner)}/${encodeURIComponent(remote.github.repo)}/pulls`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'content-type': 'application/json', 'x-github-api-version': '2022-11-28', 'user-agent': 'cic-ide' },
+        body: JSON.stringify({ title: opts.title, head: pane.branch, base: opts.base, body, draft: Boolean(opts.draft) }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { html_url?: string; message?: string; errors?: { message?: string }[] };
+      if (!res.ok || !json.html_url) {
+        throw new RpcError('internal', `GitHub refused the pull request (${res.status}): ${json.message ?? ''} ${json.errors?.map((e) => e.message).join('; ') ?? ''}`.trim());
+      }
+      url = json.html_url;
+    }
+    this.markShipped(pane, { prUrl: url });
+    return { url };
+  }
+
+  async merge(paneId: string, base: string, override?: string, by?: string): Promise<{ commit: string }> {
+    const pane = this.pane(paneId);
+    await this.requireGate(pane, override);
+    const project = this.d.projects.get(pane.projectId)!;
+    const root = project.root;
+    const dirtyPane = await git(pane.cwd, ['status', '--porcelain']);
+    if (dirtyPane.stdout.trim()) throw new RpcError('invalid_params', 'Commit the changes before merging.');
+    const head = await git(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
+    if (head.stdout.trim() !== base) throw new RpcError('conflict', `The main checkout is on "${head.stdout.trim()}", not "${base}". Switch it to ${base} first.`);
+    const dirtyRoot = await git(root, ['status', '--porcelain', '--untracked-files=no']);
+    if (dirtyRoot.stdout.trim()) throw new RpcError('conflict', 'The main checkout has uncommitted changes. Commit or stash them first.');
+    const message = `Merge ${pane.branch}${override ? `\n\nShipped past the CIC gate${by ? ` by ${by}` : ''}: ${override}` : ''}`;
+    // (merge has no stdin message option; execFile passes -m safely without a shell)
+    const m = await run('git', ['merge', '--no-ff', '-m', message, pane.branch!], root);
+    if (m.code !== 0) {
+      await git(root, ['merge', '--abort']);
+      throw new RpcError('conflict', `Merge conflict, nothing was changed: ${(m.stdout || m.stderr).trim().slice(0, 800)}`);
+    }
+    const commit = (await git(root, ['rev-parse', 'HEAD'])).stdout.trim();
+    this.markShipped(pane, {});
+    return { commit };
+  }
+
+  private markShipped(pane: Pane, patch: { prUrl?: string }) {
+    const task = this.task(pane);
+    if (!task) return;
+    this.d.hub.broadcast(Topics.taskChanged, this.d.agents.updateTask(task.id, { status: 'shipped', ...(patch.prUrl ? { prUrl: patch.prUrl } : {}) }));
+  }
+}

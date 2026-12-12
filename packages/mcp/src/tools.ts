@@ -1,0 +1,234 @@
+import { z } from 'zod';
+
+/**
+ * CIC's agent tools. Each one maps to a daemon `agent.*` method; the daemon
+ * derives the project and pane from the agent's token, so tools never take a
+ * project or pane id.
+ */
+export interface ToolDef {
+  name: string;
+  method: string;
+  description: string;
+  input: z.ZodRawShape;
+  /** Optional plain-text rendering of the result for the agent. */
+  render?: (result: any) => string;
+  readOnly: boolean;
+}
+
+const snippetId = z.string().describe('A snippet id from cic_search / cic_overview');
+const snippetIds = z.array(z.string()).describe('Snippet ids');
+
+const line = (s: { kind: string; qualifiedName: string; file: string; startLine: number; endLine: number; id: string }) =>
+  `${s.kind} ${s.qualifiedName.replace(/^#(block|section):/, '')}  ${s.file}:${s.startLine + 1}-${s.endLine + 1}  id=${s.id}`;
+
+export const TOOLS: ToolDef[] = [
+  {
+    name: 'cic_overview',
+    method: 'agent.overview',
+    description:
+      'Start here. Project map: size, languages, main code galaxies (clusters), entry points, your working directory (a git worktree when isolated) and the task you were given.',
+    input: {},
+    readOnly: true,
+    render: (r) =>
+      [
+        `Project: ${r.project}`,
+        `Working directory: ${r.workingDirectory}${r.isolated ? ` (isolated worktree on branch ${r.branch})` : ' (shared project folder)'}`,
+        `Index: ${r.snippets} snippets, ${r.links} links. Languages: ${r.languages.map((l: any) => `${l.lang} ${l.files}f`).join(', ')}`,
+        r.task ? `\nYour task T-${r.task.number} [${r.task.status}] ${r.task.title}\n${r.task.body}\nSnippets in scope: ${r.task.snippetIds.join(', ') || 'none'}` : '\nNo task assigned yet.',
+        `\nGalaxies (clusters of related code):\n${r.galaxies.map((g: any) => `- ${g.label} (${g.size} snippets, mostly ${g.area})`).join('\n')}`,
+        `\nEntry points:\n${r.entryPoints.map((s: any) => `- ${line(s)}`).join('\n')}`,
+      ].join('\n'),
+  },
+  {
+    name: 'cic_search',
+    method: 'agent.search',
+    description: 'Find snippets (functions, classes, types, blocks) by name or file path.',
+    input: { query: z.string().describe('Name or path fragment'), limit: z.number().int().min(1).max(100).optional() },
+    readOnly: true,
+    render: (r) => (r.length ? r.map((s: any) => line(s)).join('\n') : 'No matches.'),
+  },
+  {
+    name: 'cic_snippet',
+    method: 'agent.snippet',
+    description: 'The code of one snippet plus what it uses and what uses it. Code comes from the main checkout index; read the file in your working directory for your own edits.',
+    input: { id: snippetId },
+    readOnly: true,
+    render: (r) => `${line(r.snippet)}\n\n${r.code}\n\nUses: ${r.uses.join(', ') || 'nothing indexed'}\nUsed by: ${r.usedBy.join(', ') || 'nothing indexed'}`,
+  },
+  {
+    name: 'cic_neighbors',
+    method: 'agent.neighbors',
+    description: 'Snippets directly linked to a snippet: what it calls/references and what calls/references it.',
+    input: { id: snippetId },
+    readOnly: true,
+    render: (r) =>
+      `Uses:\n${r.uses.map((l: any) => `- [${l.kind}] ${line(l.snippet)}`).join('\n') || '- nothing'}\n\nUsed by:\n${r.usedBy.map((l: any) => `- [${l.kind}] ${line(l.snippet)}`).join('\n') || '- nothing'}`,
+  },
+  {
+    name: 'cic_path',
+    method: 'agent.path',
+    description: 'Shortest chain of links between two snippets (how A reaches B).',
+    input: { from: snippetId, to: snippetId },
+    readOnly: true,
+    render: (r) => (r.path ? r.path.map((s: any, i: number) => `${i}. ${line(s)}`).join('\n') : 'Not connected.'),
+  },
+  {
+    name: 'cic_impact',
+    method: 'agent.impact',
+    description: 'What could break if a snippet changes: everything that (transitively) depends on it, and the tests that exercise those. Run these tests after editing.',
+    input: { id: snippetId, depth: z.number().int().min(1).max(5).optional().describe('How many links upstream (default 3)') },
+    readOnly: true,
+    render: (r) =>
+      `Affected (${r.affected.length}):\n${r.affected.map((s: any) => `- ${line(s)}`).join('\n') || '- nothing'}\n\nTests to run (${r.tests.length}):\n${r.tests.map((s: any) => `- ${line(s)}`).join('\n') || '- none found'}`,
+  },
+  {
+    name: 'cic_intent',
+    method: 'agent.intent',
+    description: 'Say what you are about to change and why, BEFORE editing. The user sees it live and the reviewer compares your changes against it.',
+    input: { text: z.string().describe('One or two sentences'), snippetIds: snippetIds.optional() },
+    readOnly: false,
+  },
+  {
+    name: 'cic_tasks',
+    method: 'agent.tasks',
+    description: 'All tasks on the project board with their status and assignee.',
+    input: {},
+    readOnly: true,
+    render: (r) => r.map((t: any) => `T-${t.number} [${t.status}] ${t.title}${t.paneId ? ` (pane ${t.paneId.slice(0, 8)})` : ''}  id=${t.id}`).join('\n') || 'No tasks.',
+  },
+  {
+    name: 'cic_task_create',
+    method: 'agent.task_create',
+    description: 'File follow-up work you noticed but should not do now. It goes to the board as queued.',
+    input: { title: z.string(), body: z.string().optional(), snippetIds: snippetIds.optional() },
+    readOnly: false,
+  },
+  {
+    name: 'cic_task_update',
+    method: 'agent.task_update',
+    description: 'Mark your task working/queued/cancelled or add a progress note.',
+    input: { id: z.string(), status: z.enum(['working', 'queued', 'cancelled']).optional(), note: z.string().optional() },
+    readOnly: false,
+  },
+  {
+    name: 'cic_task_complete',
+    method: 'agent.task_complete',
+    description: 'Finish your task with a short summary of what changed and how you verified it. A verifier reviews it next.',
+    input: { id: z.string(), summary: z.string() },
+    readOnly: false,
+  },
+  {
+    name: 'cic_claim',
+    method: 'agent.claim',
+    description: 'Mark snippets you are about to edit so other agents avoid them. Reports any other agent already holding them.',
+    input: { snippetIds: snippetIds },
+    readOnly: false,
+  },
+  {
+    name: 'cic_release',
+    method: 'agent.release',
+    description: 'Release snippets you claimed (omit ids to release all of yours).',
+    input: { snippetIds: snippetIds.optional() },
+    readOnly: false,
+  },
+  {
+    name: 'cic_message',
+    method: 'agent.message',
+    description: 'Send a message to another agent pane (or to all agents with to=null).',
+    input: { to: z.string().nullable().describe('Pane id from cic_agents, or null for everyone'), text: z.string() },
+    readOnly: false,
+  },
+  {
+    name: 'cic_messages',
+    method: 'agent.messages',
+    description: 'Read new messages from other agents.',
+    input: {},
+    readOnly: false,
+    render: (r) => r.map((m: any) => `[${new Date(m.createdAt).toISOString()}] from ${m.from}${m.to ? '' : ' (to all)'}: ${m.text}`).join('\n') || 'No new messages.',
+  },
+  {
+    name: 'cic_agents',
+    method: 'agent.agents',
+    description: 'Other agent panes in this project: who they are, their task and intent.',
+    input: {},
+    readOnly: true,
+    render: (r) => r.map((a: any) => `${a.paneId}  ${a.agent} "${a.title}" [${a.status}] task=${a.task ?? '-'} intent=${a.intent ?? '-'}`).join('\n') || 'No other agents.',
+  },
+  {
+    name: 'cic_checks_run',
+    method: 'agent.checks_run',
+    description:
+      "Run the project's configured checks (tests, lint, typecheck) on the code in your working directory (for verifiers: the work under review). Waits for the result. Use this instead of running tests yourself so CIC records that the code was verified.",
+    input: {},
+    readOnly: false,
+    render: (r) =>
+      `Checks ${r.status.toUpperCase()}\n` +
+      r.results
+        .map((c: any) => `- ${c.name} (${c.command}): ${c.timedOut ? 'TIMED OUT' : c.exitCode === 0 ? 'passed' : `failed (exit ${c.exitCode})`} in ${Math.round(c.durationMs / 1000)}s${c.exitCode === 0 ? '' : `\n${c.output.slice(-3000)}`}`)
+        .join('\n'),
+  },
+  {
+    name: 'cic_verification_status',
+    method: 'agent.verification_status',
+    description: 'Whether the current code was verified by checks (verified / failed / checked_then_edited / never_checked), plus suspicious patterns ("smells") in the diff such as skipped tests or deleted assertions.',
+    input: { paneId: z.string().optional().describe('Pane to inspect (default: yours, or the one you review)') },
+    readOnly: true,
+    render: (r) =>
+      `State: ${r.state}${r.evidence ? `\nEvidence: ${r.evidence}` : ''}\nSmells:\n${r.smells.map((s: any) => `- [${s.rule}] ${s.file}${s.line ? `:${s.line}` : ''} ${s.message}`).join('\n') || '- none'}`,
+  },
+  {
+    name: 'cic_diff',
+    method: 'agent.diff',
+    description: "The full diff of a task's work against its starting point (default: the work you are reviewing, or your own), with per-file attention hints.",
+    input: { taskId: z.string().optional(), maxChars: z.number().int().min(1000).max(400000).optional() },
+    readOnly: true,
+    render: (r) =>
+      `Branch: ${r.branch ?? '(shared folder)'}\nFiles:\n${r.files.map((f: any) => `- ${f.file} [${f.status}] +${f.additions} -${f.deletions} attention=${f.attention}`).join('\n') || '- none'}\n\n${r.diff}${r.truncated ? '\n[diff truncated; pass a larger maxChars]' : ''}`,
+  },
+  {
+    name: 'cic_report_submit',
+    method: 'agent.report_submit',
+    description: '(Verifier/reviewer panes) Submit your verdict on a task with findings tied to snippets or file+line. needs_changes/fail sends the findings back to the worker agent.',
+    input: {
+      taskId: z.string(),
+      verdict: z.enum(['pass', 'needs_changes', 'fail']),
+      summary: z.string(),
+      findings: z
+        .array(
+          z.object({
+            severity: z.enum(['blocker', 'major', 'minor', 'info']),
+            message: z.string(),
+            snippetId: z.string().optional(),
+            file: z.string().optional(),
+            line: z.number().int().min(1).optional(),
+          }),
+        )
+        .optional(),
+    },
+    readOnly: false,
+  },
+  {
+    name: 'cic_skills',
+    method: 'agent.skills',
+    description: "The project's skills: reusable team instructions (how to verify, review, release, style rules). Read the ones that fit your task with cic_skill.",
+    input: {},
+    readOnly: true,
+    render: (r) => r.map((s: any) => `- ${s.name}: ${s.description}`).join('\n') || 'No skills enabled for this project.',
+  },
+  {
+    name: 'cic_skill',
+    method: 'agent.skill',
+    description: 'The full instructions of one skill by name (from cic_skills). Follow them for the matching work.',
+    input: { name: z.string().describe('Skill name, e.g. cic-graph-navigator') },
+    readOnly: true,
+    render: (r) => `# ${r.name}\n${r.description}\n\n${r.body}`,
+  },
+];
+
+/** Translate tool arguments into daemon params (only fields that differ). */
+export function toParams(tool: ToolDef, args: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(args ?? {})) if (v !== undefined) out[k] = v;
+  if (tool.method === 'agent.release' && out.snippetIds === undefined) out.snippetIds = null;
+  return out;
+}
