@@ -50,8 +50,13 @@ function parsePort(raw: string | undefined, fallback: number): number {
   return n;
 }
 
+/** A path from the environment. Blank counts as not set: resolving it would give the current folder. */
+function pathFromEnv(raw: string | undefined, fallback: string): string {
+  return path.resolve(raw?.trim() ? raw : fallback);
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
-  const cicHome = path.resolve(env.CIC_HOME ?? path.join(os.homedir(), '.cic'));
+  const cicHome = pathFromEnv(env.CIC_HOME, path.join(os.homedir(), '.cic'));
   const port = parsePort(env.CIC_PORT, DEFAULT_PORT);
   const extraAllowedPorts = env.CIC_DEV_PORT ? [parsePort(env.CIC_DEV_PORT, 0)] : [];
   const forwardedPorts = (env.CIC_ALLOW_PORTS ?? '')
@@ -62,7 +67,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const remote = env.CIC_REMOTE === '1' || (env.CIC_REMOTE !== '0' && Boolean(env.SSH_CONNECTION || env.SSH_TTY));
   return {
     cicHome,
-    workspaceRoot: path.resolve(env.CIC_WORKSPACES ?? path.join(cicHome, 'workspaces')),
+    workspaceRoot: pathFromEnv(env.CIC_WORKSPACES, path.join(cicHome, 'workspaces')),
     host: '127.0.0.1',
     port,
     extraAllowedPorts,
