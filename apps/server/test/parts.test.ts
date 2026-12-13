@@ -68,6 +68,22 @@ describe('the parts of a project', () => {
     for (const f of many) expect([...seen].some((p) => f === p || f.startsWith(`${p}/`)), f).toBe(true);
   });
 
+  it('keeps its size when folders and stray files share a level, and every folder can be reached', () => {
+    for (const n of [11, 12, 13, 30]) {
+      // The folder that comes last by name is the biggest, so it has to be on the first page.
+      const dirs = Array.from({ length: n }, (_, i) => `d${String(i).padStart(2, '0')}`);
+      const t = tree(['README.md', 'package.json', ...dirs.flatMap((d, i) => Array.from({ length: i + 1 }, (_, k) => `${d}/${k}.ts`))]);
+      const reached = new Set<string>();
+      const look = (id: string) => {
+        const l = t.level(id);
+        expect(l.children.length, `${n} folders, "${id}"`).toBeLessThanOrEqual(MAX_ON_LEVEL);
+        for (const c of l.children) (c.id.includes('//more/') ? look(c.id) : reached.add(c.id));
+      };
+      look('');
+      expect([...reached].sort()).toEqual(['//files', ...dirs]);
+    }
+  });
+
   it('pages through a file with many snippets', () => {
     const t = tree(['a/big.ts', 'b/x.ts'], 40);
     const first = t.level('a/big.ts');

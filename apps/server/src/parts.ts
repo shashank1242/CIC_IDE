@@ -166,10 +166,10 @@ export class PartTree {
     };
   }
 
-  /** At most MAX_ON_LEVEL: the biggest from `offset` on, and one part for the rest. */
-  private page<T>(all: T[], offset: number, size: (x: T) => number, order: (a: T, b: T) => number): { shown: T[]; rest: T[] } {
+  /** At most `room`: the biggest from `offset` on, and one part for the rest. */
+  private page<T>(all: T[], offset: number, size: (x: T) => number, order: (a: T, b: T) => number, room = MAX_ON_LEVEL): { shown: T[]; rest: T[] } {
     const ranked = all.map((x, i) => ({ x, i })).sort((a, b) => size(b.x) - size(a.x) || a.i - b.i).map((r) => r.x).slice(offset);
-    const n = ranked.length > MAX_ON_LEVEL ? MAX_ON_LEVEL - 1 : ranked.length;
+    const n = ranked.length > room ? room - 1 : ranked.length;
     return { shown: ranked.slice(0, n).sort(order), rest: ranked.slice(n) };
   }
 
@@ -205,14 +205,13 @@ export class PartTree {
       const offset = Number(g[3] ?? 0);
       const { shown, rest } = this.page(all, offset, weigh, alphabetical);
       return {
-        part: this.group(id, offset ? `${all.length - offset} more files` : `${all.length} files`, d.path, all.slice()),
+        part: this.group(id, offset ? `${all.length - offset} more files` : `${all.length} files`, d.path, [...shown, ...rest]),
         children: [...shown.map((i) => this.itemPart(i, d.path)), ...(rest.length ? [this.group(`${d.path}//files/${offset + shown.length}`, `${rest.length} more`, d.path, rest)] : [])],
       };
     }
     const offset = g?.[2] === 'more' ? Number(g[3] ?? 0) : 0;
-    const room = loose.length && !offset ? items.length + 1 > MAX_ON_LEVEL : false;
-    const { shown, rest } = this.page(items, offset, weigh, alphabetical);
-    if (room && shown.length === MAX_ON_LEVEL) rest.push(shown.pop()!);
+    // The loose files take a place too.
+    const { shown, rest } = this.page(items, offset, weigh, alphabetical, MAX_ON_LEVEL - (loose.length && !offset ? 1 : 0));
     const self: Part = offset
       ? this.group(id, `${items.length - offset} more`, d.path, [...shown, ...rest])
       : d === this.root
