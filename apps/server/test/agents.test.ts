@@ -188,6 +188,8 @@ describe('agent panes', () => {
 
       const claim = await text('cic_claim', { snippetIds: [addId] });
       expect(claim.text).toContain('"contention": []');
+      // Asking again says the same: 0 would read as a refusal.
+      expect((await text('cic_claim', { snippetIds: [addId] })).text).toContain('"claimed": 1');
       const bad = await text('cic_snippet', { id: '0000000000000000' });
       expect(bad.isError).toBe(true);
     } finally {

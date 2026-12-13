@@ -282,7 +282,10 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
     },
     'agent.claim': ({ snippetIds }, scope) => {
       const { paneId, projectId } = agentScope(scope);
-      const claimed = agents.claim(projectId, paneId, snippetIds);
+      agents.claim(projectId, paneId, snippetIds);
+      // Counts the ones it already had (cic_intent claims too): "0 claimed" would read as a refusal.
+      const held = new Set(agents.claimsOf(paneId));
+      const claimed = new Set(snippetIds.filter((id) => held.has(id))).size;
       const contention = agents.contention(projectId, paneId, snippetIds).map((c) => ({
         ...c,
         agent: agents.pane(c.paneId)?.title ?? 'unknown',
