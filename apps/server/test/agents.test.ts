@@ -118,7 +118,9 @@ describe('agent panes', () => {
 
   it('starts a terminal in its own git worktree and streams it', async () => {
     await call(ui, 'projects.setTrusted', { id: projectId, trusted: true });
+    process.env.CIC_HOME = 'the-home-of-this-daemon';
     const r = await call(ui, 'panes.create', { projectId, agent: 'shell', title: 'Worker one', cols: 100, rows: 30 });
+    delete process.env.CIC_HOME;
     expect(r.ok).toBe(true);
     const pane = r.result;
     paneId = pane.id;
@@ -132,6 +134,10 @@ describe('agent panes', () => {
     await until(() => outputOf(paneId).includes('cic-ping-42'));
     const attach = await call(ui, 'panes.attach', { paneId });
     expect(attach.result.buffer).toContain('cic-ping-42');
+    // The daemon's own settings stay its own: an agent working on CIC may start the one it builds.
+    await call(ui, 'panes.input', { paneId, data: process.platform === 'win32' ? 'Write-Output ("home=[" + $env:CIC_HOME + "]")\r' : 'echo "home=[$CIC_HOME]"\r' });
+    await until(() => /home=\[(the-home[^\]]*)?\]/.test(outputOf(paneId)));
+    expect(outputOf(paneId)).toContain('home=[]');
   }, 30_000);
 
   it('gives the agent CIC tools through cic-mcp, scoped to its pane', async () => {

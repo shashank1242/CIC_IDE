@@ -271,9 +271,10 @@ export class PaneManager {
         resume: opts.resume,
       }),
     );
-    // Never hand the daemon's own session token to an agent.
+    // Nothing the daemon was started with (CIC_TOKEN, CIC_HOME, CIC_PORT): an agent that works on CIC
+    // itself and starts the one it builds would open this one's database.
     const env: Record<string, string> = {};
-    for (const [k, v] of Object.entries(process.env)) if (v !== undefined && k.toUpperCase() !== 'CIC_TOKEN') env[k] = v;
+    for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !/^CIC_/i.test(k)) env[k] = v;
     env.TERM = 'xterm-256color';
     env.COLORTERM = 'truecolor';
     env.CIC_PANE_ID = id;
