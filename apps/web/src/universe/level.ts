@@ -1,0 +1,94 @@
+import { useEffect, useState } from 'react';
+import { partHolds, type Handoff, type Pane, type PaneScreen, type Part, type PartLevel } from '@cic/protocol';
+import { connection, message, useApp } from '../store';
+import { useAgents } from '../agents/store';
+
+const cache = new Map<string, Promise<PartLevel>>();
+
+/** One level of the project, fetched once per version of its code. */
+export function loadLevel(projectId: string, part: string): Promise<PartLevel> {
+  const version = useApp.getState().indexStatus[projectId]?.stats?.indexedAt ?? 0;
+  const key = `${projectId}:${version}:${part}`;
+  let l = cache.get(key);
+  if (!l) {
+    if (cache.size > 200) cache.clear();
+    l = connection.request('parts.level', { projectId, part });
+    l.catch(() => cache.delete(key));
+    cache.set(key, l);
+  }
+  return l;
+}
+
+/** The level around a part. While the next one loads, the last one stays. */
+export function useLevel(projectId: string, part: string): { level: PartLevel | null; error: string | null } {
+  const version = useApp((s) => s.indexStatus[projectId]?.stats?.indexedAt ?? 0);
+  const [state, set] = useState<{ level: PartLevel | null; error: string | null }>({ level: null, error: null });
+  useEffect(() => {
+    let cancelled = false;
+    loadLevel(projectId, part).then(
+      (level) => !cancelled && set({ level, error: null }),
+      (e) => !cancelled && set((s) => ({ ...s, error: message(e) })),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, part, version]);
+  return state;
+}
+
+// ---------------------------------------------------------------- agents on a level
+
+/** What an agent is doing, in the words used on screen. */
+export type AgentState = 'asleep' | 'starting' | 'working' | 'ready' | 'asking';
+export const STATE_WORD: Record<AgentState, string> = { asleep: 'asleep', starting: 'starting', working: 'working', ready: 'ready', asking: 'needs you' };
+
+export function stateOf(pane: Pane | undefined, screen: PaneScreen | undefined, notice: { delivery: { reason: string } | null } | undefined): AgentState {
+  if (!pane || pane.status !== 'running') return 'asleep';
+  if (screen?.state === 'asking' || notice?.delivery?.reason === 'question' || notice?.delivery?.reason === 'unsure') return 'asking';
+  return screen?.state ?? 'starting';
+}
+
+/** The part on this level that stands for `id`: itself, or what it is inside of. Null when it is not below this level. */
+export function standsFor(level: PartLevel, id: string): Part | null {
+  if (id === level.part.id) return level.part;
+  return level.children.find((c) => partHolds(c, id)) ?? null;
+}
+
+/**
+ * The agents that belong to the terminal in the middle: those of this very part, and those of parts
+ * inside it that no longer exist (their file was renamed, say), which would otherwise be lost.
+ */
+export function sessionsHere(level: PartLevel, panes: Pane[]): Pane[] {
+  return panes.filter((p) => p.part === level.part.id || (partHolds(level.part, p.part) && !level.children.some((c) => partHolds(c, p.part))));
+}
+
+/** The session a terminal opens with: the running worker, else any running agent, else the last one that stopped. */
+export function mainSession(sessions: Pane[]): Pane | undefined {
+  const running = sessions.filter((p) => p.status === 'running');
+  return running.filter((p) => p.role === 'worker' && p.agent !== 'shell').at(-1) ?? running.at(-1) ?? sessions.filter((p) => p.role === 'worker').at(-1) ?? sessions.at(-1);
+}
+
+export const PENDING: Handoff['state'][] = ['writing', 'queued', 'sending', 'failed'];
+
+const RULE = /^[\s─━═│┃|╭╮╰╯┌┐└┘├┤]*$/;
+const CHROME = /\? for shortcuts|shift\+tab|esc to interrupt|ctrl\+[a-z] to|auto-?(mode|accept|update)|^\s*(─|━){3}|context left|bypass permissions/i;
+const PROMPT = /^[\s│┃|]*[❯›>]\s*(\S.*)?$/;
+
+/** The lines of a terminal worth showing on a card: what the agent said or did, not its input box. */
+export function gist(screen: PaneScreen, max: number): PaneScreen['lines'] {
+  const text = (l: PaneScreen['lines'][number]) => l.map(([t]) => t).join('');
+  // A question is all about its choices: leave those alone.
+  const keep = screen.state === 'asking' ? screen.lines.filter((l) => !RULE.test(text(l))) : screen.lines.filter((l) => !RULE.test(text(l)) && !CHROME.test(text(l)) && !PROMPT.test(text(l)));
+  return keep.slice(-max).map((l) => {
+    const first = l[0];
+    return first ? [[first[0].trimStart(), first[1]] as [string, string | null], ...l.slice(1)] : l;
+  });
+}
+
+/** Agents anywhere that are waiting for an answer. */
+export function useNeedsYou(): Pane[] {
+  const panes = useAgents((s) => s.panes);
+  const screens = useAgents((s) => s.screens);
+  const notices = useAgents((s) => s.notices);
+  return panes.filter((p) => p.agent !== 'shell' && stateOf(p, screens[p.id], notices[p.id]) === 'asking');
+}

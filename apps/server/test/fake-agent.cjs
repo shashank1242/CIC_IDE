@@ -8,6 +8,10 @@ const composer = (text = '') => draw([' Claude Code (fake)', '', box, `❯ ${tex
 const question = () => draw(['Do you trust the files in this folder?', '', '❯ No, exit', '  Yes, I trust this folder', '', 'enter to confirm · esc to cancel']);
 
 log('start', process.argv.slice(2));
+if (process.env.FAKE_AGENT_LOST === '1' && process.argv.includes('--resume')) {
+  process.stdout.write('No conversation found with session ID: x\r\n', () => process.exit(1));
+  return;
+}
 let asking = process.env.FAKE_AGENT_ASK === '1';
 let pasted = '';
 let pasting = false;

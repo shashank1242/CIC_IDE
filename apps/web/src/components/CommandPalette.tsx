@@ -1,14 +1,18 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { GraphNode } from '@cic/protocol';
-import { useApp } from '../store';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import type { MethodResult, SnippetSummary } from '@cic/protocol';
+import { connection, useApp } from '../store';
 import { useAgents } from '../agents/store';
-import { displayName, loadUniverse } from '../lib/universe';
+import { displayName } from '../lib/universe';
+import { KIND_ICON } from '../universe/PartCard';
 import { fuzzyScore } from '../lib/fuzzy';
 import { Dialog } from '../ui/Dialog';
 import { Icon } from '../ui/Icon';
 import { PAGES } from './Shell';
 
 const MAX_SNIPPETS = 40;
+const MAX_PARTS = 8;
+
+type Found = { query: string; parts: MethodResult<'parts.find'>; snippets: SnippetSummary[] };
 
 interface Row {
   key: string;
@@ -19,53 +23,54 @@ interface Row {
   run: () => void;
 }
 
-/** Ctrl+K: jump to any snippet, page or agent. */
+/** Ctrl+K: jump to any part of the project, snippet, agent or page. */
 export function CommandPalette({ projectId, onClose }: { projectId: string; onClose: () => void }) {
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
-  const [nodes, setNodes] = useState<GraphNode[] | null>(null);
+  const [hits, setHits] = useState<Found>({ query: '', parts: [], snippets: [] });
   const panes = useAgents((s) => s.panes);
   const list = useRef<HTMLUListElement>(null);
 
+  const q = query.trim();
   useEffect(() => {
     let cancelled = false;
-    loadUniverse(projectId).then((g) => !cancelled && setNodes(g.nodes), () => !cancelled && setNodes([]));
+    if (!q) {
+      setHits({ query: '', parts: [], snippets: [] });
+      return;
+    }
+    const t = setTimeout(() => {
+      Promise.all([connection.request('parts.find', { projectId, query: q, limit: MAX_PARTS }), connection.request('snippets.search', { projectId, query: q, limit: MAX_SNIPPETS })]).then(
+        ([parts, { items }]) => !cancelled && setHits({ query: q, parts, snippets: items }),
+        () => !cancelled && setHits({ query: q, parts: [], snippets: [] }),
+      );
+    }, 90);
     return () => {
       cancelled = true;
+      clearTimeout(t);
     };
-  }, [projectId]);
-
-  const q = query.trim();
-  const snippets = useMemo(() => {
-    if (!nodes) return [];
-    if (!q) return nodes.filter((n) => n.entry).slice(0, 8);
-    const scored: { n: GraphNode; s: number }[] = [];
-    for (const n of nodes) {
-      const s = Math.max(fuzzyScore(q, n.name) + 50, fuzzyScore(q, displayName(n)), fuzzyScore(q, n.file) - 200);
-      if (s > 0) scored.push({ n, s });
-    }
-    scored.sort((a, b) => b.s - a.s);
-    return scored.slice(0, MAX_SNIPPETS).map((x) => x.n);
-  }, [nodes, q]);
+  }, [projectId, q]);
 
   const rows: Row[] = [];
   const places: Row[] = [
     ...panes.map((p) => ({
-      key: p.id, group: 'Agents', icon: <span className="swatch" style={{ background: p.color }} />, name: p.title, detail: p.status === 'running' ? 'Show its terminal' : 'Stopped',
+      key: p.id, group: 'Agents', icon: <span className="swatch" style={{ background: p.color }} />, name: p.title, detail: p.status === 'running' ? (p.part || 'Origin') : 'asleep',
       run: () => {
-        useApp.getState().setDock(true);
-        useAgents.getState().setActive(p.id);
+        useAgents.getState().show(p.id);
       },
     })),
     ...PAGES.map((p) => ({ key: p.id, group: 'Pages', icon: <Icon name={p.icon} />, name: p.label, detail: '', run: () => useApp.getState().setPage(p.id) })),
   ].filter((r) => !q || fuzzyScore(q, r.name) > 0);
-  const found: Row[] = snippets.map((n) => ({
-    key: n.id, group: q ? 'Snippets' : 'Where the code starts', icon: <span className={`kind k-${n.kind}`}>{n.kind}</span>, name: displayName(n), detail: `${n.file}:${n.startLine + 1}`,
+  const found: Row[] = hits.snippets.map((n) => ({
+    key: n.id, group: 'Snippets', icon: <span className={`kind k-${n.kind}`}>{n.kind}</span>, name: displayName(n), detail: `${n.file}:${n.startLine + 1}`,
     run: () => useApp.getState().showSnippet(n.id),
   }));
-  // An exact page or agent name wins; otherwise code comes first while typing.
+  const parts: Row[] = hits.parts.map((p) => ({
+    key: p.id, group: 'Terminals', icon: <Icon name={KIND_ICON[p.kind]} />, name: p.label, detail: `${p.snippets.toLocaleString()} snippets`, run: () => useApp.getState().goTo(p.id),
+  }));
+  if (!q) parts.push({ key: 'origin', group: 'Terminals', icon: <Icon name="home" />, name: 'Origin', detail: 'The main agent', run: () => useApp.getState().goTo('') });
+  // An exact page or agent name wins; otherwise the project comes first while typing.
   const exact = places.filter((r) => String(r.name).toLowerCase() === q.toLowerCase());
-  rows.push(...(q ? [...exact, ...found, ...places.filter((r) => !exact.includes(r))] : [...places, ...found]));
+  rows.push(...(q ? [...exact, ...parts, ...found, ...places.filter((r) => !exact.includes(r))] : [...parts, ...places]));
   const at = Math.min(active, Math.max(0, rows.length - 1));
 
   useEffect(() => setActive(0), [q]);
@@ -90,8 +95,8 @@ export function CommandPalette({ projectId, onClose }: { projectId: string; onCl
           aria-expanded="true"
           aria-controls="palette-list"
           aria-activedescendant={rows[at] ? `go-${at}` : undefined}
-          aria-label="Go to a snippet, file, page or agent"
-          placeholder="Snippet, file, page or agent"
+          aria-label="Go to a folder, file, snippet, agent or page"
+          placeholder="Folder, file, snippet, agent or page"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
@@ -113,7 +118,7 @@ export function CommandPalette({ projectId, onClose }: { projectId: string; onCl
             </div>
           </li>
         ))}
-        {rows.length === 0 && <li className="empty"><p>{nodes ? `Nothing matches “${q}”. Try part of a name or a file.` : 'Loading the map…'}</p></li>}
+        {rows.length === 0 && <li className="empty"><p>{hits.query === q ? `Nothing matches “${q}”. Try part of a name or a file.` : 'Searching…'}</p></li>}
       </ul>
       <div className="palette-foot meta">
         <span><span className="kbd">↑</span> <span className="kbd">↓</span> move</span>

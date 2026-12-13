@@ -17,6 +17,8 @@ import { IndexStore } from './indexing/store.js';
 import { ProjectRegistry } from './projects/registry.js';
 import { CloneManager } from './repos/clone.js';
 import { GraphService } from './graph.js';
+import { PartsService } from './parts.js';
+import { Handoffs } from './agents/handoffs.js';
 import { dispatch, type Scope } from './rpc.js';
 import { createRequire } from 'node:module';
 import { ActivityTracker } from './agents/activity.js';
@@ -114,6 +116,10 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
   const index = new IndexService(indexStore, hub, app.log);
   const clones = new CloneManager(config.workspaceRoot, projects, hub, config.allowLocalRemotes ?? false);
   const graph = new GraphService(indexStore, index.workers);
+  const parts = new PartsService(indexStore, index.workers, (id) => {
+    const p = projects.get(id);
+    return p ? (index.status(p).stats?.indexedAt ?? 0) : 0;
+  });
   const agents = new AgentStore(db);
   let boundPort = config.port;
   const skills = new SkillStore(db, config.cicHome);
@@ -128,11 +134,21 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
     skillsFor: (project) => skills.effective(project.id, project.root),
     notices,
     // Install dependencies right away, so the agent can run the project's tests.
-    onStarted: (project, pane) => void review.prepare(project, pane).catch((err) => app.log.warn({ err, pane: pane.id }, 'worktree setup failed')),
+    onStarted: (project, pane) => {
+      void review.prepare(project, pane).catch((err) => app.log.warn({ err, pane: pane.id }, 'worktree setup failed'));
+      void handoffs.pump(project.id);
+    },
+    onExited: (pane) => void handoffs.pump(pane.projectId),
     ...(config.delivery ? { delivery: config.delivery } : {}),
   });
   const review = new ReviewService({ db, hub, projects, agents, panes, index, indexStore, graph, cicHome: config.cicHome, notices, log: app.log, skills, live });
   const activity = new ActivityTracker(panes, agents, indexStore, hub, (id) => projects.get(id), (pane) => review.snapshot(pane));
+  const handoffs: Handoffs = new Handoffs({
+    db, hub, projects, agents, panes, parts, activity, log: app.log,
+    summaries: (projectId, ids) => indexStore.summaries(projectId, ids),
+    inUse: (paneId) => live.lockOf(paneId).userId !== null || live.listPresence().some((p) => p.paneId === paneId),
+    whenFree: (paneId, fn) => void live.whenFree(paneId, fn),
+  });
   const sharing = new SharingService({
     db,
     cicHome: config.cicHome,
@@ -166,15 +182,19 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
   hub.onConnClosed((conn) => coedit.leave(conn));
   const handlers = {
     ...createHandlers({
-      version: VERSION, startedAt, audit: (userId, action, detail) => team.audit(userId, action, detail), cicHome: config.cicHome, projects, hub, index, indexStore, clones, graph,
+      version: VERSION, startedAt, audit: (userId, action, detail) => team.audit(userId, action, detail), cicHome: config.cicHome, projects, hub, index, indexStore, clones, graph, parts,
+      onAgentsChanged: (id) => void handoffs.pump(id),
       onProjectRemoved: (id) => {
         for (const pane of agents.listPanes(id)) panes.close(pane.id);
       },
     }),
     ...createAgentHandlers({
-      projects, hub, panes, agents, index, indexStore, graph, activity, live, notices,
+      projects, hub, panes, agents, index, indexStore, graph, parts, handoffs, activity, live, notices,
       signature: (pane) => review.signature(pane),
-      onTaskComplete: (task) => review.onTaskComplete(task),
+      onTaskComplete: (task) => {
+        review.onTaskComplete(task);
+        handoffs.onTaskComplete(task);
+      },
       onDiscard: (pane) => review.forgetPane(pane),
     }),
     ...createReviewHandlers({ projects, agents, review }),
@@ -440,6 +460,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
       closing.abort();
       await tidying;
       clones.closeAll();
+      handoffs.close();
       await activity.stop();
       panes.closeAll();
       await review.close();

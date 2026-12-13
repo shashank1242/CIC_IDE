@@ -1,0 +1,92 @@
+import { memo } from 'react';
+import type { Handoff, Pane, PaneScreen, Part } from '@cic/protocol';
+import { Icon, type IconName } from '../ui/Icon';
+import { STATE_WORD, gist, type AgentState } from './level';
+
+export const KIND_ICON: Record<Part['kind'], IconName> = { origin: 'home', folder: 'folder', file: 'file', group: 'stack', snippet: 'code' };
+
+export const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+
+/** "31 files, 214 snippets" */
+export function sizeOf(p: Part): string {
+  if (p.kind === 'snippet') return `${count(p.lines, 'line')}${p.snippet ? `, ${p.snippet.kind}` : ''}`;
+  if (p.kind === 'file') return `${count(p.snippets, 'snippet')}, ${count(p.lines, 'line')}`;
+  return `${count(p.files, 'file')}, ${count(p.snippets, 'snippet')}`;
+}
+
+/** A small live picture of a terminal. */
+export function Picture({ lines }: { lines: PaneScreen['lines'] }) {
+  return (
+    <pre className="picture" aria-hidden="true">
+      {lines.map((l, i) => (
+        <div key={i}>{l.map(([text, colour], j) => (colour === null ? text : <span key={j} className={colour === 'dim' ? 'dim' : undefined} style={colour === 'dim' ? undefined : { color: colour }}>{text}</span>))}</div>
+      ))}
+    </pre>
+  );
+}
+
+/** What a sleeping terminal shows: a listing of what it would look after. */
+export function Listing({ part }: { part: Part }) {
+  if (part.kind === 'snippet') return <pre className="picture code-peek" aria-hidden="true">{part.code}</pre>;
+  return (
+    <div className="listing" aria-hidden="true">
+      {part.inside.map((n, i) => <span key={`${n}${i}`} className={n.endsWith('/') ? 'dir' : undefined}>{n}</span>)}
+    </div>
+  );
+}
+
+export function StateMark({ state }: { state: AgentState }) {
+  return <span className={`mark ${state}`}><i aria-hidden="true" />{STATE_WORD[state]}</span>;
+}
+
+interface Props {
+  part: Part;
+  state: AgentState;
+  screen: PaneScreen | undefined;
+  /** Agents in parts inside this one. */
+  inside: { pane: Pane; state: AgentState }[];
+  changed: number;
+  problems: number;
+  people: { name: string; color: string }[];
+  arriving: Handoff | undefined;
+  onOpen(): void;
+  onGrab(e: React.PointerEvent): void;
+}
+
+/** One terminal around the one you are at. */
+export const PartCard = memo(function PartCard({ part, state, screen, inside, changed, problems, people, arriving, onOpen, onGrab }: Props) {
+  const lines = screen && state !== 'asleep' ? gist(screen, 8) : [];
+  const asking = inside.filter((x) => x.state === 'asking').length;
+  const awake = inside.filter((x) => x.state !== 'asleep').length;
+  const notes = [
+    arriving && { text: waitingWord(arriving), tone: arriving.state === 'failed' ? 'bad' : 'live' },
+    asking > 0 && { text: `${asking} inside needs you`, tone: 'warn' },
+    asking === 0 && awake > 0 && { text: `${count(awake, 'agent')} inside`, tone: '' },
+    problems > 0 && { text: count(problems, 'finding'), tone: 'bad' },
+    changed > 0 && { text: `${count(changed, 'file')} changed`, tone: '' },
+  ].filter((x) => x !== false && x !== undefined);
+  return (
+    <>
+      <header>
+        <Icon name={KIND_ICON[part.kind]} size={14} />
+        <button className="node-open" onClick={onOpen} aria-label={`${part.label}: ${STATE_WORD[state]}, ${sizeOf(part)}`}><span className="clip">{part.label}</span></button>
+        {people.length > 0 && <span className="people">{people.slice(0, 3).map((p) => <i key={p.name} title={`${p.name} is here`} style={{ background: p.color }} />)}</span>}
+        {state !== 'asleep' && <StateMark state={state} />}
+      </header>
+      <div className="node-body">{lines.length ? <Picture lines={lines} /> : <Listing part={part} />}</div>
+      <footer>
+        {notes.length ? notes.slice(0, 2).map((n) => <span key={n.text} className={n.tone}>{n.text}</span>) : <span>{sizeOf(part)}</span>}
+        <button className="port" tabIndex={-1} aria-hidden="true" title="Drag onto another terminal to hand something over" onPointerDown={onGrab} />
+      </footer>
+    </>
+  );
+});
+
+/** Why something handed over has not arrived, in a few words. */
+export function waitingWord(h: Handoff): string {
+  if (h.state === 'writing') return 'putting it into words';
+  if (h.state === 'sending') return 'arriving';
+  if (h.state === 'failed') return 'did not arrive';
+  if (h.state === 'queued') return h.reason === 'limit' ? 'waiting for a free place' : h.reason === 'busy' ? 'waiting its turn' : h.reason === 'asleep' ? 'read when it wakes' : 'on its way';
+  return h.state === 'cancelled' ? 'cancelled' : 'delivered';
+}

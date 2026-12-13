@@ -1,82 +1,44 @@
 import { buildUniverse, type Edge } from '@cic/indexer';
-import type { GraphNode, SnippetSummary, UniverseGraph } from '@cic/protocol';
+import type { SnippetSummary } from '@cic/protocol';
 import type { IndexStore } from './indexing/store.js';
 import type { IndexWorkers } from './indexing/workers.js';
 
-/** The universe of a project before anyone's pinned positions: everything but `version`. */
-export type UniverseLayout = Omit<UniverseGraph, 'nodes' | 'version'> & { nodes: Omit<GraphNode, 'pinned'>[] };
+/** The shape of a project in a few lines: what agents are told when they start. */
+export interface Overview {
+  /** Where the code starts, busiest first. */
+  entryPoints: string[];
+  /** Clusters of code that belong together by their links, largest first. */
+  clusters: { label: string; area: string; size: number }[];
+}
 
-/** Place every snippet. Pure and slow on large projects: run it in a worker. */
-export function layoutUniverse(summaries: SnippetSummary[], edges: Edge[]): UniverseLayout {
+/** Pure and slow on large projects: run it in a worker. */
+export function overviewOf(summaries: SnippetSummary[], edges: Edge[]): Overview {
   const u = buildUniverse(summaries, edges);
-  const byId = new Map(summaries.map((s) => [s.id, s]));
+  const kinds = new Map(summaries.map((s) => [s.id, s.kind]));
   return {
-    nodes: u.nodes.map((n) => {
-      const s = byId.get(n.id)!;
-      return {
-        id: n.id,
-        name: s.name,
-        qualifiedName: s.qualifiedName,
-        kind: s.kind,
-        lang: s.lang,
-        file: s.file,
-        startLine: s.startLine,
-        endLine: s.endLine,
-        parentId: s.parentId,
-        x: n.x,
-        y: n.y,
-        depth: n.depth,
-        galaxy: n.galaxy,
-        entry: n.entry,
-        dark: n.dark,
-        cycle: n.cycle,
-        degIn: n.degIn,
-        degOut: n.degOut,
-        loc: n.loc,
-      };
-    }),
-    edges: edges.map((e) => [e.from, e.to, e.kind, e.weight] as [string, string, typeof e.kind, number]),
-    galaxies: u.galaxies,
-    galaxyLinks: u.galaxyLinks,
-    maxDepth: u.maxDepth,
-    ringGap: u.ringGap,
+    entryPoints: u.nodes.filter((n) => n.entry && kinds.get(n.id) !== 'block').sort((a, b) => b.degOut - a.degOut).slice(0, 25).map((n) => n.id),
+    clusters: u.galaxies.slice(0, 15).map((g) => ({ label: g.label, area: g.area, size: g.size })),
   };
 }
 
-/**
- * Lays out the universe of a project's index and caches it per index version;
- * pinned (user-dragged) positions are merged on every request.
- */
+/** Answers questions about a project's links, cached per index version. */
 export class GraphService {
-  private readonly cache = new Map<string, { version: number; layout: Promise<UniverseLayout> }>();
+  private readonly cache = new Map<string, { version: number; overview: Promise<Overview> }>();
 
   constructor(
     private readonly store: IndexStore,
     private readonly workers: IndexWorkers,
   ) {}
 
-  private layout(projectId: string, version: number): Promise<UniverseLayout> {
+  overview(projectId: string, version: number): Promise<Overview> {
     const cached = this.cache.get(projectId);
-    if (cached?.version === version) return cached.layout;
-    const entry = { version, layout: this.workers.run('universe', { dbFile: this.store.file(), projectId }) };
-    entry.layout.catch(() => {
+    if (cached?.version === version) return cached.overview;
+    const entry = { version, overview: this.workers.run('overview', { dbFile: this.store.file(), projectId }) };
+    entry.overview.catch(() => {
       if (this.cache.get(projectId) === entry) this.cache.delete(projectId); // try again next time
     });
     this.cache.set(projectId, entry);
-    return entry.layout;
-  }
-
-  async get(projectId: string, version: number): Promise<UniverseGraph> {
-    const base = await this.layout(projectId, version);
-    const pins = this.store.positions(projectId);
-    return {
-      ...base,
-      version,
-      nodes: base.nodes.map((n) => {
-        const p = pins.get(n.id);
-        return p ? { ...n, x: p.x, y: p.y, pinned: true } : { ...n, pinned: false };
-      }),
-    };
+    return entry.overview;
   }
 
   private readonly links = new Map<string, LinkIndex>();

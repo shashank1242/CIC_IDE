@@ -1,6 +1,7 @@
 import type { Edge, FileExtract } from '@cic/indexer';
 import type { IndexStats, SnippetDetail, SnippetKind, SnippetLink, SnippetSummary } from '@cic/protocol';
 import type { Db } from '../db.js';
+import type { FileMap } from '../parts.js';
 
 export interface FileRow {
   path: string;
@@ -255,25 +256,45 @@ export class IndexStore {
     return row?.id ?? null;
   }
 
-  positions(projectId: string): Map<string, { x: number; y: number }> {
-    const rows = this.db
-      .prepare('SELECT snippet_id, x, y FROM graph_positions WHERE project_id = ?')
-      .all(projectId) as { snippet_id: string; x: number; y: number }[];
-    return new Map(rows.map((r) => [r.snippet_id, { x: Number(r.x), y: Number(r.y) }]));
+  /** Every file with code in it, and how strongly files are linked to each other. Reads a lot: for the background worker. */
+  fileMap(projectId: string): FileMap {
+    const files = (this.db
+      .prepare('SELECT file, COUNT(*) AS n, MAX(end_line) + 1 AS lines FROM snippets WHERE project_id = ? GROUP BY file ORDER BY file')
+      .all(projectId) as { file: string; n: number; lines: number }[]).map((r) => ({ path: r.file, snippets: Number(r.n), lines: Number(r.lines) }));
+    const at = new Map(files.map((f, i) => [f.path, i]));
+    const links = (this.db
+      .prepare(
+        `SELECT a.file AS f, b.file AS t, SUM(e.weight) AS w FROM edges e
+         JOIN snippets a ON a.project_id = e.project_id AND a.id = e.src
+         JOIN snippets b ON b.project_id = e.project_id AND b.id = e.dst
+         WHERE e.project_id = ? AND e.kind != 'contains' AND a.file != b.file GROUP BY a.file, b.file`,
+      )
+      .all(projectId) as { f: string; t: string; w: number }[]).map((r): [number, number, number] => [at.get(r.f)!, at.get(r.t)!, Number(r.w)]);
+    return { files, links };
   }
 
-  pin(projectId: string, positions: { id: string; x: number; y: number }[]): number {
-    const stmt = this.db.prepare('INSERT OR REPLACE INTO graph_positions (project_id, snippet_id, x, y) VALUES (?, ?, ?, ?)');
-    for (const p of positions) stmt.run(projectId, p.id, p.x, p.y);
-    return positions.length;
+  /** The snippets of a file that aren't inside another one. */
+  topLevel(projectId: string, file: string): SnippetSummary[] {
+    return (this.db.prepare(`SELECT ${SUMMARY_COLS} FROM snippets WHERE project_id = ? AND file = ? AND parent_id IS NULL ORDER BY start_line`).all(projectId, file) as unknown as SnippetRow[]).map(summary);
   }
 
-  unpin(projectId: string, ids: string[] | null): number {
-    if (ids === null) return Number(this.db.prepare('DELETE FROM graph_positions WHERE project_id = ?').run(projectId).changes);
-    const stmt = this.db.prepare('DELETE FROM graph_positions WHERE project_id = ? AND snippet_id = ?');
-    let n = 0;
-    for (const id of ids) n += Number(stmt.run(projectId, id).changes);
-    return n;
+  /** Every snippet of a file, with its code. */
+  wholeFile(projectId: string, file: string): (SnippetSummary & { code: string })[] {
+    return (this.db.prepare(`SELECT ${SUMMARY_COLS}, code FROM snippets WHERE project_id = ? AND file = ? ORDER BY start_line`).all(projectId, file) as unknown as SnippetRow[])
+      .map((r) => ({ ...summary(r), code: r.code ?? '' }));
+  }
+
+  /** Links between the snippets of one file. */
+  linksWithin(projectId: string, file: string): { from: string; to: string; weight: number }[] {
+    return (this.db
+      .prepare(
+        // CROSS JOIN: start from the file. Left to itself SQLite reads every link of the project.
+        `SELECT e.src, e.dst, SUM(e.weight) AS w FROM snippets a
+         CROSS JOIN edges e ON e.project_id = a.project_id AND e.src = a.id
+         CROSS JOIN snippets b ON b.project_id = e.project_id AND b.id = e.dst
+         WHERE a.project_id = ? AND a.file = ? AND b.file = a.file AND e.kind != 'contains' GROUP BY e.src, e.dst`,
+      )
+      .all(projectId, file) as { src: string; dst: string; w: number }[]).map((r) => ({ from: r.src, to: r.dst, weight: Number(r.w) }));
   }
 
   summaries(projectId: string, ids: string[]): SnippetSummary[] {

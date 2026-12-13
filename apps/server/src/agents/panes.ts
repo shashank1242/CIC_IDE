@@ -2,18 +2,24 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as pty from '@lydell/node-pty';
-import { Topics, type Pane, type Project } from '@cic/protocol';
+import { Topics, type Pane, type PaneScreen, type Project } from '@cic/protocol';
 import type { Hub } from '../hub.js';
 import { RpcError } from '../errors.js';
-import { Deliveries, Screen, type DeliveryOptions } from './delivery.js';
+import { Deliveries, Screen, screenState, type DeliveryOptions } from './delivery.js';
 import type { PaneNotices } from './notices.js';
 import { addWorktree, isGitRepoWithCommit, removeWorktree, slug } from './git.js';
-import { SYSTEM_PROMPT, platformLaunch, resolveProfile, type ProfileDef } from './profiles.js';
+import { platformLaunch, resolveProfile, systemPrompt, type ProfileDef } from './profiles.js';
 import { serializeSkill } from '../skills/store.js';
 import type { AgentStore } from './store.js';
 
 const SCROLLBACK_CHARS = 512 * 1024;
 const FLUSH_MS = 16;
+/** How often cards get a new picture of a terminal, how tall it is, and how long after its last output an agent counts as working. */
+const PICTURE_MS = 500;
+const PICTURE_LINES = 14;
+const WORKING_MS = 1600;
+/** What an agent says when the conversation it should continue does not exist (it was opened before, but never used). */
+const NO_CONVERSATION = /No conversation found/i;
 
 interface Live {
   pane: Pane;
@@ -30,6 +36,10 @@ interface Live {
   lastOutputAt: number;
   /** Kill requested: no more input. */
   stopping?: boolean;
+  /** The last picture sent to browsers, and the output it covers. */
+  picture?: { json: string; upTo: number; screen: PaneScreen };
+  /** When a person last typed here. */
+  typedAt?: number;
 }
 
 /** A started process that has no pane record yet. */
@@ -46,6 +56,8 @@ export interface PaneManagerDeps {
   notices: PaneNotices;
   /** An agent was started in a pane (first time or again). */
   onStarted?: (project: Project, pane: Pane) => void;
+  /** An agent stopped. */
+  onExited?: (pane: Pane) => void;
   delivery?: Partial<DeliveryOptions>;
   log: { warn(obj: unknown, msg?: string): void };
   /** Skills a pane in this project should get (project + global + built-in, enabled). */
@@ -78,6 +90,46 @@ export class PaneManager {
       deps.notices,
       deps.delivery,
     );
+    this.painter = setInterval(() => this.paint(), PICTURE_MS);
+    this.painter.unref();
+  }
+
+  // ---------------------------------------------------------------- pictures for the cards
+
+  private readonly painter: NodeJS.Timeout;
+
+  private look(l: Live): PaneScreen {
+    const printing = Date.now() - l.lastOutputAt < WORKING_MS;
+    const shows = screenState(l.pane.agent, l.screen.text());
+    const state = shows === 'question' ? 'asking' : printing ? (shows === 'unknown' && Date.now() - l.startedAt < 8000 ? 'starting' : 'working') : 'ready';
+    return { paneId: l.pane.id, projectId: l.pane.projectId, state, lines: l.screen.picture(PICTURE_LINES) };
+  }
+
+  private paint(): void {
+    if (this.deps.hub.size === 0) return;
+    for (const l of this.live.values()) {
+      // Nothing printed since, and its state has settled: the last picture still holds.
+      if (l.picture && l.picture.upTo === l.total && l.picture.screen.state !== 'working' && l.picture.screen.state !== 'starting') continue;
+      const screen = this.look(l);
+      const json = JSON.stringify(screen);
+      const changed = l.picture?.json !== json;
+      l.picture = { json, upTo: l.total, screen };
+      if (changed) this.deps.hub.broadcast(Topics.paneScreen, screen);
+    }
+  }
+
+  screens(projectId: string): PaneScreen[] {
+    return [...this.live.values()].filter((l) => l.pane.projectId === projectId).map((l) => this.look(l));
+  }
+
+  /** What an agent is doing, or null when it isn't running. */
+  stateOf(paneId: string): PaneScreen['state'] | null {
+    const l = this.live.get(paneId);
+    return l ? this.look(l).state : null;
+  }
+
+  lastTyped(paneId: string): number {
+    return this.live.get(paneId)?.typedAt ?? 0;
   }
 
   private publish(pane: Pane) {
@@ -101,6 +153,7 @@ export class PaneManager {
       /** Internal: `cwd` is a worktree made for this pane (a verifier's frozen copy), to be removed with it. */
       ownCopy?: { id: string; baseRef: string; signature: string };
       role?: Pane['role'];
+      part?: string | undefined;
       reviewTaskId?: string;
       /** User who started it. */
       startedBy?: string | null;
@@ -137,7 +190,7 @@ export class PaneManager {
     const size = { cols: opts.cols ?? 100, rows: opts.rows ?? 30 };
     let live: Launched;
     try {
-      live = this.spawn(project, { id, cwd }, resolved.def, resolved.exe, { ...size, sessionId, resume: false, extraSkills: opts.extraSkills ?? [] });
+      live = this.spawn(project, { id, cwd, part: opts.part ?? '' }, resolved.def, resolved.exe, { ...size, sessionId, resume: false, extraSkills: opts.extraSkills ?? [] });
     } catch (err) {
       if (isolate && branch) await removeWorktree(project.root, cwd, branch, this.worktreesRoot).catch(() => undefined);
       throw err;
@@ -145,7 +198,7 @@ export class PaneManager {
     const pane = this.deps.store.createPane({
       id, projectId: project.id, agent: resolved.def.id, title, cwd, isolated: isolate || Boolean(opts.ownCopy), branch, baseRef,
       role: opts.role ?? 'worker', reviewTaskId: opts.reviewTaskId ?? null, startedBy: opts.startedBy ?? null,
-      reviewSignature: opts.ownCopy?.signature ?? null, sessionId,
+      reviewSignature: opts.ownCopy?.signature ?? null, sessionId, part: opts.part ?? '',
     });
     this.adopt(live, project, pane);
     return pane;
@@ -162,7 +215,7 @@ export class PaneManager {
     const resume = !opts.fresh && resolved.def.resume;
     const sessionId = resume ? old.sessionId : resolved.def.ownSessionId ? crypto.randomUUID() : null;
     const live = this.spawn(project, old, resolved.def, resolved.exe, { cols: opts.cols ?? 100, rows: opts.rows ?? 30, sessionId, resume, extraSkills: [] });
-    const pane = this.deps.store.setPaneRelaunched(paneId, sessionId);
+    const pane = this.deps.store.setPaneRelaunched(paneId, sessionId, resume);
     this.adopt(live, project, pane);
     return pane;
   }
@@ -170,7 +223,7 @@ export class PaneManager {
   /** Launch the CLI. The caller records the pane and then adopts the returned process. */
   private spawn(
     project: Project,
-    at: { id: string; cwd: string },
+    at: { id: string; cwd: string; part: string },
     def: ProfileDef,
     exe: string,
     opts: { cols: number; rows: number; sessionId: string | null; resume: boolean; extraSkills: { name: string; description: string; body: string; dir: string }[] },
@@ -189,7 +242,7 @@ export class PaneManager {
         mcpArgs: [this.deps.mcpScript],
         mcpEnv: { CIC_DAEMON_URL: this.deps.daemonUrl(), CIC_AGENT_TOKEN_FILE: tokenFile },
         stateDir,
-        systemPrompt: SYSTEM_PROMPT,
+        systemPrompt: systemPrompt(at.part),
         pluginDir,
         sessionId: opts.sessionId,
         resume: opts.resume,
@@ -256,7 +309,11 @@ export class PaneManager {
       // Exit events can arrive after the daemon shut down (state already closed).
       if (this.shutDown) return;
       if (live.pending) this.deps.hub.broadcast(Topics.paneOutput, { paneId: id, data: live.pending, start: live.total - live.pending.length });
-      this.publish(this.deps.store.setPaneStatus(id, 'exited', exitCode));
+      let gone = this.deps.store.setPaneStatus(id, 'exited', exitCode);
+      // Continuing again would fail the same way: next time it starts clean.
+      if (gone.spoken && exitCode !== 0 && NO_CONVERSATION.test(live.buffer.slice(-4000))) gone = this.deps.store.setPaneSpoken(id, false);
+      this.publish(gone);
+      this.deps.onExited?.(gone);
     });
     this.publish(pane);
     this.deps.onStarted?.(project, pane);
@@ -329,12 +386,27 @@ export class PaneManager {
   /** Keyboard input from a person. */
   type(paneId: string, data: string): boolean {
     this.deliveries.typed(paneId);
+    const l = this.live.get(paneId);
+    if (l) l.typedAt = Date.now();
+    // Answering a start-up question with Enter is not yet a conversation; text in the input box is.
+    if (l && data.includes('\r') && screenState(l.pane.agent, l.screen.text()) === 'ready') this.spoken(paneId);
     return this.write(paneId, data);
+  }
+
+  /** Remember that this agent was told something, so waking it later continues that conversation. */
+  private spoken(paneId: string): void {
+    const l = this.live.get(paneId);
+    if (!l || l.pane.spoken) return;
+    l.pane = this.deps.store.setPaneSpoken(paneId);
+    this.publish(l.pane);
   }
 
   /** Give the agent a message as soon as its input box is ready. Resolves false if it stopped before that. */
   deliver(paneId: string, text: string): Promise<boolean> {
-    return this.deliveries.send(paneId, text);
+    return this.deliveries.send(paneId, text).then((sent) => {
+      if (sent && !this.shutDown) this.spoken(paneId);
+      return sent;
+    });
   }
 
   /** The user says the agent is ready for what CIC is holding back. */
@@ -400,6 +472,7 @@ export class PaneManager {
   /** Daemon shutdown: stop every pane; their exit events are ignored from now on. */
   closeAll(): void {
     this.shutDown = true;
+    clearInterval(this.painter);
     this.deliveries.close();
     for (const id of [...this.live.keys()]) this.close(id);
   }

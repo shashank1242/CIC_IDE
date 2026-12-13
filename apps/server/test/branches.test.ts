@@ -15,7 +15,7 @@ const g = (cwd: string, ...args: string[]) =>
   execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'core.autocrlf=false', ...args], { cwd, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
 const write = (file: string, text: string) => fs.writeFileSync(file, text);
 const proj = (root: string, opts: Partial<Project> = {}): Project => ({
-  id: path.basename(root), name: path.basename(root), root, source: { kind: 'local' }, trusted: true, addedAt: 0, lastOpenedAt: null, ...opts,
+  id: path.basename(root), name: path.basename(root), root, source: { kind: 'local' }, trusted: true, addedAt: 0, lastOpenedAt: null, agent: null, maxAwake: 6, ...opts,
 });
 function cloneOf(name: string): string {
   const dir = path.join(tmp, name);

@@ -1,23 +1,9 @@
 import { useEffect, useState } from 'react';
-import type { GraphNode, SnippetSummary, UniverseGraph } from '@cic/protocol';
+import type { SnippetSummary } from '@cic/protocol';
 import { connection, useApp } from '../store';
 
-let cached: { projectId: string; version: number; graph: Promise<UniverseGraph> } | null = null;
-
-/** The current map of a project, fetched once per index version and shared by everything that needs it. */
-export function loadUniverse(projectId: string, fresh = false): Promise<UniverseGraph> {
-  const version = useApp.getState().indexStatus[projectId]?.stats?.indexedAt ?? 0;
-  if (!fresh && cached?.projectId === projectId && cached.version === version) return cached.graph;
-  const entry = { projectId, version, graph: connection.request('graph.get', { projectId }) };
-  cached = entry;
-  entry.graph.catch(() => {
-    if (cached === entry) cached = null;
-  });
-  return entry.graph;
-}
-
 /** Hide the index's internal prefixes ("#block:…"). */
-export const displayName = (s: Pick<GraphNode, 'qualifiedName'>) => s.qualifiedName.replace(/^#(block|section):/, '');
+export const displayName = (s: Pick<SnippetSummary, 'qualifiedName'>) => s.qualifiedName.replace(/^#(block|section):/, '');
 
 const names = new Map<string, SnippetSummary | null>();
 

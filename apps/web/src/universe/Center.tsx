@@ -1,0 +1,213 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import type { Handoff, Pane, PaneScreen, PartLevel, Project } from '@cic/protocol';
+import { useApp } from '../store';
+import { useAgents } from '../agents/store';
+import { PaneLockBar, PaneNoticeBar, StartDialog, useDiscard } from '../agents/PaneBits';
+import { TerminalView } from '../agents/TerminalView';
+import { Icon } from '../ui/Icon';
+import { Menu, type MenuItem } from '../ui/Menu';
+import { Inspector } from './Inspector';
+import { KIND_ICON, Picture, StateMark, count, sizeOf, waitingWord } from './PartCard';
+import { TRAVEL_MS } from './flight';
+import type { AgentState } from './level';
+
+interface Props {
+  project: Project;
+  level: PartLevel;
+  sessions: Pane[];
+  session: Pane | undefined;
+  state: AgentState;
+  screen: PaneScreen | undefined;
+  arriving: Handoff[];
+  full: boolean;
+  onFull(full: boolean): void;
+  onHandOff(): void;
+  onGrab(e: React.PointerEvent): void;
+}
+
+/** The terminal you are at. */
+export function Center({ project, level, sessions, session, state, screen, arriving, full, onFull, onHandOff, onGrab }: Props) {
+  const { part } = level;
+  const profiles = useAgents((s) => s.profiles);
+  const [starting, setStarting] = useState(false);
+  const snippet = part.snippet;
+  const running = session?.status === 'running';
+  // A snippet opens on its code, unless someone is at work there.
+  const [view, setView] = useState<'code' | 'terminal'>(snippet && !running ? 'code' : 'terminal');
+  const wanted = useAgents((s) => s.focusPane);
+  useEffect(() => {
+    if (wanted && sessions.some((p) => p.id === wanted)) setView('terminal');
+  }, [wanted, sessions]);
+  // The real terminal is put in place once the move is over: laying it out on the way would stutter.
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setSettled(true), TRAVEL_MS);
+    return () => clearTimeout(t);
+  }, []);
+
+  const { discard, dialog } = useDiscard(session);
+  const { wake, closePane, resumePane } = useAgents.getState();
+  const select = (id: string) => {
+    useAgents.setState({ activePane: id, focusPane: id });
+    setView('terminal');
+  };
+  const agentName = (id: string) => profiles.find((p) => p.id === id)?.label ?? id;
+  const usual = profiles.find((p) => p.id === project.agent && p.command) ?? profiles.find((p) => p.command && p.cicTools) ?? profiles.find((p) => p.command && p.id !== 'shell');
+
+  const menu: MenuItem[] = [
+    ...(session && running ? [{ label: 'Put to sleep', hint: 'Its work and conversation are kept', onSelect: () => void closePane(session.id) }] : []),
+    ...(session && !running ? [{ label: 'Start fresh', hint: 'Same folder, without the earlier conversation', onSelect: () => void resumePane(session.id, true) }] : []),
+    { label: 'Start another terminal here…', hint: 'A second agent, another CLI, or a shell', onSelect: () => setStarting(true) },
+    ...(session && !running ? [{ label: 'Delete this agent…', hint: 'And its copy of the project', onSelect: () => void discard() }] : []),
+  ];
+
+  const tabs = sessions.filter((p) => p.status === 'running' || p.id === session?.id);
+  const showTerminal = view === 'terminal' || !snippet;
+  return (
+    <>
+      <header className="center-head" onDoubleClick={(e) => (e.target as HTMLElement).closest('button, input') === null && onFull(!full)}>
+        <Icon name={KIND_ICON[part.kind]} size={16} />
+        <h1 className="clip" title={part.path}>{part.label}</h1>
+        <span className="meta clip where">{part.kind === 'origin' ? project.name : part.kind === 'snippet' ? part.path : part.path !== part.label ? part.path : ''}</span>
+        {(state !== 'asleep' || session) && <StateMark state={state} />}
+        <span className="grow" />
+        {snippet && (
+          <div className="segmented" role="tablist" aria-label="What to show">
+            <button role="tab" aria-selected={view === 'code'} onClick={() => setView('code')}>Code</button>
+            <button role="tab" aria-selected={view === 'terminal'} onClick={() => setView('terminal')}>Terminal</button>
+          </div>
+        )}
+        {project.trusted && (
+          <button className="btn small" onClick={onHandOff} onPointerDown={onGrab} aria-label="Hand off" title="Hand work or knowledge to another terminal (H), or drag this onto one">
+            <Icon name="handoff" size={14} /> <span className="word">Hand off</span>
+          </button>
+        )}
+        {project.trusted && <Menu name="More for this terminal" className="btn ghost small icon-only" label={<Icon name="more" />} items={menu} />}
+        <button className="btn ghost small icon-only" aria-pressed={full} onClick={() => onFull(!full)} aria-label={full ? 'Show the terminals around it' : 'Fill the screen'} title={full ? 'Show the terminals around it (Z)' : 'Fill the screen (Z)'}>
+          <Icon name={full ? 'shrink' : 'expand'} />
+        </button>
+      </header>
+
+      {tabs.length > 1 && showTerminal && (
+        <div className="sessions" role="tablist" aria-label="Terminals here">
+          {tabs.map((p) => (
+            <button key={p.id} role="tab" aria-selected={p.id === session?.id} onClick={() => select(p.id)} title={p.branch ?? undefined}>
+              {p.title}
+              {p.agent !== usual?.id && <span className="meta">{agentName(p.agent)}</span>}
+              {p.status !== 'running' && <span className="meta">asleep</span>}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {arriving.map((h) => <Arriving key={h.id} h={h} />)}
+
+      {!showTerminal && snippet ? (
+        <Inspector projectId={project.id} nodeId={snippet.id} onNavigate={(id) => useApp.getState().showSnippet(id)} onRenamed={(id) => useApp.getState().showSnippet(id)} />
+      ) : session && running ? (
+        <>
+          <div className="screen">
+            {settled ? <TerminalView key={`${session.id}:${session.launches}`} paneId={session.id} active running /> : screen && <Picture lines={screen.lines} />}
+            <PaneLockBar paneId={session.id} />
+          </div>
+          <PaneNoticeBar pane={session} />
+          <Doing pane={session} />
+        </>
+      ) : (
+        <Asleep project={project} level={level} session={session} agent={usual ? usual.label : null} onWake={() => void wake(part.id)} />
+      )}
+      {starting && <StartDialog part={part.id} where={part.kind === 'origin' ? 'the Origin' : part.label} onClose={() => setStarting(false)} />}
+      {dialog}
+    </>
+  );
+}
+
+/** Something is on its way here. */
+function Arriving({ h }: { h: Handoff }) {
+  const act = (what: 'handoffs.now' | 'handoffs.cancel') => void useAgents.getState().handoffAct(what, h.id);
+  return (
+    <div className={`pane-notice ${h.state === 'failed' ? 'attention' : ''}`} role="status">
+      <Icon name="handoff" />
+      <span className="grow clip"><b>{h.title || 'Shared knowledge'}</b> <span className="muted">{h.state === 'failed' && h.reason ? h.reason : waitingWord(h)}</span></span>
+      {(h.state === 'queued' || h.state === 'writing' || h.state === 'failed') && <button className="btn small" onClick={() => act('handoffs.now')}>{h.state === 'failed' ? 'Send again' : 'Send now'}</button>}
+      {h.state !== 'sending' && <button className="btn ghost small" onClick={() => act('handoffs.cancel')}>{h.state === 'failed' ? 'Dismiss' : 'Cancel'}</button>}
+    </div>
+  );
+}
+
+/** What this agent is on, under its terminal. */
+function Doing({ pane }: { pane: Pane }) {
+  const task = useAgents((s) => s.tasks.filter((t) => t.paneId === pane.id && (t.status === 'working' || t.status === 'verifying')).at(-1));
+  const files = useAgents((s) => s.activity[pane.id]?.changedFiles.length ?? 0);
+  return (
+    <footer className="doing">
+      {task ? <span className="clip" title={task.title}><span className="muted">T-{task.number}&nbsp;</span> {task.title}</span> : <span className="muted">No task</span>}
+      {pane.intent && <span className="clip muted" title={pane.intent}>{pane.intent}</span>}
+      <span className="grow" />
+      {files > 0 && <button className="btn ghost small" onClick={() => useAgents.getState().openReview(pane.id)}>{count(files, 'file')} changed</button>}
+      <span className="row meta" title={pane.cwd}><Icon name={pane.branch ? 'branch' : 'folder'} size={12} /><span className="clip">{pane.branch ?? (pane.isolated ? 'a copy of the work under review' : 'your project folder')}</span></span>
+    </footer>
+  );
+}
+
+/** A terminal whose agent isn't running: what it looks after, and one line to put it to work. */
+function Asleep({ project, level, session, agent, onWake }: { project: Project; level: PartLevel; session: Pane | undefined; agent: string | null; onWake: () => void }) {
+  const { part } = level;
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const origin = part.kind === 'origin';
+  const last = useAgents((s) => (session ? s.tasks.filter((t) => t.paneId === session.id).at(-1) : undefined));
+  const name = origin ? project.name : part.label;
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (!text.trim() || busy) return;
+    setBusy(true);
+    // The first line is the task; the rest are details.
+    const [first = '', ...more] = text.trim().split('\n');
+    const h = await useAgents.getState().handOff({
+      from: null, to: part.id, work: first.slice(0, 200), note: [first.slice(200), ...more].join('\n').trim(), ...(part.snippet ? { snippetIds: [part.snippet.id] } : {}),
+    });
+    setBusy(false);
+    if (h) setText('');
+  }
+
+  return (
+    <div className="asleep">
+      <div className="asleep-words">
+        <h2>{origin ? 'The Origin' : name} is asleep</h2>
+        <p>
+          {origin
+            ? 'This is the project’s main agent. Tell it what you want: it does the work itself, or hands pieces to the terminals around it.'
+            : `Its agent looks after ${part.kind === 'snippet' ? 'this snippet' : part.kind === 'file' ? 'this file' : part.kind === 'group' ? 'these files' : 'this folder'} and works in its own copy of the code.`}
+          {' '}{sizeOf(part)}.
+        </p>
+        {session?.spoken && <p className="muted">It picks up where it stopped{last ? `, after “${last.title}”` : ''}.</p>}
+      </div>
+      {!project.trusted ? (
+        <p className="notice"><Icon name="lock" />Agents can run commands, so they only start in a project you trust. Use “Review and trust” above.</p>
+      ) : !agent ? (
+        <p className="notice warn"><Icon name="alert" />No agent was found on this computer. Install Claude Code or Codex, then reload this page.</p>
+      ) : (
+        <form className="tell" onSubmit={submit}>
+          <span className="prompt" aria-hidden="true">❯</span>
+          <textarea
+            rows={2}
+            aria-label={`What should change in ${name}?`}
+            placeholder={origin ? 'What do you want done?' : `What should change in ${name}?`}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) void submit(e);
+            }}
+          />
+          <div className="tell-foot">
+            <span className="meta grow">{agent} starts when you press Enter</span>
+            <button type="button" className="btn ghost small" onClick={onWake}>{session?.spoken ? 'Just continue' : 'Just open it'}</button>
+            <button className="btn primary small" disabled={busy || !text.trim()}>{busy ? 'Starting…' : 'Give it to the agent'}</button>
+          </div>
+        </form>
+      )}
+    </div>
+  );
+}

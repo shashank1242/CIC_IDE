@@ -1,30 +1,46 @@
 # How CIC looks and behaves
 
-People work in CIC for hours, reading code and judging what agents did. The interface should disappear into that.
+People work in CIC for hours, talking to agents and judging what they did. The interface should disappear into that: the terminals are what you see.
 
 ## Rules
 
-- **The universe owns colour.** Galaxies, agents and statuses are the only saturated things on screen. Everything around them is neutral. Blue means "act here" or "this is selected", nothing else.
-- **One main action per view** is solid blue (Approve, Start, Save). Everything else is a quiet button.
-- **Never colour alone.** A status also has a shape or a word: rings for tasks and checks; triangle, diamond and dot for how closely to read a file.
-- **The ring** (`Ring` in `ui/Icon.tsx`) is CIC's one signature. It shows how close work is to proven, as an orbit that closes: dashed, part way, closed, filled.
+- **The frame is neutral, the terminals are not.** Surfaces are near black, borders are hairlines, nothing glows. Colour comes from what agents print and from states.
+- **One accent** (pale lime): what you can do next, where you are, and what is on the move. Under a few percent of the screen. Never as decoration.
+- **A glance is twelve things.** No level of the project shows more than 12 terminals around the one you are at. What doesn't fit shares one place ("8 more"). This holds for 50 snippets and for 50,000.
+- **You are always at a terminal.** The one in the middle is live and complete; the ones around it are small pictures of themselves. Asleep, they list what they look after.
+- **One main action per view** is solid lime. Everything else is a quiet button.
+- **Never colour alone.** A state also has a shape and a word: ring, dot, pulsing dot, diamond. Rings for tasks and checks; triangle, diamond and dot for how closely to read a file.
 - **Say what it means for the person**, in plain words and sentence case: "Edited after the checks", not `checked_then_edited`. Buttons name what they do. Errors say what happened and what to do next.
 - **Empty pages teach**: what will be here, why it matters, how to start.
-- **Motion only shows a change of state**, in 150 to 200 ms.
+
+## Motion
+
+Things move when they go somewhere, and at no other time.
+
+| What | How | Time |
+|---|---|---|
+| Going to another terminal | it grows into the middle, the others leave outward or arrive from inside | 460 ms |
+| Something handed over | a light runs from one terminal into the other and carries a slip with its title; the receiver's edge answers | 1.25 s |
+| Hover, press, menus | a 2px lift, a 1px press, a fade | 90 to 200 ms |
+
+Two curves: `SETTLE` for arriving, `TRAVEL` for being on the way (`universe/flight.ts`). Only transforms and opacity. `lib/motion.ts` decides whether anything moves: the computer's setting, unless the person chose in CIC. With motion off, everything still happens and reads the same.
 
 ## Where things are
 
 | What | Where |
 |---|---|
 | Colours, type sizes, spacing, buttons, fields, dialogs | `apps/web/src/styles/base.css` |
-| Page layouts | `apps/web/src/styles/pages.css` |
-| Icons, logo, ring | `ui/Icon.tsx` (16px grid, 1.5px rounded stroke). No emoji or text symbols as icons |
-| Dialogs, menus, resizable panels | `ui/Dialog.tsx`, `ui/Menu.tsx`, `ui/Splitter.tsx`, built on the browser's own `<dialog>` and popover |
+| Page layouts, the universe | `apps/web/src/styles/pages.css` |
+| Where terminals go, and the lines between them | `universe/layout.ts` (pure, tested) |
+| What a card shows of a terminal | `gist` in `universe/level.ts` |
+| Icons, logo, ring | `ui/Icon.tsx` (16px grid, 1.4px rounded stroke). No emoji or text symbols as icons |
+| Dialogs, menus | `ui/Dialog.tsx`, `ui/Menu.tsx`, built on the browser's own `<dialog>` and popover |
 | Keeping a crash inside one panel | `ui/Guard.tsx` |
 
 ## Numbers
 
-- Type: Atkinson Hyperlegible Next (shipped with CIC; its letters and digits are hard to confuse), six sizes `--t-1` to `--t-6`. Monospace only for code, paths and commands.
-- Surfaces, back to front: `--well`, `--bg`, `--panel`, `--raised`, `--hover`. Depth comes from these steps; only floating things cast a shadow.
+- Type: Geist for words, Geist Mono for the names of things in the project (both shipped with CIC), six sizes `--t-1` to `--t-6`, two weights: 400 and 500. Live terminals use the computer's own terminal font, which has the box-drawing characters.
+- Surfaces, back to front: `--well`, `--bg`, `--panel`, `--raised`, `--hover`. Only floating things cast a shadow.
+- Corners: `--r-1` 5, `--r-2` 8, `--r-3` 12.
 - Text: at least 4.5:1 against its background. Click targets: at least 24px, and 40px on touch screens.
-- Layout follows the width of the panel, not only the window: pages use the `stage` and `map` container queries, because the agents panel can take half the screen.
+- Below 960 by 440 pixels there is no room for a constellation: terminals stack, the one you are at first.

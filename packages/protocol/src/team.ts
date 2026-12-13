@@ -61,6 +61,8 @@ export type GitHubSignIn = z.infer<typeof GitHubSignIn>;
 export const PresenceState = z.object({
   projectId: z.string().nullable(),
   page: z.string().nullable(),
+  /** Where in the universe they are. */
+  part: z.string().max(2000).nullable(),
   /** Selected snippet in the universe. */
   snippetId: z.string().nullable(),
   /** Snippet open with unsaved edits. */

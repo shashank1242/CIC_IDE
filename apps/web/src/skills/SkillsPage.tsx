@@ -92,7 +92,7 @@ export function SkillsPage({ projectId }: { projectId: string }) {
     if (!current) return;
     try {
       const { paneId } = await connection.request('skills.test', { projectId, name: current.name, agent: 'claude' });
-      useAgents.getState().setActive(paneId);
+      useAgents.getState().show(paneId);
     } catch (e) {
       useApp.getState().setError(message(e));
     }

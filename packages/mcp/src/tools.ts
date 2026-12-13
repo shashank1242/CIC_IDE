@@ -26,7 +26,7 @@ export const TOOLS: ToolDef[] = [
     name: 'cic_overview',
     method: 'agent.overview',
     description:
-      'Start here. Project map: size, languages, main code galaxies (clusters), entry points, your working directory (a git worktree when isolated) and the task you were given.',
+      'Start here. Project map: size, languages, main clusters of code, entry points, the part of the project you look after, your working directory (a git worktree when isolated) and the task you were given.',
     input: {},
     readOnly: true,
     render: (r) =>
@@ -34,9 +34,10 @@ export const TOOLS: ToolDef[] = [
         `Project: ${r.project}`,
         `Working directory: ${r.workingDirectory}${r.isolated ? ` (isolated worktree on branch ${r.branch})` : ' (shared project folder)'}`,
         r.setup === 'running' ? "CIC is installing this worktree's dependencies; don't install them yourself. cic_checks_run waits for it." : r.setup === 'failed' ? "Installing this worktree's dependencies failed: run cic_checks_run to see why." : '',
+        r.part ? `You look after: ${r.part}` : 'You are the Origin, the project\'s main agent.',
         `Index: ${r.snippets} snippets, ${r.links} links. Languages: ${r.languages.map((l: any) => `${l.lang} ${l.files}f`).join(', ')}`,
         r.task ? `\nYour task T-${r.task.number} [${r.task.status}] ${r.task.title}\n${r.task.body}\nSnippets in scope: ${r.task.snippetIds.join(', ') || 'none'}` : '\nNo task assigned yet.',
-        `\nGalaxies (clusters of related code):\n${r.galaxies.map((g: any) => `- ${g.label} (${g.size} snippets, mostly ${g.area})`).join('\n')}`,
+        `\nClusters of related code:\n${r.clusters.map((g: any) => `- ${g.label} (${g.size} snippets, mostly ${g.area})`).join('\n')}`,
         `\nEntry points:\n${r.entryPoints.map((s: any) => `- ${line(s)}`).join('\n')}`,
       ].filter((l) => l !== '').join('\n'),
   },
@@ -133,6 +134,32 @@ export const TOOLS: ToolDef[] = [
     readOnly: false,
   },
   {
+    name: 'cic_parts',
+    method: 'agent.parts',
+    description: 'The parts of the project, each looked after by its own agent: what is in them and whether their agent is asleep, idle or working. Pass a part to see the smaller parts inside it.',
+    input: { part: z.string().optional().describe('A part id or folder/file path; leave out for the top level') },
+    readOnly: true,
+    render: (r) =>
+      `${r.part || 'Origin'}${r.part === r.yours ? ' (you)' : ''} holds:\n` +
+      (r.parts.map((p: any) => `- ${p.id}  [${p.kind}, ${p.files} files, ${p.snippets} snippets, agent ${p.agent}]${p.id === r.yours ? ' (you)' : ''}${p.inside.length ? ` ${p.inside.join(', ')}` : ''}`).join('\n') || '- nothing smaller'),
+  },
+  {
+    name: 'cic_handoff',
+    method: 'agent.handoff',
+    description:
+      "Hand work to another part's agent, or share what you found out with it. It starts by itself if it is asleep, has not seen your conversation, and works in its own copy of the code, so the context must hold everything it needs: what to do, what you learned, decisions and why, files that matter. Its result comes back to you. Give each piece of work to one part only.",
+    input: {
+      to: z.string().describe("The part: an id from cic_parts, a folder or file path, or 'origin'"),
+      title: z.string().optional().describe('What should be done, in one line (required for work)'),
+      context: z.string().describe('Everything the other agent needs to know'),
+      work: z.boolean().optional().describe('false to only share context, with nothing to do (default true)'),
+      snippetIds: snippetIds.optional(),
+      handoffId: z.string().optional().describe('Only when CIC asked you to write the context of a handoff: its id'),
+    },
+    readOnly: false,
+    render: (r) => `Handed to ${r.toPart || 'the Origin'} (${r.state}).${r.kind === 'work' ? ' Its result will come back to you; carry on with your own work.' : ''}`,
+  },
+  {
     name: 'cic_message',
     method: 'agent.message',
     description: 'Send a message to another agent pane (or to all agents with to=null).',
@@ -153,7 +180,7 @@ export const TOOLS: ToolDef[] = [
     description: 'Other agent panes in this project: who they are, their task and intent.',
     input: {},
     readOnly: true,
-    render: (r) => r.map((a: any) => `${a.paneId}  ${a.agent} "${a.title}" [${a.status}] task=${a.task ?? '-'} intent=${a.intent ?? '-'}`).join('\n') || 'No other agents.',
+    render: (r) => r.map((a: any) => `${a.paneId}  ${a.agent} "${a.title}" in ${a.part || 'Origin'} [${a.status}] task=${a.task ?? '-'} intent=${a.intent ?? '-'}`).join('\n') || 'No other agents.',
   },
   {
     name: 'cic_checks_run',

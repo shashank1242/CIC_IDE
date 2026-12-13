@@ -30,25 +30,33 @@ const PATHS = {
   send: 'M2.5 8l11-5-3.6 10.5-2.6-4z',
   undo: 'M5.7 3L2.8 5.9l2.9 2.9M3 5.9h6.3a3.6 3.6 0 0 1 0 7.2H6',
   external: 'M9.5 2.5h4v4M13.3 2.7L7.5 8.5M11.5 9.5v4h-9v-9h4',
+  left: 'M9.8 4l-4 4 4 4',
   play: 'M5 3l7.5 5L5 13z',
+  file: 'M4 1.8h5.2L12.2 5v9.2H4zM9 2v3.2h3',
+  stack: 'M8 2.2l6 3-6 3-6-3zM2 8.2l6 3 6-3M2 11l6 3 6-3',
+  code: 'M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5',
+  list: 'M5.5 4h8M5.5 8h8M5.5 12h8M2.5 4h.01M2.5 8h.01M2.5 12h.01',
+  handoff: 'M1.8 5.2h5.4v5.6H1.8zM9.5 8h4.7M11.8 5.4L14.4 8l-2.6 2.6',
+  expand: 'M9.5 2.5h4v4M6.5 13.5h-4v-4M13.2 2.8L9.4 6.6M2.8 13.2l3.8-3.8',
+  shrink: 'M13.5 6.5h-4v-4M2.5 9.5h4v4M9.6 6.4l3.8-3.8M6.4 9.6l-3.8 3.8',
 } as const;
 
 export type IconName = keyof typeof PATHS;
 
 export function Icon({ name, size = 16, className = '' }: { name: IconName; size?: number; className?: string }) {
   return (
-    <svg className={`icon ${className}`} width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={name === 'more' || name === 'grip' ? 2.2 : 1.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg className={`icon ${className}`} width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={name === 'more' || name === 'grip' ? 2.2 : 1.4} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d={PATHS[name]} />
     </svg>
   );
 }
 
-/** CIC's mark: a snippet held in an open orbit. */
+/** CIC's mark: a prompt held in an open orbit. */
 export function Mark({ size = 20 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 20 20" fill="none" aria-hidden="true">
-      <path d="M16.4 5.6A7.8 7.8 0 1 0 16.4 14.4" stroke="var(--accent)" strokeWidth="2.4" strokeLinecap="round" />
-      <circle cx="10.2" cy="10" r="2.7" fill="var(--text)" />
+      <path d="M16.4 5.6A7.8 7.8 0 1 0 16.4 14.4" stroke="var(--text)" strokeWidth="2" strokeLinecap="round" />
+      <path d="M8.4 7.2L11.4 10l-3 2.8" stroke="var(--accent)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }

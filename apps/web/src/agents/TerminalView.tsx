@@ -25,12 +25,13 @@ export function TerminalView({ paneId, active, running }: { paneId: string; acti
   useEffect(() => {
     if (!host.current) return;
     const t = new Terminal({
-      fontFamily: "'JetBrains Mono', 'Cascadia Code', Consolas, monospace",
-      fontSize: 12.5,
+      // Agents draw boxes: the computer's own terminal fonts have those characters in the right width.
+      fontFamily: "'JetBrains Mono', 'Cascadia Mono', 'Cascadia Code', 'SF Mono', Menlo, Consolas, monospace",
+      fontSize: 13,
       cursorBlink: true,
       scrollback: 10_000,
       allowProposedApi: false,
-      theme: { background: '#08090d', foreground: '#e8eaf0', cursor: '#7cb0ff', selectionBackground: '#2b4468' },
+      theme: { background: '#0a0a0a', foreground: '#f3f3f0', cursor: '#dafa9c', selectionBackground: '#3d4630' },
     });
     swallowQueries(t);
     const f = new FitAddon();

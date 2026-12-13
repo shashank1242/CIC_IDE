@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import type { Terminal as HeadlessTerminal } from '@xterm/headless';
-import type { Pane, PaneNotice } from '@cic/protocol';
+import type { Pane, PaneNotice, PaneScreen } from '@cic/protocol';
 import type { PaneNotices } from './notices.js';
 
 // @xterm/headless is CommonJS without named ESM exports.
@@ -39,7 +39,18 @@ export function screenState(agent: string, screen: string): ScreenState {
 }
 
 /** The colours the web terminal draws with (see TerminalView), for programs that ask in order to pick a theme. */
-const COLOURS: Record<number, string> = { 10: 'rgb:e8e8/eaea/f0f0', 11: 'rgb:0808/0909/0d0d', 12: 'rgb:7c7c/b0b0/ffff' };
+const COLOURS: Record<number, string> = { 10: 'rgb:f3f3/f3f3/f0f0', 11: 'rgb:0a0a/0a0a/0a0a', 12: 'rgb:dada/fafa/9c9c' };
+
+const ANSI = ['#5c6370', '#ff7f85', '#7ee0a3', '#f0c674', '#82b4ff', '#e79ac0', '#7adfe6', '#d8dce6', '#7f8799', '#ff9ea2', '#a3edbd', '#ffdf9a', '#a9ccff', '#f3b8d4', '#a2eef2', '#ffffff'];
+/** One of the 256 colours terminals agree on. */
+function paletteColour(n: number): string {
+  if (n < 16) return ANSI[n]!;
+  const hex = (v: number) => v.toString(16).padStart(2, '0');
+  if (n >= 232) return `#${hex(8 + (n - 232) * 10).repeat(3)}`;
+  const level = (v: number) => hex(v === 0 ? 0 : 55 + v * 40);
+  const i = n - 16;
+  return `#${level(Math.floor(i / 36))}${level(Math.floor(i / 6) % 6)}${level(i % 6)}`;
+}
 
 /**
  * Renders a terminal's output without a window, so CIC can read what the user would see.
@@ -66,6 +77,33 @@ export class Screen {
   }
   resize(cols: number, rows: number): void {
     this.term.resize(cols, rows);
+  }
+  /** The last lines with something on them, in their colours: a small picture of the terminal. */
+  picture(max: number, width = 110): PaneScreen['lines'] {
+    const b = this.term.buffer.active;
+    const cell = b.getNullCell();
+    const out: PaneScreen['lines'] = [];
+    for (let y = this.term.rows - 1; y >= 0 && out.length < max; y--) {
+      const line = b.getLine(b.viewportY + y);
+      const runs: PaneScreen['lines'][number] = [];
+      for (let x = 0; line && x < Math.min(line.length, width); x++) {
+        const c = line.getCell(x, cell);
+        if (!c || c.getWidth() === 0) continue;
+        const colour = c.isDim() ? 'dim' : c.isFgRGB() ? `#${c.getFgColor().toString(16).padStart(6, '0')}` : c.isFgPalette() ? paletteColour(c.getFgColor()) : null;
+        const last = runs.at(-1);
+        const ch = c.getChars() || ' ';
+        if (last && (last[1] === colour || ch === ' ')) last[0] += ch;
+        else runs.push([ch, colour]);
+      }
+      const last = runs.at(-1);
+      if (last) last[0] = last[0].trimEnd();
+      const empty = runs.every(([t]) => !t.trim());
+      // Nothing below the last text, and never two empty lines in a row.
+      if (empty && (out.length === 0 || out[0]!.length === 0)) continue;
+      out.unshift(empty ? [] : runs);
+    }
+    while (out.length && out[0]!.length === 0) out.shift();
+    return out;
   }
   text(): string {
     const b = this.term.buffer.active;

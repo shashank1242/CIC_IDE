@@ -1,16 +1,21 @@
 import { create } from 'zustand';
-import { Topics, type AgentMessage, type AgentProfile, type CheckRun, type Pane, type PaneActivity, type PaneNotice, type Report, type Task } from '@cic/protocol';
+import { Topics, type AgentMessage, type AgentProfile, type CheckRun, type Handoff, type Pane, type PaneActivity, type PaneNotice, type PaneScreen, type Report, type Task } from '@cic/protocol';
 import { connection, message, useApp } from '../store';
 import { RpcFailure } from '../lib/connection';
 
 interface AgentsState {
   projectId: string | null;
+  /** Everything below has arrived for this project: what comes after is news. */
+  loaded: boolean;
   profiles: AgentProfile[];
   panes: Pane[];
   tasks: Task[];
   activity: Record<string, PaneActivity>;
   /** Worktree setup and held-back text, per pane. */
   notices: Record<string, PaneNotice>;
+  /** What each running terminal shows, for the cards. */
+  screens: Record<string, PaneScreen>;
+  handoffs: Handoff[];
   messages: AgentMessage[];
   reports: Report[];
   /** Latest check run per pane (or "project" for runs in the project folder). */
@@ -24,16 +29,21 @@ interface AgentsState {
   reviewing: string | null;
   /** `keep`: refresh what is shown instead of starting empty (after the connection was lost). */
   load(projectId: string, keep?: boolean): Promise<void>;
-  setActive(id: string | null): void;
+  /** Go to an agent's terminal, wherever it is. */
+  show(id: string): void;
   openReview(paneId: string): void;
-  createPane(opts: { agent: string; title?: string; isolate?: boolean; cols?: number; rows?: number }): Promise<Pane | null>;
+  createPane(opts: { agent: string; part: string; title?: string; isolate?: boolean }): Promise<Pane | null>;
+  /** Start a part's agent, or continue where it stopped. */
+  wake(part: string): Promise<void>;
+  /** Hand work or knowledge to a part. `from` null: it comes from you. */
+  handOff(h: { from: string | null; to: string; work: string; note?: string; snippetIds?: string[]; ask?: boolean; taskId?: string }): Promise<Handoff | null>;
+  handoffAct(what: 'handoffs.now' | 'handoffs.cancel', id: string): Promise<void>;
   closePane(id: string): Promise<void>;
   /** Resolves to a warning when discarding would lose work (nothing deleted yet): ask, then call with force. */
   discardPane(id: string, force?: boolean): Promise<string | null>;
   /** Start a stopped agent again: continue its conversation, or a fresh one. */
   resumePane(id: string, fresh: boolean): Promise<void>;
-  createTask(opts: { title: string; body?: string; snippetIds?: string[]; paneId?: string }): Promise<Task | null>;
-  assignTask(id: string, paneId: string): Promise<void>;
+  createTask(opts: { title: string; body?: string; snippetIds?: string[] }): Promise<Task | null>;
   /** `signature`: when approving from a review, the code that was on screen. */
   setTaskStatus(id: string, status: Task['status'], signature?: string | null): Promise<void>;
 }
@@ -53,11 +63,14 @@ function upsert<T extends { id: string }>(list: T[], item: T): T[] {
 
 export const useAgents = create<AgentsState>((set, get) => ({
   projectId: null,
+  loaded: false,
   profiles: [],
   panes: [],
   tasks: [],
   activity: {},
   notices: {},
+  screens: {},
+  handoffs: [],
   messages: [],
   reports: [],
   runs: {},
@@ -66,9 +79,9 @@ export const useAgents = create<AgentsState>((set, get) => ({
   focusPane: null,
   reviewing: null,
   async load(projectId, keep = false) {
-    if (!keep) set({ projectId, panes: [], tasks: [], activity: {}, notices: {}, messages: [], reports: [], runs: {}, snapshotTick: {}, activePane: null, reviewing: null });
+    if (!keep) set({ projectId, loaded: false, panes: [], tasks: [], activity: {}, notices: {}, screens: {}, handoffs: [], messages: [], reports: [], runs: {}, snapshotTick: {}, activePane: null, reviewing: null });
     try {
-      const [profiles, panes, tasks, activity, messages, reports, notices] = await Promise.all([
+      const [profiles, panes, tasks, activity, messages, reports, notices, screens, handoffs] = await Promise.all([
         connection.request('agents.profiles', {}),
         connection.request('panes.list', { projectId }),
         connection.request('tasks.list', { projectId }),
@@ -76,10 +89,10 @@ export const useAgents = create<AgentsState>((set, get) => ({
         connection.request('messages.list', { projectId }),
         connection.request('reports.list', { projectId }),
         connection.request('panes.notices', { projectId }),
+        connection.request('panes.screens', { projectId }),
+        connection.request('handoffs.list', { projectId }),
       ]);
       if (get().projectId !== projectId) return;
-      const running = panes.filter((p) => p.status === 'running');
-      const active = keep ? get().activePane : null;
       set({
         profiles,
         panes,
@@ -88,13 +101,20 @@ export const useAgents = create<AgentsState>((set, get) => ({
         reports,
         activity: Object.fromEntries(activity.map((a) => [a.paneId, a])),
         notices: Object.fromEntries(notices.map((n) => [n.paneId, n])),
-        activePane: panes.some((p) => p.id === active) ? active : ((running.at(-1) ?? panes.at(-1))?.id ?? null),
+        screens: Object.fromEntries(screens.map((x) => [x.paneId, x])),
+        handoffs,
+        loaded: true,
       });
     } catch (err) {
       fail(err);
     }
   },
-  setActive: (id) => set({ activePane: id, focusPane: id }),
+  show: (id) => {
+    const pane = get().panes.find((p) => p.id === id);
+    if (!pane) return;
+    set({ activePane: id, focusPane: id });
+    useApp.getState().goTo(pane.part);
+  },
   openReview: (reviewing) => {
     set({ reviewing });
     useApp.getState().setPage('reports');
@@ -110,6 +130,35 @@ export const useAgents = create<AgentsState>((set, get) => ({
       return fail(err);
     }
   },
+  async wake(part) {
+    const projectId = get().projectId;
+    if (!projectId) return;
+    try {
+      const { paneId } = await connection.request('parts.wake', { projectId, part }, 180_000);
+      set({ activePane: paneId, focusPane: paneId });
+    } catch (err) {
+      fail(err);
+    }
+  },
+  async handOff({ from, to, work, note = '', snippetIds, ask, taskId }) {
+    const projectId = get().projectId;
+    if (!projectId) return null;
+    try {
+      const h = await connection.request('handoffs.send', { projectId, fromPart: from, toPart: to, work, note, ...(snippetIds?.length ? { snippetIds } : {}), ...(ask ? { ask } : {}), ...(taskId ? { taskId } : {}) });
+      set((s) => ({ handoffs: s.handoffs.some((x) => x.id === h.id) ? s.handoffs : [...s.handoffs, h] }));
+      return h;
+    } catch (err) {
+      return fail(err);
+    }
+  },
+  async handoffAct(what, id) {
+    try {
+      const h = await connection.request(what, { id }, 180_000);
+      set((s) => ({ handoffs: upsert(s.handoffs, h) }));
+    } catch (err) {
+      fail(err);
+    }
+  },
   async closePane(id) {
     await connection.request('panes.close', { paneId: id }).catch(fail);
   },
@@ -119,7 +168,7 @@ export const useAgents = create<AgentsState>((set, get) => ({
       set((s) => {
         const panes = s.panes.filter((p) => p.id !== id);
         const { [id]: _gone, ...activity } = s.activity;
-        return { panes, activity, activePane: s.activePane === id ? (panes.at(-1)?.id ?? null) : s.activePane };
+        return { panes, activity, activePane: s.activePane === id ? null : s.activePane };
       });
     } catch (err) {
       if (!force && err instanceof RpcFailure && err.code === 'conflict') return err.message;
@@ -144,14 +193,6 @@ export const useAgents = create<AgentsState>((set, get) => ({
       return task;
     } catch (err) {
       return fail(err);
-    }
-  },
-  async assignTask(id, paneId) {
-    try {
-      const task = await connection.request('tasks.assign', { id, paneId });
-      set((s) => ({ tasks: upsert(s.tasks, task), activePane: paneId }));
-    } catch (err) {
-      fail(err);
     }
   },
   async setTaskStatus(id, status, signature) {
@@ -184,11 +225,21 @@ export function wireAgentEvents(): void {
     if (pane.discarded) {
       useAgents.setState((s) => {
         const panes = s.panes.filter((p) => p.id !== pane.id);
-        return { panes, activePane: s.activePane === pane.id ? (panes.at(-1)?.id ?? null) : s.activePane };
+        return { panes, activePane: s.activePane === pane.id ? null : s.activePane };
       });
       return;
     }
     useAgents.setState((s) => ({ panes: upsert(s.panes, pane) }));
+  });
+  connection.on(Topics.paneScreen, (data) => {
+    const screen = data as PaneScreen;
+    if (screen.projectId !== useAgents.getState().projectId) return;
+    useAgents.setState((s) => ({ screens: { ...s.screens, [screen.paneId]: screen } }));
+  });
+  connection.on(Topics.handoff, (data) => {
+    const h = data as Handoff;
+    if (h.projectId !== useAgents.getState().projectId) return;
+    useAgents.setState((s) => ({ handoffs: upsert(s.handoffs, h).slice(-100) }));
   });
   connection.on(Topics.taskChanged, (data) => {
     const task = data as Task;
@@ -225,29 +276,4 @@ export function wireAgentEvents(): void {
     if (m.projectId !== useAgents.getState().projectId) return;
     useAgents.setState((s) => ({ messages: [...s.messages, m].slice(-200) }));
   });
-}
-
-/** MIME type for dragging snippets onto agent panes. */
-export const SNIPPET_DRAG_TYPE = 'application/x-cic-snippets';
-
-export interface DraggedSnippets {
-  ids: string[];
-  labels: string[];
-}
-
-export function setSnippetDrag(e: React.DragEvent, data: DraggedSnippets): void {
-  e.dataTransfer.setData(SNIPPET_DRAG_TYPE, JSON.stringify(data));
-  e.dataTransfer.setData('text/plain', data.labels.join(', '));
-  e.dataTransfer.effectAllowed = 'copy';
-}
-
-export function readSnippetDrag(e: React.DragEvent): DraggedSnippets | null {
-  const raw = e.dataTransfer.getData(SNIPPET_DRAG_TYPE);
-  if (!raw) return null;
-  try {
-    const d = JSON.parse(raw) as DraggedSnippets;
-    return Array.isArray(d.ids) ? d : null;
-  } catch {
-    return null;
-  }
 }

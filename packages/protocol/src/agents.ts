@@ -45,6 +45,10 @@ export const Pane = z.object({
   sessionId: z.string().nullable(),
   /** How many times the agent was started in this pane. */
   launches: z.number(),
+  /** The part of the project it works from ('' is the Origin). */
+  part: z.string(),
+  /** It was given something to do at least once, so there is a conversation to continue. */
+  spoken: z.boolean(),
 });
 export type Pane = z.infer<typeof Pane>;
 
@@ -127,6 +131,8 @@ export const PaneMethods = {
       projectId: Id,
       agent: Id,
       title: z.string().max(80).optional(),
+      /** The part of the project it works from (default: the Origin). */
+      part: z.string().max(2000).optional(),
       /** Work in a separate git worktree (default when the project is a git repo). */
       isolate: z.boolean().optional(),
       cols: z.number().int().min(20).max(500).optional(),
@@ -206,11 +212,14 @@ export const AgentMethods = {
       snippets: z.number(),
       links: z.number(),
       languages: z.array(z.object({ lang: z.string(), files: z.number(), snippets: z.number() })),
-      galaxies: z.array(z.object({ label: z.string(), area: z.string(), size: z.number() })),
+      /** Groups of code that belong together by their links. */
+      clusters: z.array(z.object({ label: z.string(), area: z.string(), size: z.number() })),
       entryPoints: z.array(SnippetSummary),
       task: Task.nullable(),
       /** Dependency install in this worktree: running, ok, failed, or null when there is none. */
       setup: z.enum(['running', 'ok', 'failed']).nullable(),
+      /** The part of the project this agent looks after ('' is everything). */
+      part: z.string(),
     }),
   },
   'agent.search': {
@@ -268,6 +277,6 @@ export const AgentMethods = {
   'agent.messages': { params: z.object({}).strict(), result: z.array(AgentMessage) },
   'agent.agents': {
     params: z.object({}).strict(),
-    result: z.array(z.object({ paneId: Id, agent: z.string(), title: z.string(), status: z.string(), task: z.string().nullable(), intent: z.string().nullable() })),
+    result: z.array(z.object({ paneId: Id, agent: z.string(), title: z.string(), part: z.string(), status: z.string(), task: z.string().nullable(), intent: z.string().nullable() })),
   },
 } as const;

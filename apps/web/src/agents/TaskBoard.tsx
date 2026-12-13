@@ -7,6 +7,7 @@ import { displayName, useSnippets } from '../lib/universe';
 import { Icon, Ring, type RingState } from '../ui/Icon';
 import { Menu } from '../ui/Menu';
 import { TaskDialog } from './TaskDialog';
+import { usePartChoices } from './PartSelect';
 
 export const TASK_RING: Record<TaskStatus, RingState> = {
   queued: 'empty', working: 'started', verifying: 'nearly', approved: 'full', shipped: 'done', cancelled: 'off',
@@ -32,6 +33,7 @@ export function TaskBoard({ projectId }: { projectId: string }) {
   }, [tasks]);
   const snippets = useSnippets(projectId, useMemo(() => [...new Set(tasks.flatMap((t) => t.snippetIds.slice(0, 6)))], [tasks]));
   const cancelled = byStatus.get('cancelled') ?? [];
+  const choices = usePartChoices(projectId);
 
   return (
     <div className="board">
@@ -49,7 +51,7 @@ export function TaskBoard({ projectId }: { projectId: string }) {
         <div className="empty">
           <h2>Nothing planned yet</h2>
           <p>A task is one change you want made. Give it to an agent, and it moves across this board until you approve and ship it.</p>
-          <p className="hint">You can also start one from the map: open a snippet and choose “Give to agent”.</p>
+          <p className="hint">You can also tell any terminal in the universe what to do: that makes a task too.</p>
         </div>
       ) : (
         <div className="board-cols">
@@ -63,7 +65,7 @@ export function TaskBoard({ projectId }: { projectId: string }) {
                   {list.length > 0 && <span className="n">{list.length}</span>}
                 </header>
                 {list.length === 0 && <p className="meta">{col.hint}</p>}
-                {list.map((t) => <TaskCard key={t.id} task={t} snippets={snippets} />)}
+                {list.map((t) => <TaskCard key={t.id} task={t} snippets={snippets} choices={choices} trusted={trusted} />)}
               </section>
             );
           })}
@@ -73,15 +75,14 @@ export function TaskBoard({ projectId }: { projectId: string }) {
   );
 }
 
-function TaskCard({ task, snippets }: { task: Task; snippets: Map<string, SnippetSummary | null> }) {
+function TaskCard({ task, snippets, choices, trusted }: { task: Task; snippets: Map<string, SnippetSummary | null>; choices: { id: string; label: string }[]; trusted: boolean }) {
   const panes = useAgents((s) => s.panes);
   const users = useTeam((s) => s.users);
   const me = useTeam((s) => s.me);
   const pane = panes.find((p) => p.id === task.paneId);
-  const running = panes.filter((p) => p.status === 'running' && p.agent !== 'shell');
   const createdByAgent = task.createdBy !== 'user' && !task.createdBy.startsWith('user:') ? panes.find((p) => p.id === task.createdBy) : null;
   const createdByPerson = me && task.createdBy === `user:${me.id}` ? null : creatorName(task.createdBy, users);
-  const { assignTask, setTaskStatus } = useAgents.getState();
+  const { handOff, setTaskStatus, show } = useAgents.getState();
   const more = task.snippetIds.length - 6;
   const menu = [
     ...(['verifying', 'working', 'cancelled'].includes(task.status) ? [{ label: 'Put back in the queue', onSelect: () => void setTaskStatus(task.id, 'queued') }] : []),
@@ -97,7 +98,7 @@ function TaskCard({ task, snippets }: { task: Task; snippets: Map<string, Snippe
             const s = snippets.get(id);
             if (s === null) return <span key={id} className="chip muted" title="This snippet was removed or renamed">gone from the code</span>;
             return (
-              <button key={id} className="chip" onClick={() => useApp.getState().showSnippet(id)} title={s ? `${s.file}: show on the map` : 'Show on the map'}>
+              <button key={id} className="chip" onClick={() => useApp.getState().showSnippet(id)} title={s ? `${s.file}: go to it` : 'Go to it'}>
                 <span className="clip">{s ? displayName(s) : '…'}</span>
               </button>
             );
@@ -108,15 +109,15 @@ function TaskCard({ task, snippets }: { task: Task; snippets: Map<string, Snippe
       {task.intent && task.status === 'working' && <p className="task-note"><span className="muted">Doing now:</span> {task.intent}</p>}
       {task.summary && <p className="task-note"><span className="muted">Done:</span> {task.summary}</p>}
       <div className="task-foot">
-        {pane && <span className="pane-chip"><i className="swatch" style={{ background: pane.color }} /><span className="clip">{pane.title}</span></span>}
+        {pane && <button className="chip" onClick={() => show(pane.id)} title="Go to its terminal"><Icon name="terminal" size={12} /><span className="clip">{pane.title}</span></button>}
         {createdByAgent && <span className="meta">from {createdByAgent.title}</span>}
         {createdByPerson && <span className="meta">from {createdByPerson}</span>}
         <span className="grow" />
         <div className="row" style={{ gap: 2 }}>
-        {task.status === 'queued' && running.length > 0 && (
-          <select className="input" value="" onChange={(e) => e.target.value && void assignTask(task.id, e.target.value)} aria-label={`Give T-${task.number} to an agent`}>
+        {task.status === 'queued' && trusted && (
+          <select className="input" value="" onChange={(e) => e.target.value && void handOff({ from: null, to: e.target.value === '/' ? '' : e.target.value, work: '', taskId: task.id })} aria-label={`Give T-${task.number} to an agent`}>
             <option value="">Give to…</option>
-            {running.map((p) => <option key={p.id} value={p.id}>{p.title}</option>)}
+            {choices.map((c) => <option key={c.id} value={c.id || '/'}>{c.label}</option>)}
           </select>
         )}
         {task.status === 'verifying' && pane && (
@@ -150,7 +151,7 @@ function NewTask() {
       <button className="btn" disabled={busy || !title.trim()}>Add</button>
       <button type="button" className="btn ghost" onClick={() => setDetails(true)}>With details…</button>
     </form>
-    {details && <TaskDialog pane={null} title={title} onClose={() => { setDetails(false); setTitle(''); }} />}
+    {details && <TaskDialog title={title} onClose={() => { setDetails(false); setTitle(''); }} />}
     </>
   );
 }

@@ -501,6 +501,8 @@ export class ReviewService {
         ...(copy ? { ownCopy: copy } : {}),
         role,
         reviewTaskId: task.id,
+        // Next to the agent whose work it checks.
+        part: worker.part,
       });
     } catch (err) {
       if (copy) await removeWorktree(project.root, copy.dir, null, this.d.panes.worktreesRoot).catch(() => undefined);

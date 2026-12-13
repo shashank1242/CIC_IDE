@@ -1,0 +1,358 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { Handoff, Part, PartLevel, Project } from '@cic/protocol';
+import { partHolds } from '@cic/protocol';
+import { useApp } from '../store';
+import { useAgents } from '../agents/store';
+import { useTeam } from '../team/store';
+import { setMotion, useMotion } from '../lib/motion';
+import { Guard } from '../ui/Guard';
+import { Icon } from '../ui/Icon';
+import { Center } from './Center';
+import { HandoffDialog, HandoffLog, partName } from './HandoffDialog';
+import { PartCard } from './PartCard';
+import { Trail } from './Trail';
+import { fly, receive, survey, travel, type Seen } from './flight';
+import { PENDING, loadLevel, mainSession, sessionsHere, standsFor, stateOf, useLevel, useNeedsYou } from './level';
+import { arrange, cable, neighbour, route, type Direction, type Rect } from './layout';
+
+const FULL_KEY = 'cic.universe.full';
+const typing = (t: EventTarget | null) => t instanceof HTMLElement && t.closest('input, textarea, select, .monaco-editor, .xterm, dialog, .menu') !== null;
+
+/** The project as terminals: the one you are at in the middle, the parts inside it around it. */
+export function Universe({ project, onList }: { project: Project; onList(): void }) {
+  const wanted = useApp((s) => s.part);
+  const goTo = useApp((s) => s.goTo);
+  const { level, error } = useLevel(project.id, wanted);
+  const indexing = useApp((s) => s.indexStatus[project.id]?.state === 'indexing');
+  const above = useLevel(project.id, level?.trail.at(-1)?.id ?? '').level;
+
+  const { panes, screens, notices, activity, reports, handoffs, activePane, loaded } = useAgents();
+  const motion = useMotion();
+  const presence = useTeam((s) => s.presence);
+  const me = useTeam((s) => s.me?.id);
+  const asking = useNeedsYou();
+
+  const stage = useRef<HTMLDivElement>(null);
+  const flights = useRef<HTMLDivElement>(null);
+  const ghosts = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ w: 0, h: 0 });
+  const [full, setFullState] = useState(() => {
+    try {
+      return localStorage.getItem(FULL_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const setFull = useCallback((v: boolean) => {
+    setFullState(v);
+    try {
+      localStorage.setItem(FULL_KEY, v ? '1' : '0');
+    } catch {
+      /* private mode: not remembered */
+    }
+  }, []);
+  const [handing, setHanding] = useState<{ from: string; to: string | null } | null>(null);
+  const [log, setLog] = useState(false);
+  const [hover, setHover] = useState<string | null>(null);
+
+  // The stage is only there once the first level has loaded.
+  const ready = level !== null;
+  useLayoutEffect(() => {
+    const el = stage.current;
+    if (!el) return;
+    const measure = () => setSize((s) => (s.w === el.clientWidth && s.h === el.clientHeight ? s : { w: el.clientWidth, h: el.clientHeight }));
+    measure();
+    const o = new ResizeObserver(measure);
+    o.observe(el);
+    return () => o.disconnect();
+  }, [ready]);
+
+  // The address named something that is gone, or inside something: keep it honest.
+  useEffect(() => {
+    if (level && level.part.id !== wanted && above) {
+      void loadLevel(project.id, wanted).then((l) => l === level && goTo(level.part.id, true), () => undefined);
+    }
+  }, [level, wanted, above, goTo, project.id]);
+
+  const children = useMemo(() => (full ? [] : (level?.children ?? [])), [level, full]);
+  const plan = useMemo(() => arrange(children.length, size.w, size.h), [children.length, size]);
+
+  // ---------------------------------------------------------------- moving between levels
+
+  const hereId = level?.part.id;
+  const shown = useRef<{ part: string; depth: number } | null>(null);
+  const leaving = useRef<Map<string, Seen> | null>(null);
+  // Read what is on screen while it is still there: after this render the old terminals are gone.
+  if (stage.current && shown.current && hereId !== undefined && shown.current.part !== hereId) leaving.current = survey(stage.current);
+  useLayoutEffect(() => {
+    if (hereId === undefined) return;
+    const depth = level!.trail.length;
+    const was = shown.current;
+    shown.current = { part: hereId, depth };
+    if (stage.current && ghosts.current && was && was.part !== hereId && leaving.current && plan) travel(stage.current, ghosts.current, leaving.current, depth >= was.depth);
+    leaving.current = null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hereId]);
+
+  const go = useCallback((part: string) => {
+    useAgents.setState({ activePane: null });
+    goTo(part);
+  }, [goTo]);
+  const up = useCallback(() => {
+    const parent = level?.trail.at(-1);
+    if (parent) go(parent.id);
+  }, [level, go]);
+
+  // ---------------------------------------------------------------- things handed over
+
+  /** The box on screen that stands for a part, wherever it is in the project. */
+  const boxOf = useCallback((l: PartLevel, part: string | null): { rect: Rect; el: HTMLElement } | null => {
+    const root = stage.current;
+    if (!root) return null;
+    const at = root.getBoundingClientRect();
+    const find = (sel: string, scope: ParentNode = root) => scope.querySelector<HTMLElement>(sel);
+    const near = part === null ? null : standsFor(l, part);
+    const el =
+      part === null ? find('[data-center]')
+      : near ? find(`[data-part="${CSS.escape(near.id)}"]`)
+      : (find(`[data-stop="${CSS.escape([...l.trail].reverse().find((t) => t.id === part || t.id === '')?.id ?? '')}"]`, document) ?? find('[data-center]'));
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { el, rect: { x: r.x - at.x, y: r.y - at.y, w: r.width, h: r.height } };
+  }, []);
+
+  const flown = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (!level) return;
+    const underWay = (h: Handoff) => h.state !== 'writing' && h.state !== 'cancelled' && h.state !== 'failed';
+    // What was already under way when the page opened is not news.
+    if (!flown.current) {
+      if (loaded) flown.current = new Set(handoffs.filter(underWay).map((h) => h.id));
+      return;
+    }
+    for (const h of handoffs) {
+      if (!underWay(h) || flown.current.has(h.id)) continue;
+      flown.current.add(h.id);
+      const a = boxOf(level, h.fromPart);
+      const b = boxOf(level, h.toPart);
+      if (!a || !b || !flights.current) continue;
+      if (a.el === b.el) receive(b.el);
+      else void fly(flights.current, route(a.rect, b.rect), h.title || 'What it knows').then(() => receive(b.el));
+    }
+  }, [handoffs, level, loaded, boxOf]);
+
+  /** Drag from a terminal's port to another terminal. */
+  const grab = useCallback((from: string, e: React.PointerEvent) => {
+    const root = stage.current;
+    const layer = flights.current;
+    if (e.button !== 0 || !root || !layer || !level || !project.trusted) return;
+    const start = { x: e.clientX, y: e.clientY };
+    const a = boxOf(level, from);
+    if (!a) return;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'pull');
+    const line = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    svg.append(line);
+    let over: HTMLElement | null = null;
+    const move = (m: PointerEvent) => {
+      if (!svg.isConnected) {
+        if (Math.hypot(m.clientX - start.x, m.clientY - start.y) < 6) return;
+        layer.append(svg);
+        root.dataset.pulling = '';
+      }
+      const at = root.getBoundingClientRect();
+      line.setAttribute('d', cable(a.rect, { x: m.clientX - at.x - 1, y: m.clientY - at.y - 1, w: 2, h: 2 }));
+      const t = (document.elementFromPoint(m.clientX, m.clientY) as HTMLElement | null)?.closest<HTMLElement>('[data-part], [data-stop]') ?? null;
+      const id = t?.dataset.part ?? t?.dataset.stop;
+      const next = t && id !== from && !id!.includes('//') ? t : null;
+      if (next !== over) {
+        over?.removeAttribute('data-drop');
+        next?.setAttribute('data-drop', '');
+        over = next;
+      }
+    };
+    const end = (m: PointerEvent) => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      delete root.dataset.pulling;
+      over?.removeAttribute('data-drop');
+      const pulled = svg.isConnected;
+      svg.remove();
+      const to = over?.dataset.part ?? over?.dataset.stop;
+      if (pulled && m.type === 'pointerup') {
+        // The button under the pointer must not also count as clicked.
+        window.addEventListener('click', (c) => (c.stopPropagation(), c.preventDefault()), { capture: true, once: true });
+        setTimeout(() => to !== undefined && setHanding({ from, to }));
+      }
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+  }, [level, boxOf, project.trusted]);
+
+  // ---------------------------------------------------------------- keyboard
+
+  const siblings = useMemo(() => (above && level && level.part.id !== '' ? above.children.map((c) => ({ id: c.id, label: c.label })) : []), [above, level]);
+  const nextAsking = useCallback(() => {
+    const at = asking.findIndex((p) => p.id === activePane);
+    const next = asking[(at + 1) % asking.length];
+    if (next) useAgents.getState().show(next.id);
+  }, [asking, activePane]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      // Out of the terminal and back, with a key no program in it uses.
+      if (e.ctrlKey && e.code === 'Backquote') {
+        e.preventDefault();
+        e.stopPropagation();
+        const terminal = stage.current?.querySelector<HTMLElement>('.xterm-helper-textarea');
+        if (document.activeElement === terminal || !terminal) stage.current?.querySelector<HTMLElement>('[data-center]')?.focus();
+        else terminal.focus();
+        return;
+      }
+      if (typing(e.target) || e.ctrlKey || e.metaKey || e.altKey || document.querySelector('dialog[open]')) return;
+      const arrow = ({ ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' } as Record<string, Direction>)[e.key];
+      const root = stage.current;
+      if (arrow && root) {
+        const seen = [...survey(root)];
+        const now = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('[data-part]') ?? root.querySelector<HTMLElement>('[data-center]');
+        const from = seen.find(([, s]) => s.el === now);
+        if (!from) return;
+        const others = seen.filter(([, s]) => s.el !== now);
+        const i = neighbour(from[1].rect, others.map(([, s]) => s.rect), arrow);
+        if (i === null) return;
+        e.preventDefault();
+        const el = others[i]![1].el;
+        (el.querySelector<HTMLElement>('.node-open') ?? el).focus();
+        return;
+      }
+      const key = e.key.toLowerCase();
+      if (e.key === 'Escape') full ? setFull(false) : up();
+      else if (e.key === 'Enter' && document.activeElement === root?.querySelector('[data-center]')) (root!.querySelector<HTMLElement>('.xterm-helper-textarea') ?? root!.querySelector<HTMLElement>('.tell textarea'))?.focus();
+      else if (key === 'z') setFull(!full);
+      else if (key === 'n' && asking.length) nextAsking();
+      else if (key === 'h' && level && project.trusted) setHanding({ from: level.part.id, to: null });
+      else if ((key === '[' || key === ']') && siblings.length > 1) {
+        const at = siblings.findIndex((s) => s.id === level?.part.id);
+        go(siblings[(at + (key === ']' ? 1 : -1) + siblings.length) % siblings.length]!.id);
+      } else return;
+      e.preventDefault();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [up, full, setFull, asking, nextAsking, level, siblings, go, project.trusted]);
+
+  // ---------------------------------------------------------------- what is where
+
+  const sessions = useMemo(() => (level ? sessionsHere(level, panes) : []), [level, panes]);
+  const session = sessions.find((p) => p.id === activePane) ?? mainSession(sessions);
+  // Teammates see which terminal you have in front of you, and leaving one lets go of its keyboard.
+  useEffect(() => {
+    if (level && session && session.id !== activePane) useAgents.setState({ activePane: session.id });
+  }, [level, session, activePane]);
+
+  const findings = useMemo(() => reports.flatMap((r) => r.findings.filter((f) => f.file && (f.severity === 'blocker' || f.severity === 'major')).map((f) => f.file!)), [reports]);
+  const pending = handoffs.filter((h) => PENDING.includes(h.state));
+
+  const facts = (c: Part) => {
+    const within = panes.filter((p) => partHolds(c, p.part));
+    const own = mainSession(within.filter((p) => p.part === c.id));
+    return {
+      state: stateOf(own, own && screens[own.id], own && notices[own.id]),
+      screen: own && screens[own.id],
+      inside: within.filter((p) => p.part !== c.id).map((pane) => ({ pane, state: stateOf(pane, screens[pane.id], notices[pane.id]) })),
+      changed: new Set(Object.values(activity).flatMap((a) => a.changedFiles).filter((f) => partHolds(c, f))).size,
+      problems: findings.filter((f) => partHolds(c, f)).length,
+      people: presence.filter((p) => p.userId !== me && p.projectId === project.id && p.part !== null && partHolds(c, p.part)),
+      arriving: pending.filter((h) => partHolds(c, h.toPart)).at(-1),
+    };
+  };
+
+  if (!level) {
+    return (
+      <div className="center muted" role="status">
+        {error ? <p className="error">{error}</p> : <><span className="spinner" aria-hidden="true" />{indexing ? 'Reading the code. A large project takes a minute the first time.' : 'Opening the project…'}</>}
+      </div>
+    );
+  }
+
+  const links = new Map<string, number>();
+  for (const [a, b, w] of hover ? level.links : []) {
+    if (a === hover) links.set(b, (links.get(b) ?? 0) + w);
+    if (b === hover) links.set(a, (links.get(a) ?? 0) + w);
+  }
+  const style = (r: Rect | undefined): React.CSSProperties => (r ? { left: r.x, top: r.y, width: r.w, height: r.h } : {});
+  const at = (id: string) => plan?.slots[children.findIndex((c) => c.id === id)];
+
+  return (
+    <div className="universe">
+      <div className="universe-bar">
+        <Trail level={level} siblings={siblings} asking={asking.filter((p) => p.id !== session?.id).length} onGo={go} onNextAsking={nextAsking} />
+        <button className="btn ghost small" onClick={() => setLog(true)}>
+          <Icon name="handoff" size={14} /> <span className="word">Handoffs</span>{pending.length > 0 && <span className="n">{pending.length}</span>}
+        </button>
+        <button className="btn ghost small" onClick={onList} title="Search and read the code as a list"><Icon name="list" size={14} /> <span className="word">List</span></button>
+      </div>
+      {motion.systemCalm && motion.choice === null && (
+        <div className="notice still" role="status">
+          <span className="grow">This computer has animations turned off, so handoffs between terminals won&apos;t be shown moving.</span>
+          <button className="btn small" onClick={() => setMotion('on')}>Show them in CIC</button>
+          <button className="btn ghost small" onClick={() => setMotion('off')}>Keep them off</button>
+        </div>
+      )}
+      <div className={`constellation ${plan ? '' : 'stacked'}`} ref={stage} data-full={full ? '' : undefined}>
+        {/* Terminals on their way out, behind the ones arriving */}
+        <div className="ghosts" ref={ghosts} aria-hidden="true" />
+        {plan && (
+          <svg className="cables" aria-hidden="true">
+            {children.map((c, i) => {
+              const f = facts(c);
+              return <path key={c.id} d={cable(plan.center, plan.slots[i]!)} className={f.state !== 'asleep' || f.inside.some((x) => x.state !== 'asleep') ? 'awake' : ''} />;
+            })}
+            {/* How the code itself is connected: only for the one you point at, or it is a tangle. */}
+            {hover && [...links].map(([id, w]) => at(hover) && at(id) && <path key={`l${id}`} className="link" d={cable(at(hover)!, at(id)!)} style={{ strokeWidth: Math.min(3, 1 + Math.log10(w)) }} />)}
+          </svg>
+        )}
+        <section key={`c:${level.part.id}`} className="node center-node" data-part={level.part.id} data-center="" tabIndex={-1} style={style(plan?.center)} aria-label={`${level.part.kind === 'origin' ? 'Origin' : level.part.label}, the terminal you are at`}>
+          <Guard what="This terminal">
+            <Center
+              project={project}
+              level={level}
+              sessions={sessions}
+              session={session}
+              state={stateOf(session, session && screens[session.id], session && notices[session.id])}
+              screen={session && screens[session.id]}
+              arriving={pending.filter((h) => h.toPart === level.part.id && h.state !== 'sending')}
+              full={full}
+              onFull={setFull}
+              onHandOff={() => setHanding({ from: level.part.id, to: null })}
+              onGrab={(e) => grab(level.part.id, e)}
+            />
+          </Guard>
+        </section>
+        {children.map((c, i) => {
+          const f = facts(c);
+          return (
+            <article
+              key={c.id}
+              className={`node around ${f.state} ${hover && hover !== c.id && links.has(c.id) ? 'linked' : ''}`}
+              data-part={c.id}
+              style={style(plan?.slots[i])}
+              onPointerEnter={(e) => e.pointerType === 'mouse' && setHover(c.id)}
+              onPointerLeave={() => setHover(null)}
+              onFocus={() => setHover(c.id)}
+              onBlur={() => setHover(null)}
+            >
+              <PartCard part={c} {...f} onOpen={() => go(c.id)} onGrab={(e) => grab(c.id, e)} />
+            </article>
+          );
+        })}
+        <div className="flights" ref={flights} aria-hidden="true" />
+      </div>
+      <p className="sr-only" role="status">{pending.at(-1) ? `Handoff to ${partName(pending.at(-1)!.toPart, '')}: ${pending.at(-1)!.title}` : ''}</p>
+      {handing && <HandoffDialog key={`${handing.from}>${handing.to}`} level={level} from={handing.from} to={handing.to} onClose={() => setHanding(null)} />}
+      {log && <HandoffLog open={pending.at(-1)?.id ?? null} onGo={(p) => { setLog(false); go(p); }} onClose={() => setLog(false)} />}
+    </div>
+  );
+}

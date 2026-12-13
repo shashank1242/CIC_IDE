@@ -204,6 +204,33 @@ const MIGRATIONS: string[] = [
    DROP INDEX snippets_by_file;`,
   // GitHub names can be given up and taken by someone else; the account number can't.
   `ALTER TABLE users ADD COLUMN github_id TEXT;`,
+  // Agents live in parts of the project ('' is the Origin) and hand context to each other. The map with
+  // hand-placed snippets is gone.
+  `ALTER TABLE panes ADD COLUMN part TEXT NOT NULL DEFAULT '';
+   ALTER TABLE panes ADD COLUMN spoken INTEGER NOT NULL DEFAULT 1;
+   ALTER TABLE projects ADD COLUMN agent TEXT;
+   ALTER TABLE projects ADD COLUMN max_awake INTEGER NOT NULL DEFAULT 6;
+   DROP TABLE graph_positions;
+   CREATE TABLE handoffs (
+     id TEXT PRIMARY KEY,
+     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+     kind TEXT NOT NULL,
+     from_part TEXT,
+     from_pane TEXT,
+     to_part TEXT NOT NULL,
+     to_pane TEXT,
+     title TEXT NOT NULL,
+     context TEXT NOT NULL,
+     snippet_ids TEXT NOT NULL,
+     task_id TEXT,
+     by_whom TEXT NOT NULL,
+     state TEXT NOT NULL,
+     reason TEXT,
+     hops INTEGER NOT NULL DEFAULT 0,
+     created_at INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL
+   );
+   CREATE INDEX handoffs_by_project ON handoffs(project_id, created_at);`,
 ];
 
 export type Db = DatabaseSync;

@@ -1,4 +1,6 @@
 import { Topics, type Pane, type Project, type SnippetSummary, type Task } from '@cic/protocol';
+import type { PartsService } from '../parts.js';
+import type { Handoffs } from './handoffs.js';
 import { RpcError } from '../errors.js';
 import type { GraphService } from '../graph.js';
 import type { Hub } from '../hub.js';
@@ -23,6 +25,8 @@ export interface AgentHandlerDeps {
   index: IndexService;
   indexStore: IndexStore;
   graph: GraphService;
+  parts: PartsService;
+  handoffs: Handoffs;
   activity: ActivityTracker;
   /** Presence and pane keyboard locks. */
   live: LiveTeam;
@@ -38,7 +42,7 @@ export interface AgentHandlerDeps {
 type PaneAndAgentHandlers = Pick<
   Handlers,
   Exclude<
-    Extract<keyof Handlers, `agents.${string}` | `panes.${string}` | `tasks.${string}` | `messages.${string}` | `agent.${string}`>,
+    Extract<keyof Handlers, `agents.${string}` | `panes.${string}` | `tasks.${string}` | `messages.${string}` | `handoffs.${string}` | `agent.${string}`> | 'parts.wake',
     'agent.checks_run' | 'agent.verification_status' | 'agent.diff' | 'agent.report_submit' | 'agent.skills' | 'agent.skill' | 'panes.locks' | 'panes.release' | 'panes.takeover'
   >
 >;
@@ -60,7 +64,7 @@ export function taskPrompt(task: Task, snippets: SnippetSummary[], cicTools = tr
 }
 
 export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandlers {
-  const { projects, hub, panes, agents, indexStore, graph, activity, live } = deps;
+  const { projects, hub, panes, agents, indexStore, graph, activity, live, parts, handoffs } = deps;
 
   const project = (id: string): Project => {
     const p = projects.get(id);
@@ -121,6 +125,23 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
       return { ok: panes.close(paneId) };
     },
     'panes.resume': ({ paneId, ...opts }) => panes.resume(project(agents.requirePane(paneId).projectId), paneId, opts),
+    'panes.screens': ({ projectId }) => panes.screens(project(projectId).id),
+    'parts.wake': async ({ projectId, part, cols, rows }, scope) => ({ paneId: (await handoffs.wake(project(projectId), part, person(scope).userId, { cols, rows })).id }),
+    'handoffs.list': ({ projectId }) => handoffs.list(project(projectId).id),
+    'handoffs.send': ({ projectId, fromPart, toPart, work, note, snippetIds, ask, taskId }, scope) => {
+      const by = person(scope).userId;
+      if (taskId) {
+        const t = agents.requireTask(taskId, project(projectId).id);
+        return handoffs.send({ projectId, kind: 'work', fromPart: null, toPart, title: t.title, context: t.body, snippetIds: t.snippetIds, by: `user:${by}`, taskId });
+      }
+      if (!work.trim() && !note.trim() && !ask) throw new RpcError('invalid_params', 'Say what to do, or what to share.');
+      return handoffs.send({
+        projectId, kind: work.trim() ? 'work' : 'context', fromPart, toPart, title: work.trim(), context: note.trim(),
+        snippetIds: snippetIds ?? [], by: `user:${by}`, ...(ask ? { ask } : {}),
+      });
+    },
+    'handoffs.now': ({ id }) => handoffs.now(id),
+    'handoffs.cancel': ({ id }) => handoffs.cancel(id),
     'panes.notices': ({ projectId }) => deps.notices.list(project(projectId).id),
     'panes.deliverNow': ({ paneId }) => ({ ok: panes.deliverNow(agents.requirePane(paneId).id) }),
     'panes.discard': async ({ paneId, force }) => {
@@ -177,12 +198,7 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
       const p = project(projectId);
       const pane = agents.requirePane(paneId);
       const status = deps.index.status(p);
-      const u = await graph.get(projectId, version(p));
-      const entries = u.nodes
-        .filter((n) => n.entry && n.kind !== 'block')
-        .sort((a, b) => b.degOut - a.degOut)
-        .slice(0, 25)
-        .map((n) => n.id);
+      const shape = await graph.overview(projectId, version(p));
       return {
         project: p.name,
         workingDirectory: pane.cwd,
@@ -191,10 +207,11 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
         snippets: status.stats?.snippets ?? 0,
         links: status.stats?.edges ?? 0,
         languages: status.stats?.languages ?? [],
-        galaxies: u.galaxies.slice(0, 15).map((g) => ({ label: g.label, area: g.area, size: g.size })),
-        entryPoints: indexStore.summaries(projectId, entries),
+        clusters: shape.clusters,
+        entryPoints: indexStore.summaries(projectId, shape.entryPoints),
         task: agents.activeTask(paneId),
         setup: deps.notices.get(paneId)?.setup?.state ?? null,
+        part: pane.part,
       };
     },
     'agent.search': ({ query, limit }, scope) => indexStore.search(agentScope(scope).projectId, { query, limit: limit ?? 20 }).items,
@@ -291,6 +308,31 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
       const { paneId, projectId } = agentScope(scope);
       return agents.takeUnread(projectId, paneId);
     },
+    'agent.parts': async ({ part }, scope) => {
+      const { paneId, projectId } = agentScope(scope);
+      const tree = await parts.tree(project(projectId));
+      const yours = agents.requirePane(paneId).part;
+      const level = tree.level(part === undefined ? '' : (tree.named(part) ?? part));
+      return {
+        part: level.part.id,
+        yours,
+        parts: level.children.map((c) => {
+          const a = handoffs.agentOf(projectId, c.id);
+          return { id: c.id, kind: c.kind, label: c.label, files: c.files, snippets: c.snippets, inside: c.inside, agent: !a ? ('asleep' as const) : agents.activeTask(a.id) ? ('working' as const) : ('idle' as const) };
+        }),
+      };
+    },
+    'agent.handoff': async ({ to, title, context, work, snippetIds, handoffId }, scope) => {
+      const { paneId, projectId } = agentScope(scope);
+      const pane = agents.requirePane(paneId);
+      if (pane.role !== 'worker') throw new RpcError('forbidden', 'Verifiers and reviewers report with cic_report_submit; they do not hand work on.');
+      if (handoffId) return handoffs.wrote(handoffId, paneId, projectId, context);
+      const target = (await parts.tree(project(projectId))).named(to);
+      if (target === null) throw new RpcError('not_found', `No single part called "${to}". Use an id from cic_parts.`);
+      const asked = work !== false;
+      if (asked && !title) throw new RpcError('invalid_params', 'Say in one line what should be done (title), or pass work=false to only share context.');
+      return handoffs.send({ projectId, kind: asked ? 'work' : 'context', fromPart: pane.part, fromPane: paneId, toPart: target, title: title ?? '', context, snippetIds: snippetIds ?? [], by: paneId });
+    },
     'agent.agents': (_p, scope) => {
       const { paneId, projectId } = agentScope(scope);
       return agents
@@ -298,7 +340,7 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
         .filter((p) => p.id !== paneId && p.status === 'running')
         .map((p) => {
           const t = agents.activeTask(p.id);
-          return { paneId: p.id, agent: p.agent, title: p.title, status: p.status, task: t ? `T-${t.number} ${t.title}` : null, intent: p.intent };
+          return { paneId: p.id, agent: p.agent, title: p.title, part: p.part, status: p.status, task: t ? `T-${t.number} ${t.title}` : null, intent: p.intent };
         });
     },
   };

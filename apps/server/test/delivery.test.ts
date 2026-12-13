@@ -48,7 +48,7 @@ describe('answering what programs ask their terminal', () => {
     expect(await ask('\x1b[c')).toEqual([expect.stringMatching(/^\x1b\[\?[\d;]+c$/)]);
     expect(await ask('abc\x1b[6n')).toEqual(['\x1b[1;4R']);
     // Claude Code and others pick a light or dark theme from this.
-    expect(await ask('\x1b]11;?\x1b\\')).toEqual(['\x1b]11;rgb:0808/0909/0d0d\x1b\\']);
+    expect(await ask('\x1b]11;?\x1b\\')).toEqual(['\x1b]11;rgb:0a0a/0a0a/0a0a\x1b\\']);
   });
 
   it('says nothing to ordinary output, or when a program sets a colour', async () => {

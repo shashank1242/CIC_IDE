@@ -62,7 +62,7 @@ function tomlLiteral(s: string): string {
   return `'${s}'`;
 }
 
-export const SYSTEM_PROMPT = `You are working inside CIC, a graph IDE. The \`cic\` MCP tools describe this project as a graph of code snippets:
+const BASICS = `You are working inside CIC, a graph IDE. The \`cic\` MCP tools describe this project as a graph of code snippets:
 - cic_overview: start here (project map, your task, your working directory)
 - cic_search / cic_snippet / cic_neighbors / cic_impact / cic_path: find code and what depends on it before changing it
 - cic_intent: say what you are about to change BEFORE editing (shown to the user live)
@@ -70,10 +70,24 @@ export const SYSTEM_PROMPT = `You are working inside CIC, a graph IDE. The \`cic
 - cic_checks_run / cic_verification_status: run the project checks through CIC so your work counts as verified
 - cic_task_complete: when your task is done, with a short summary (a verifier checks your work next)
 - cic_task_create: file follow-up work you notice but should not do now
-- cic_message / cic_messages / cic_agents: coordinate with other agents
+- cic_parts / cic_handoff: the project's parts, each with its own agent, and how to hand work or knowledge to one
+- cic_message / cic_messages / cic_agents: short notes between agents that are already running
 - cic_skills / cic_skill: the project's skills (team instructions); read any that fit your task
 CIC installs the project's dependencies in your worktree by itself when you start. If cic_overview says that is still running, don't install them yourself.
 Work only inside your working directory.`;
+
+/** What an agent is told when it starts, depending on the part of the project it works from. */
+export function systemPrompt(part: string): string {
+  return `${BASICS}\n\n${duty(part)}`;
+}
+
+/** One paragraph: what this agent looks after. Also sent with a handoff, for CLIs that take no instructions at start. */
+export function duty(part: string): string {
+  if (part === '') {
+    return `You are the Origin: the project's main agent, and the one people talk to first. Do small things yourself. When a job clearly belongs to one part of the project, or splits into pieces that don't overlap, look at cic_parts and hand each piece to that part's agent with cic_handoff, with everything it needs to know; it starts by itself if it is asleep. Results come back to you here. Don't hand off what you could finish in a few minutes: every agent you wake costs the person time and money.`;
+  }
+  return `You look after ${part.replace(/#[0-9a-f]{16}$/, ' (one snippet in it)').replace(/\/\/.*$/, '')} in this project, with your own copy and your own conversation. Keep your changes there unless the task says otherwise. If something must change elsewhere, hand it to that part with cic_handoff instead of doing it yourself, and say in the context what you found out.`;
+}
 
 const PROFILES: ProfileDef[] = [
   {

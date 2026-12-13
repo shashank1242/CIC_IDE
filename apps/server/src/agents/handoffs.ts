@@ -1,0 +1,442 @@
+import crypto from 'node:crypto';
+import { Topics, partSnippet, type Handoff, type Pane, type Project, type SnippetSummary, type Task } from '@cic/protocol';
+import type { Db } from '../db.js';
+import { RpcError } from '../errors.js';
+import type { Hub } from '../hub.js';
+import type { PartsService } from '../parts.js';
+import type { ProjectRegistry } from '../projects/registry.js';
+import type { ActivityTracker } from './activity.js';
+import type { PaneManager } from './panes.js';
+import { duty, listProfiles, resolveProfile } from './profiles.js';
+import type { AgentStore } from './store.js';
+
+/** Work handed on from work handed on from work…: past this many steps a person should look. */
+const MAX_HOPS = 4;
+/** Handoffs agents may start per project and hour. Enough for real work, not for two agents keeping each other busy. */
+const MAX_PER_HOUR = 30;
+/** An agent with nothing to do can be put to sleep to make room, unless someone typed there this recently. */
+const LEFT_ALONE_MS = 5 * 60_000;
+
+interface Row {
+  id: string; project_id: string; kind: string; from_part: string | null; from_pane: string | null; to_part: string; to_pane: string | null;
+  title: string; context: string; snippet_ids: string; task_id: string | null; by_whom: string; state: string; reason: string | null; hops: number;
+  created_at: number; updated_at: number;
+}
+const toHandoff = (r: Row): Handoff => ({
+  id: r.id, projectId: r.project_id, kind: r.kind as Handoff['kind'], fromPart: r.from_part, fromPane: r.from_pane, toPart: r.to_part, toPane: r.to_pane,
+  title: r.title, context: r.context, snippetIds: JSON.parse(r.snippet_ids) as string[], taskId: r.task_id, by: r.by_whom,
+  state: r.state as Handoff['state'], reason: r.reason, createdAt: Number(r.created_at), updatedAt: Number(r.updated_at),
+});
+
+export interface HandoffDeps {
+  db: Db;
+  hub: Hub;
+  projects: ProjectRegistry;
+  agents: AgentStore;
+  panes: PaneManager;
+  parts: PartsService;
+  activity: ActivityTracker;
+  summaries: (projectId: string, ids: string[]) => SnippetSummary[];
+  /** Someone is typing in this pane, or has it on screen. */
+  inUse: (paneId: string) => boolean;
+  /** Runs `fn` once nobody is typing in the pane. */
+  whenFree: (paneId: string, fn: () => void) => void;
+  log: { warn(obj: unknown, msg?: string): void };
+}
+
+export interface SendRequest {
+  projectId: string;
+  kind: Exclude<Handoff['kind'], 'result'>;
+  /** null: a person, rather than another part. */
+  fromPart: string | null;
+  fromPane?: string | null;
+  toPart: string;
+  title: string;
+  context: string;
+  snippetIds?: string[];
+  by: string;
+  /** Have the sending agent write down what it knows first. */
+  ask?: boolean;
+  /** A task already on the board. */
+  taskId?: string;
+}
+
+/**
+ * Moves context between the agents of a project's parts. A handoff waits until the receiver is there:
+ * a sleeping agent is woken, unless too many are awake already or it is in the middle of another task.
+ */
+export class Handoffs {
+  /** One project's queue is worked through one step at a time. */
+  private readonly chains = new Map<string, Promise<void>>();
+  private readonly starting = new Map<string, Promise<Pane>>();
+  private closed = false;
+
+  constructor(private readonly d: HandoffDeps) {
+    // Waking agents by itself after a restart would surprise people: they can send it again.
+    d.db.prepare("UPDATE handoffs SET state = 'failed', reason = 'CIC was restarted before this arrived.' WHERE state IN ('writing', 'queued', 'sending') AND kind != 'result'").run();
+    d.db.prepare("UPDATE handoffs SET state = 'queued', reason = 'asleep' WHERE state = 'sending' AND kind = 'result'").run();
+  }
+
+  close(): void {
+    this.closed = true;
+  }
+
+  // ---------------------------------------------------------------- records
+
+  list(projectId: string, limit = 60): Handoff[] {
+    return (this.d.db.prepare('SELECT * FROM handoffs WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?').all(projectId, limit) as unknown as Row[]).map(toHandoff).reverse();
+  }
+
+  private find(id: string): Handoff | null {
+    const r = this.d.db.prepare('SELECT * FROM handoffs WHERE id = ?').get(id) as Row | undefined;
+    return r ? toHandoff(r) : null;
+  }
+
+  require(id: string, projectId?: string): Handoff {
+    const h = this.find(id);
+    if (!h || (projectId && h.projectId !== projectId)) throw new RpcError('not_found', `Unknown handoff: ${id}`);
+    return h;
+  }
+
+  private insert(h: Omit<Handoff, 'createdAt' | 'updatedAt' | 'toPane' | 'reason'> & { toPane?: string | null }, hops: number): Handoff {
+    const now = Date.now();
+    this.d.db
+      .prepare(
+        `INSERT INTO handoffs (id, project_id, kind, from_part, from_pane, to_part, to_pane, title, context, snippet_ids, task_id, by_whom, state, reason, hops, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+      )
+      .run(h.id, h.projectId, h.kind, h.fromPart, h.fromPane, h.toPart, h.toPane ?? null, h.title, h.context, JSON.stringify(h.snippetIds), h.taskId, h.by, h.state, hops, now, now);
+    const saved = this.require(h.id);
+    this.d.hub.broadcast(Topics.handoff, saved);
+    return saved;
+  }
+
+  private set(id: string, patch: Partial<Pick<Handoff, 'state' | 'reason' | 'context' | 'toPane'>>): Handoff {
+    const before = this.require(id);
+    const h = { ...before, ...patch };
+    if (JSON.stringify(h) === JSON.stringify(before)) return before;
+    h.updatedAt = Date.now();
+    this.d.db.prepare('UPDATE handoffs SET state = ?, reason = ?, context = ?, to_pane = ?, updated_at = ? WHERE id = ?').run(h.state, h.reason, h.context, h.toPane, h.updatedAt, id);
+    this.d.hub.broadcast(Topics.handoff, h);
+    return h;
+  }
+
+  private project(id: string): Project {
+    const p = this.d.projects.get(id);
+    if (!p) throw new RpcError('not_found', `Unknown project: ${id}`);
+    return p;
+  }
+
+  private taskChanged(t: Task): Task {
+    this.d.hub.broadcast(Topics.taskChanged, t);
+    return t;
+  }
+
+  // ---------------------------------------------------------------- the agents of parts
+
+  private awake(projectId: string): Pane[] {
+    return this.d.panes.livePanes().filter((p) => p.projectId === projectId && p.role === 'worker' && p.agent !== 'shell');
+  }
+
+  /** The running agent that looks after exactly this part. */
+  agentOf(projectId: string, part: string): Pane | null {
+    return this.awake(projectId).filter((p) => p.part === part).at(-1) ?? null;
+  }
+
+  /** The agent every part of this project uses. */
+  mainAgent(project: Project): string {
+    const usable = listProfiles().filter((p) => p.command && p.id !== 'shell');
+    const chosen = usable.find((p) => p.id === project.agent) ?? usable.find((p) => p.cicTools) ?? usable[0];
+    if (!chosen) throw new RpcError('not_found', 'No agent is installed on this computer. Install Claude Code or Codex, then try again.');
+    return chosen.id;
+  }
+
+  /** Get a part's agent running: the one that is, the one that stopped (with its conversation), or a new one. */
+  wake(project: Project, part: string, by: string | null, size: { cols?: number | undefined; rows?: number | undefined } = {}): Promise<Pane> {
+    const running = this.agentOf(project.id, part);
+    if (running) return Promise.resolve(running);
+    const key = `${project.id}\n${part}`;
+    let p = this.starting.get(key);
+    if (!p) {
+      p = this.start(project, part, by, { ...(size.cols ? { cols: size.cols } : {}), ...(size.rows ? { rows: size.rows } : {}) }).finally(() => this.starting.delete(key));
+      this.starting.set(key, p);
+    }
+    return p;
+  }
+
+  private async start(project: Project, part: string, by: string | null, size: { cols?: number; rows?: number }): Promise<Pane> {
+    if (!project.trusted) throw new RpcError('forbidden', 'Trust this project before starting agents in it.');
+    const tree = await this.d.parts.tree(project);
+    if (tree.nearest(part) !== part) throw new RpcError('not_found', 'That part of the project no longer exists. It was moved, renamed or deleted.');
+    const agent = this.mainAgent(project);
+    const earlier = this.d.agents.listPanes(project.id).filter((x) => x.part === part && x.role === 'worker' && x.agent === agent && x.status === 'exited').at(-1);
+    if (earlier) {
+      try {
+        // Nothing was ever said to it: there is no conversation to continue.
+        return await this.d.panes.resume(project, earlier.id, { ...size, fresh: !earlier.spoken });
+      } catch (err) {
+        this.d.log.warn({ err, pane: earlier.id }, "could not continue the part's last agent; starting a new one");
+      }
+    }
+    return this.d.panes.create(project, { agent, part, title: tree.level(part).part.label, startedBy: by, ...size });
+  }
+
+  // ---------------------------------------------------------------- sending
+
+  async send(req: SendRequest): Promise<Handoff> {
+    const project = this.project(req.projectId);
+    if (!project.trusted) throw new RpcError('forbidden', 'Trust this project before giving agents work in it.');
+    const tree = await this.d.parts.tree(project);
+    if (tree.nearest(req.toPart) !== req.toPart) throw new RpcError('not_found', 'That part of the project no longer exists. It was moved, renamed or deleted.');
+    if (req.fromPart !== null && req.fromPart === req.toPart) throw new RpcError('invalid_params', 'A part cannot hand something to itself.');
+    const byAgent = !req.by.startsWith('user:');
+    const hops = byAgent ? this.hopsOf(req.by) + 1 : 0;
+    if (byAgent) this.limit(project.id, hops);
+
+    const source = req.fromPane ? this.d.agents.pane(req.fromPane) : req.fromPart === null ? null : this.agentOf(project.id, req.fromPart);
+    const writer = req.ask && source && this.d.panes.isLive(source.id) && resolveProfile(source.agent)?.def.cicTools ? source : null;
+    const snippetIds = req.snippetIds ?? [];
+    const given = req.taskId ? this.d.agents.requireTask(req.taskId, project.id) : null;
+    if (given && given.status !== 'queued') throw new RpcError('conflict', `T-${given.number} is no longer waiting for an agent.`);
+    const task = given ?? (req.kind === 'work' ? this.taskChanged(this.d.agents.createTask({ projectId: project.id, title: req.title, body: req.context, snippetIds, createdBy: req.by })) : null);
+    const h = this.insert(
+      {
+        id: crypto.randomUUID(), projectId: project.id, kind: req.kind, fromPart: req.fromPart, fromPane: source?.id ?? null, toPart: req.toPart,
+        title: req.title, context: req.context, snippetIds, taskId: task?.id ?? null, by: req.by, state: writer ? 'writing' : 'queued',
+      },
+      hops,
+    );
+    if (!writer) {
+      void this.pump(project.id);
+      return h;
+    }
+    const to = req.toPart === '' ? 'the Origin' : this.nameOf(req.toPart);
+    const ask =
+      `[CIC] A person is handing ${req.kind === 'work' ? `this work to the agent of ${to}: "${req.title}".` : `what you know to the agent of ${to}.`}` +
+      `${req.context ? `\nThey added: ${req.context}` : ''}` +
+      `\nWrite down what that agent needs to know from you: what you found out, decisions and why, the files that matter, what to watch out for. It has not seen your conversation. ` +
+      `Send it with cic_handoff: handoffId "${h.id}", to "${req.toPart}", and your text as context. Then carry on with what you were doing.`;
+    void this.d.panes.deliver(writer.id, ask).then((sent) => {
+      if (!sent && !this.closed && this.find(h.id)?.state === 'writing') void this.now(h.id).catch(() => undefined);
+    });
+    return h;
+  }
+
+  /** How many times the work this agent is on was already handed on. */
+  private hopsOf(paneId: string): number {
+    const task = this.d.agents.activeTask(paneId);
+    if (!task) return 0;
+    const r = this.d.db.prepare('SELECT hops FROM handoffs WHERE task_id = ? ORDER BY created_at DESC LIMIT 1').get(task.id) as { hops: number } | undefined;
+    return Number(r?.hops ?? 0);
+  }
+
+  private limit(projectId: string, hops: number): void {
+    if (hops > MAX_HOPS) throw new RpcError('forbidden', `This work has already been handed on ${MAX_HOPS} times. Finish it yourself, or ask the person in your terminal.`);
+    const r = this.d.db
+      .prepare("SELECT COUNT(*) AS n FROM handoffs WHERE project_id = ? AND by_whom NOT LIKE 'user:%' AND kind != 'result' AND created_at > ?")
+      .get(projectId, Date.now() - 3600_000) as { n: number };
+    if (Number(r.n) >= MAX_PER_HOUR) throw new RpcError('forbidden', `Agents have handed over ${MAX_PER_HOUR} times in the last hour, which is the limit. Ask the person in your terminal how to go on.`);
+  }
+
+  /** The sending agent wrote down what it knows. */
+  wrote(id: string, paneId: string, projectId: string, context: string): Handoff {
+    const h = this.require(id, projectId);
+    if (h.fromPane !== paneId) throw new RpcError('forbidden', 'That handoff is not yours.');
+    if (h.state !== 'writing') throw new RpcError('conflict', 'That handoff was already sent or cancelled.');
+    const said = h.context ? `${h.context}\n\n${context}` : context;
+    const next = this.set(id, { context: said, state: 'queued' });
+    if (h.taskId) this.taskChanged(this.d.agents.updateTask(h.taskId, { body: said }));
+    void this.pump(projectId);
+    return next;
+  }
+
+  /** Don't wait any longer. */
+  async now(id: string): Promise<Handoff> {
+    const h = this.require(id);
+    if (h.state !== 'writing' && h.state !== 'queued' && h.state !== 'failed') throw new RpcError('conflict', 'That handoff is already on its way.');
+    this.set(id, { state: 'queued', reason: null });
+    await this.pump(h.projectId, id);
+    return this.require(id);
+  }
+
+  cancel(id: string): Handoff {
+    const h = this.require(id);
+    if (h.state === 'delivered' || h.state === 'cancelled') throw new RpcError('conflict', `That handoff was already ${h.state}.`);
+    // Text already on its way into a terminal can't be called back.
+    if (h.state === 'sending' && h.toPane) throw new RpcError('conflict', 'It is already being given to the agent. Tell the agent itself to stop.');
+    const task = h.taskId ? this.d.agents.task(h.taskId) : null;
+    if (task?.status === 'queued') this.taskChanged(this.d.agents.updateTask(task.id, { status: 'cancelled' }));
+    const next = this.set(id, { state: 'cancelled', reason: null });
+    void this.pump(h.projectId);
+    return next;
+  }
+
+  // ---------------------------------------------------------------- delivering
+
+  /** Something changed that a waiting handoff may have been waiting for. */
+  pump(projectId: string, force?: string): Promise<void> {
+    const next = (this.chains.get(projectId) ?? Promise.resolve())
+      .then(() => this.step(projectId, force))
+      .catch((err) => {
+        if (!this.closed) this.d.log.warn({ err }, 'handing over failed');
+      });
+    this.chains.set(projectId, next);
+    return next;
+  }
+
+  private async step(projectId: string, force?: string): Promise<void> {
+    if (this.closed || !this.d.projects.get(projectId)?.trusted) return;
+    const waiting = (this.d.db.prepare("SELECT * FROM handoffs WHERE project_id = ? AND state = 'queued' ORDER BY created_at, rowid").all(projectId) as unknown as Row[]).map(toHandoff);
+    for (const h of waiting) {
+      const project = this.d.projects.get(projectId);
+      if (this.closed || !project) return;
+      if (this.find(h.id)?.state !== 'queued') continue;
+      await this.deliver(project, h, h.id === force);
+    }
+  }
+
+  private async deliver(project: Project, h: Handoff, forced: boolean): Promise<void> {
+    const news = h.kind === 'result';
+    let to = (news && h.toPane ? this.awake(project.id).find((p) => p.id === h.toPane) : null) ?? this.agentOf(project.id, h.toPart);
+    if (to && h.kind === 'work' && !forced && !h.by.startsWith('user:') && this.d.agents.activeTask(to.id)) {
+      // It would mix two jobs. A person telling it something is different: they can see it is busy.
+      this.set(h.id, { reason: 'busy' });
+      return;
+    }
+    if (!to) {
+      // A result is news, not a reason to start an agent.
+      if (news) {
+        this.set(h.id, { reason: 'asleep' });
+        return;
+      }
+      if (!forced && this.awake(project.id).length >= project.maxAwake && !this.makeRoom(project.id)) {
+        this.set(h.id, { reason: 'limit' });
+        return;
+      }
+      this.set(h.id, { state: 'sending', reason: null });
+      try {
+        to = await this.wake(project, h.toPart, h.by.startsWith('user:') ? h.by.slice(5) : null);
+      } catch (err) {
+        if (!this.closed && this.find(h.id)?.state === 'sending') this.set(h.id, { state: 'failed', reason: err instanceof Error ? err.message : String(err) });
+        return;
+      }
+      if (this.closed || this.find(h.id)?.state !== 'sending') return; // cancelled meanwhile
+    }
+    await this.give(this.require(h.id), to);
+  }
+
+  private async give(h: Handoff, to: Pane): Promise<void> {
+    if (h.taskId) {
+      const t = this.d.agents.task(h.taskId);
+      if (!t || t.status !== 'queued') {
+        // Cancelled, or given to someone else on the board.
+        this.set(h.id, { state: 'cancelled', reason: null });
+        return;
+      }
+      this.taskChanged(this.d.agents.updateTask(h.taskId, { paneId: to.id, status: 'working' }));
+    }
+    this.set(h.id, { state: 'sending', reason: null, toPane: to.id });
+    const text = await this.letter(h, to);
+    const send = () =>
+      void this.d.panes.deliver(to.id, text).then((sent) => {
+        if (this.closed || !this.find(h.id)) return;
+        if (sent) this.set(h.id, { state: 'delivered', reason: null });
+        // It stopped before it saw any of this.
+        else if (h.kind === 'result') this.set(h.id, { state: 'queued', reason: 'asleep' });
+        else {
+          const t = h.taskId ? this.d.agents.task(h.taskId) : null;
+          if (t?.paneId === to.id && t.status === 'working') this.taskChanged(this.d.agents.updateTask(t.id, { status: 'queued', paneId: null }));
+          // It had no earlier conversation after all: start it clean and try once more.
+          if (to.spoken && this.d.agents.pane(to.id)?.spoken === false) {
+            this.set(h.id, { state: 'queued', reason: null });
+            void this.pump(h.projectId);
+          } else this.set(h.id, { state: 'failed', reason: 'The agent stopped before it got this.' });
+        }
+      });
+    this.d.whenFree(to.id, send);
+  }
+
+  /** Put an agent with nothing to do to sleep. It keeps its folder and its conversation. */
+  private makeRoom(projectId: string): boolean {
+    const idle = this.awake(projectId).find((p) => {
+      if (p.part === '' || !p.spoken || this.d.inUse(p.id) || !resolveProfile(p.agent)?.def.resume) return false;
+      if (this.d.agents.activeTask(p.id) || this.d.panes.stateOf(p.id) !== 'ready') return false;
+      if (Date.now() - this.d.panes.lastTyped(p.id) < LEFT_ALONE_MS) return false;
+      return !this.d.db.prepare("SELECT 1 AS x FROM handoffs WHERE state IN ('sending', 'writing') AND (to_pane = ? OR from_pane = ?)").get(p.id, p.id);
+    });
+    if (!idle) return false;
+    this.d.panes.close(idle.id);
+    return true;
+  }
+
+  // ---------------------------------------------------------------- words
+
+  private nameOf(part: string | null): string {
+    if (part === null) return 'the person you work for';
+    return part === '' ? 'the Origin' : part.replace(/#[0-9a-f]{16}$/, '').replace(/\/\/.*$/, '');
+  }
+
+  /** What the receiver reads. */
+  private async letter(h: Handoff, to: Pane): Promise<string> {
+    const tools = resolveProfile(to.agent)?.def.cicTools ?? false;
+    const task = h.taskId ? this.d.agents.task(h.taskId) : null;
+    const from = this.nameOf(h.fromPart);
+    const out: string[] = [];
+    if (h.kind === 'work') out.push(`[CIC task T-${task?.number}${h.fromPart === null ? '' : `, handed over by ${from}`}] ${h.title}`);
+    else if (h.kind === 'context') out.push(`[CIC] Shared with you by ${from}${h.title ? `: ${h.title}` : ''}. There is nothing to do yet; keep it in mind.`);
+    else out.push(`[CIC] Back from ${from}: ${h.title}`);
+    if (h.context) out.push(h.context);
+    const facts = h.kind === 'result' ? null : this.facts(h);
+    if (facts) out.push(facts);
+    const about = partSnippet(h.toPart);
+    const snippets = h.kind === 'result' ? [] : [...new Set([...h.snippetIds, ...(about ? [about] : [])])];
+    if (snippets.length) {
+      out.push(`Snippets this is about:\n${this.d.summaries(h.projectId, snippets).map((s) => `- ${s.qualifiedName.replace(/^#(block|section):/, '')} (${s.file}:${s.startLine + 1}-${s.endLine + 1}) id=${s.id}`).join('\n')}`);
+    }
+    if (h.kind === 'work') {
+      // Claude is told at start what it looks after; the others read it here.
+      if (to.agent !== 'claude') out.push(duty(to.part));
+      if (tools) {
+        out.push(
+          `Use the cic tools for context (cic_snippet, cic_neighbors, cic_impact). Call cic_intent before editing, cic_claim for snippets you change, ` +
+            `and cic_task_complete with task id ${h.taskId} when done.${h.fromPart === null ? '' : ` Your summary goes back to ${from}.`}`,
+        );
+      }
+    }
+    return out.join('\n\n');
+  }
+
+  /** What CIC itself has on record about the sender's work, so nothing depends on the agent remembering to say it. */
+  private facts(h: Handoff): string | null {
+    const pane = h.fromPane ? this.d.agents.pane(h.fromPane) : null;
+    if (!pane) return null;
+    const task = this.d.agents.listTasks(h.projectId).filter((t) => t.paneId === pane.id && t.id !== h.taskId && t.status !== 'cancelled').at(-1);
+    const changed = this.d.activity.activity(h.projectId).find((a) => a.paneId === pane.id)?.changedFiles ?? [];
+    const lines: string[] = [];
+    if (task) lines.push(`- It ${task.status === 'working' ? 'is working' : 'worked'} on T-${task.number} "${task.title}"${task.summary ?? task.intent ? `: ${task.summary ?? task.intent}` : '.'}`);
+    if (changed.length) {
+      const names = `${changed.slice(0, 12).join(', ')}${changed.length > 12 ? ` and ${changed.length - 12} more` : ''}`;
+      lines.push(`- Files it changed that are not merged yet${pane.branch ? ` (branch ${pane.branch})` : ''}: ${names}. You don't have these changes.${task ? ` Read them with cic_diff, taskId ${task.id}.` : ''}`);
+    }
+    return lines.length ? `From CIC's records about ${this.nameOf(h.fromPart)}:\n${lines.join('\n')}` : null;
+  }
+
+  // ---------------------------------------------------------------- what happens elsewhere
+
+  /** Work that was handed over is done: tell whoever handed it over. */
+  onTaskComplete(task: Task): void {
+    const r = this.d.db.prepare("SELECT * FROM handoffs WHERE task_id = ? AND kind = 'work' AND from_part IS NOT NULL ORDER BY created_at DESC LIMIT 1").get(task.id) as Row | undefined;
+    const worker = task.paneId ? this.d.agents.pane(task.paneId) : null;
+    if (r?.from_pane && worker && this.d.agents.pane(r.from_pane)) {
+      const branch = worker.branch ? `It is on branch ${worker.branch}, not merged. CIC checks it next, and a person approves it. Read the changes with cic_diff, taskId ${task.id}.` : '';
+      this.insert(
+        {
+          id: crypto.randomUUID(), projectId: r.project_id, kind: 'result', fromPart: r.to_part, fromPane: worker.id, toPart: r.from_part!, toPane: r.from_pane,
+          title: `T-${task.number} "${task.title}" is done`, context: [task.summary ?? '', branch].filter(Boolean).join('\n\n'), snippetIds: [], taskId: null, by: worker.id, state: 'queued',
+        },
+        0,
+      );
+    }
+    void this.pump(task.projectId);
+  }
+}

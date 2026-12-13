@@ -1,8 +1,10 @@
 import './lib/zod-config'; // first: before anything validates with zod
+import './lib/motion';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
-import '@fontsource-variable/atkinson-hyperlegible-next/wght.css';
+import '@fontsource-variable/geist/wght.css';
+import '@fontsource-variable/geist-mono/wght.css';
 import './styles/base.css';
 import './styles/pages.css';
 

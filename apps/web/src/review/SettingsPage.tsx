@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import type { ChecksConfig, GitProvider } from '@cic/protocol';
 import { connection, message, useApp } from '../store';
 import { useAgents } from '../agents/store';
+import { setMotion, useMotion } from '../lib/motion';
 import { signOut } from '../lib/session';
 import { Icon } from '../ui/Icon';
 
@@ -63,6 +64,7 @@ export function SettingsPage({ projectId }: { projectId: string }) {
     <div className="page">
       <div className="settings">
         <h1>Settings</h1>
+        <AgentSettings projectId={projectId} />
         <form onSubmit={save}>
           <section>
             <h2>Checks</h2>
@@ -114,6 +116,7 @@ export function SettingsPage({ projectId }: { projectId: string }) {
         <GitHubSettings />
         <section>
           <h2>This browser</h2>
+          <MotionSetting />
           <p className="hint">Signing out ends this browser's session. CIC and its agents keep running.</p>
           <button
             type="button"
@@ -130,6 +133,48 @@ export function SettingsPage({ projectId }: { projectId: string }) {
         </section>
       </div>
     </div>
+  );
+}
+
+/** Whether things move. Follows the computer unless chosen here. */
+function MotionSetting() {
+  const { choice, systemCalm } = useMotion();
+  return (
+    <label className="field">
+      <span className="label">Animations</span>
+      <select className="input" value={choice ?? ''} onChange={(e) => setMotion((e.target.value || null) as 'on' | 'off' | null)}>
+        <option value="">As this computer is set ({systemCalm ? 'off' : 'on'})</option>
+        <option value="on">On</option>
+        <option value="off">Off</option>
+      </select>
+    </label>
+  );
+}
+
+/** Which agent works in this project, and how many at a time. */
+function AgentSettings({ projectId }: { projectId: string }) {
+  const project = useApp((s) => s.projects.find((p) => p.id === projectId));
+  const profiles = useAgents((s) => s.profiles).filter((p) => p.command && p.id !== 'shell');
+  if (!project) return null;
+  const set = (patch: { agent?: string; maxAwake?: number }) => void connection.request('projects.setAgents', { id: projectId, ...patch }).catch((e) => useApp.getState().setError(message(e)));
+  const usual = project.agent ?? profiles.find((p) => p.cicTools)?.id ?? profiles[0]?.id ?? '';
+  return (
+    <section>
+      <h2>Agents</h2>
+      <p className="hint">Every terminal in this project runs the same agent, each with its own conversation and its own copy of the code. A change applies to agents started from now on.</p>
+      <label className="field">
+        <span className="label">Agent</span>
+        <select className="input" value={usual} disabled={profiles.length === 0} onChange={(e) => set({ agent: e.target.value })}>
+          {profiles.length === 0 && <option value="">None installed</option>}
+          {profiles.map((p) => <option key={p.id} value={p.id}>{p.label}{p.cicTools ? '' : ' (cannot hand over work)'}</option>)}
+        </select>
+      </label>
+      <label className="row small">
+        At most
+        <input className="input" type="number" min={1} max={20} style={{ width: 72 }} defaultValue={project.maxAwake} onBlur={(e) => { const n = Math.round(Number(e.target.value)); if (n >= 1 && n <= 20 && n !== project.maxAwake) set({ maxAwake: n }); else e.target.value = String(project.maxAwake); }} />
+        agents awake at once. Work handed to another one waits until there is room.
+      </label>
+    </section>
   );
 }
 

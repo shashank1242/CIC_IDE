@@ -7,7 +7,7 @@ interface PaneRow {
   id: string; project_id: string; agent: string; title: string; cwd: string; isolated: number;
   branch: string | null; base_ref: string | null; color: string; status: string; exit_code: number | null;
   intent: string | null; created_at: number; role: string; review_task_id: string | null; started_by: string | null;
-  review_signature: string | null; session_id: string | null; launches: number;
+  review_signature: string | null; session_id: string | null; launches: number; part: string; spoken: number;
 }
 interface TaskRow {
   id: string; project_id: string; number: number; title: string; body: string; snippet_ids: string;
@@ -21,6 +21,7 @@ const toPane = (r: PaneRow): Pane => ({
   exitCode: r.exit_code === null ? null : Number(r.exit_code), createdAt: Number(r.created_at), intent: r.intent,
   role: (r.role ?? 'worker') as Pane['role'], reviewTaskId: r.review_task_id ?? null, startedBy: r.started_by ?? null,
   reviewSignature: r.review_signature ?? null, sessionId: r.session_id ?? null, launches: Number(r.launches ?? 1),
+  part: r.part, spoken: r.spoken === 1,
 });
 const toTask = (r: TaskRow): Task => ({
   id: r.id, number: Number(r.number), projectId: r.project_id, title: r.title, body: r.body,
@@ -37,7 +38,8 @@ export class AgentStore {
   // ---------------------------------------------------------------- panes
 
   createPane(
-    p: Omit<Pane, 'id' | 'color' | 'status' | 'exitCode' | 'createdAt' | 'intent' | 'role' | 'reviewTaskId' | 'startedBy' | 'reviewSignature' | 'sessionId' | 'launches'> & {
+    p: Omit<Pane, 'id' | 'color' | 'status' | 'exitCode' | 'createdAt' | 'intent' | 'role' | 'reviewTaskId' | 'startedBy' | 'reviewSignature' | 'sessionId' | 'launches' | 'part' | 'spoken'> & {
+      part?: string;
       id?: string;
       role?: Pane['role'];
       reviewTaskId?: string | null;
@@ -51,14 +53,14 @@ export class AgentStore {
     const pane: Pane = {
       ...p, id: p.id ?? crypto.randomUUID(), color, status: 'running', exitCode: null, createdAt: this.now(), intent: null,
       role: p.role ?? 'worker', reviewTaskId: p.reviewTaskId ?? null, startedBy: p.startedBy ?? null,
-      reviewSignature: p.reviewSignature ?? null, sessionId: p.sessionId ?? null, launches: 1,
+      reviewSignature: p.reviewSignature ?? null, sessionId: p.sessionId ?? null, launches: 1, part: p.part ?? '', spoken: false,
     };
     this.db
       .prepare(
-        `INSERT INTO panes (id, project_id, agent, title, cwd, isolated, branch, base_ref, color, status, exit_code, intent, created_at, role, review_task_id, started_by, review_signature, session_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO panes (id, project_id, agent, title, cwd, isolated, branch, base_ref, color, status, exit_code, intent, created_at, role, review_task_id, started_by, review_signature, session_id, part, spoken)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, 0)`,
       )
-      .run(pane.id, pane.projectId, pane.agent, pane.title, pane.cwd, pane.isolated ? 1 : 0, pane.branch, pane.baseRef, pane.color, pane.status, pane.createdAt, pane.role, pane.reviewTaskId, pane.startedBy, pane.reviewSignature, pane.sessionId);
+      .run(pane.id, pane.projectId, pane.agent, pane.title, pane.cwd, pane.isolated ? 1 : 0, pane.branch, pane.baseRef, pane.color, pane.status, pane.createdAt, pane.role, pane.reviewTaskId, pane.startedBy, pane.reviewSignature, pane.sessionId, pane.part);
     return pane;
   }
 
@@ -83,8 +85,14 @@ export class AgentStore {
   }
 
   /** The pane's agent was started again. */
-  setPaneRelaunched(id: string, sessionId: string | null): Pane {
-    this.db.prepare("UPDATE panes SET status = 'running', exit_code = NULL, launches = launches + 1, session_id = ? WHERE id = ?").run(sessionId, id);
+  setPaneRelaunched(id: string, sessionId: string | null, continued: boolean): Pane {
+    this.db.prepare("UPDATE panes SET status = 'running', exit_code = NULL, launches = launches + 1, session_id = ?, spoken = spoken AND ? WHERE id = ?").run(sessionId, continued ? 1 : 0, id);
+    return this.requirePane(id);
+  }
+
+  /** It was given something to do, so there is a conversation worth continuing (or it turned out there is none). */
+  setPaneSpoken(id: string, spoken = true): Pane {
+    this.db.prepare('UPDATE panes SET spoken = ? WHERE id = ?').run(spoken ? 1 : 0, id);
     return this.requirePane(id);
   }
 

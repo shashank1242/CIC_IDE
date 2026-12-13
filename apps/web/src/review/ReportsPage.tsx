@@ -28,7 +28,6 @@ export function ReportsPage({ projectId }: { projectId: string }) {
   const reports = useAgents((s) => s.reports);
   const workers = useMemo(() => panes.filter((p) => p.role === 'worker').reverse(), [panes]);
   const reviewing = useAgents((s) => s.reviewing);
-  const dock = useApp((s) => s.dock);
   const taskOf = (id: string) => tasks.filter((x) => x.paneId === id).at(-1);
   // What was asked for, else work waiting for a review, else the newest.
   const paneId = (workers.find((p) => p.id === reviewing) ?? workers.find((p) => taskOf(p.id)?.status === 'verifying') ?? workers[0])?.id ?? null;
@@ -43,7 +42,7 @@ export function ReportsPage({ projectId }: { projectId: string }) {
         <h1>Nothing to review yet</h1>
         <p>When an agent changes code, its work lands here: what changed, what to look at closely, and whether the checks passed on exactly that code.</p>
         <p>Nothing ships until you approve it.</p>
-        {!dock && <button className="btn" onClick={() => useApp.getState().setDock(true)}>Show agents</button>}
+        <button className="btn" onClick={() => useApp.getState().goTo('')}>Go to the Origin</button>
       </div>
     );
   }
@@ -187,7 +186,7 @@ function ReviewPanel({ paneId }: { paneId: string }) {
                 <span className="tag warn">{s.rule.replace(/_/g, ' ')}</span>
                 <span>
                   {s.message}{' '}
-                  <button className="link mono" onClick={() => (s.snippetId ? onOpenSnippet(s.snippetId) : setFile(s.file))} title={s.snippetId ? 'Show on the map' : 'Show the change'}>
+                  <button className="link mono" onClick={() => (s.snippetId ? onOpenSnippet(s.snippetId) : setFile(s.file))} title={s.snippetId ? 'Show its place' : 'Show the change'}>
                     {s.file}{s.line ? `:${s.line}` : ''}
                   </button>
                 </span>
@@ -277,7 +276,7 @@ function ReviewPanel({ paneId }: { paneId: string }) {
 async function startReviewer(taskId: string, role: 'verifier' | 'reviewer', agent: string) {
   try {
     const { paneId } = await connection.request('verify.start', { taskId, role, agent });
-    useAgents.getState().setActive(paneId);
+    useAgents.getState().show(paneId);
   } catch (e) {
     useApp.getState().setError(message(e));
   }

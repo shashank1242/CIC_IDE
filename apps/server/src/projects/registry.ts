@@ -13,6 +13,8 @@ interface ProjectRow {
   trusted: number;
   added_at: number;
   last_opened_at: number | null;
+  agent: string | null;
+  max_awake: number;
 }
 
 function toProject(row: ProjectRow): Project {
@@ -24,6 +26,8 @@ function toProject(row: ProjectRow): Project {
     trusted: row.trusted === 1,
     addedAt: row.added_at,
     lastOpenedAt: row.last_opened_at,
+    agent: row.agent,
+    maxAwake: Number(row.max_awake),
   };
 }
 
@@ -86,6 +90,8 @@ export class ProjectRegistry {
       trusted: false,
       addedAt: this.now(),
       lastOpenedAt: null,
+      agent: null,
+      maxAwake: 6,
     };
     this.db
       .prepare(
@@ -106,6 +112,14 @@ export class ProjectRegistry {
     const result = this.db.prepare('UPDATE projects SET trusted = ? WHERE id = ?').run(trusted ? 1 : 0, id);
     if (Number(result.changes) === 0) throw new RpcError('not_found', `Unknown project: ${id}`);
     return this.get(id)!;
+  }
+
+  /** Which agent the project's parts use, and how many may be awake at once. */
+  setAgents(id: string, set: { agent?: string | undefined; maxAwake?: number | undefined }): Project {
+    this.db.prepare('UPDATE projects SET agent = COALESCE(?, agent), max_awake = COALESCE(?, max_awake) WHERE id = ?').run(set.agent ?? null, set.maxAwake ?? null, id);
+    const p = this.get(id);
+    if (!p) throw new RpcError('not_found', `Unknown project: ${id}`);
+    return p;
   }
 
   markOpened(id: string): Project {
