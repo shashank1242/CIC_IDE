@@ -1,70 +1,81 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { Suspense, lazy, useEffect, useState, type FormEvent } from 'react';
 import type { MethodResult } from '@cic/protocol';
 import { connection, message, useApp } from '../store';
 import { ErrorBanner } from './ErrorBanner';
 import { FolderBrowser } from './FolderBrowser';
-import { TeamPage } from '../team/TeamPage';
 import { PresenceBar } from '../team/PresenceBar';
+import { Icon, Mark } from '../ui/Icon';
+
+const TeamPage = lazy(() => import('../team/TeamPage').then((m) => ({ default: m.TeamPage })));
+
+const opened = (t: number | null) => {
+  if (!t) return 'Never opened';
+  const days = Math.floor((Date.now() - t) / 86_400_000);
+  if (days < 1) return new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return days < 7 ? `${days} day${days === 1 ? '' : 's'} ago` : new Date(t).toLocaleDateString([], { dateStyle: 'medium' });
+};
 
 export function StartScreen() {
-  const projects = useApp((s) => s.projects);
+  const all = useApp((s) => s.projects);
   const status = useApp((s) => s.status);
   const { openProject, removeProject } = useApp.getState();
   const [teamOpen, setTeamOpen] = useState(false);
+  const projects = [...all].sort((a, b) => (b.lastOpenedAt ?? b.addedAt) - (a.lastOpenedAt ?? a.addedAt));
+  const first = projects.length === 0;
 
   return (
-    <div className="start">
-      <header className="start-head">
-        <h1 className="brand">CIC</h1>
-        <p className="muted">Code as a universe. Agents as your crew.</p>
-        <div className="row" style={{ justifyContent: 'center' }}>
+    <div className="page">
+      <main className="start">
+        <header className="start-head">
+          <Mark size={24} />
+          <h1>CIC</h1>
+          <span className="grow" />
+          {status !== 'open' && <span className="meta row" role="status"><i className={`dot ${status}`} />{status === 'connecting' ? 'Connecting…' : 'Disconnected, retrying…'}</span>}
           <PresenceBar />
-          <button className="btn ghost small" onClick={() => setTeamOpen(true)}>Team &amp; sharing</button>
-        </div>
-      </header>
-      {teamOpen && (
-        <div className="team-overlay">
-          <TeamPage onClose={() => setTeamOpen(false)} />
-        </div>
-      )}
-      <ErrorBanner />
-      <div className="start-grid">
-        <OpenFolderCard />
-        <CloneCard />
-      </div>
-      <section className="card">
-        <h2>Recent projects</h2>
-        {projects.length === 0 ? (
-          <p className="muted">No projects yet.</p>
-        ) : (
-          <ul className="projects">
-            {projects.map((p) => (
-              <li key={p.id}>
-                <button className="project-open" onClick={() => openProject(p.id)}>
-                  <span className="project-name">
-                    {p.name} {p.source.kind === 'git' && <span className="muted small">· cloned</span>}
-                  </span>
-                  <span className="mono muted small">{p.root}</span>
-                </button>
-                {!p.trusted && <span className="badge warn">untrusted</span>}
-                <button
-                  className="btn ghost small"
-                  title="Forget this project (files on disk are not touched)"
-                  onClick={() => removeProject(p.id)}
-                >
-                  Forget
-                </button>
-              </li>
-            ))}
-          </ul>
+          <button className="btn ghost" onClick={() => setTeamOpen(true)}><Icon name="team" /> Team</button>
+        </header>
+        {teamOpen && (
+          <div className="team-overlay">
+            <Suspense fallback={null}><TeamPage onClose={() => setTeamOpen(false)} /></Suspense>
+          </div>
         )}
-      </section>
-      <footer className="muted small">Daemon: {status}</footer>
+        <ErrorBanner />
+        {first ? (
+          <>
+            <div className="intro">
+              <h2>See your whole codebase, and put agents to work in it</h2>
+              <p>Open a project and CIC draws it as a map: every function, class and style is a point, linked to what it uses. Then hand pieces of it to Claude Code, Codex or other agents, and review exactly what they changed.</p>
+            </div>
+            <div className="start-add first"><OpenFolder /><Clone /></div>
+          </>
+        ) : (
+          <div className="start-grid">
+            <section>
+              <h2>Projects</h2>
+              <ul className="projects">
+                {projects.map((p) => (
+                  <li key={p.id}>
+                    <button className="project-open" onClick={() => openProject(p.id)}>
+                      <span className="project-name"><span className="clip">{p.name}</span>{!p.trusted && <span className="tag" title="CIC only reads this project. Nothing in it runs.">read only</span>}</span>
+                      <span className="meta">{opened(p.lastOpenedAt)}</span>
+                      <span className="path-end mono meta"><bdi>{p.root}</bdi></span>
+                    </button>
+                    <button className="btn ghost small icon-only" aria-label={`Remove ${p.name} from this list`} title="Remove from this list (the files stay where they are)" onClick={() => removeProject(p.id)}>
+                      <Icon name="close" size={14} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+            <div className="start-add"><OpenFolder /><Clone /></div>
+          </div>
+        )}
+      </main>
     </div>
   );
 }
 
-function OpenFolderCard() {
+function OpenFolder() {
   const status = useApp((s) => s.status);
   const [path, setPath] = useState('');
   const [browsing, setBrowsing] = useState(false);
@@ -75,26 +86,19 @@ function OpenFolderCard() {
   }
 
   return (
-    <section className="card">
+    <section>
       <h2>Open a folder</h2>
       <form className="stack" onSubmit={submit}>
-        <input
-          className="input mono"
-          placeholder="Absolute path, e.g. E:\code\my-repo"
-          value={path}
-          onChange={(e) => setPath(e.target.value)}
-        />
+        <label className="field">
+          <span className="label">Where is it?</span>
+          <input className="input mono" placeholder="Paste a full path" spellCheck={false} value={path} onChange={(e) => setPath(e.target.value)} />
+        </label>
         <div className="row">
-          <button type="button" className="btn" disabled={status !== 'open'} onClick={() => setBrowsing(true)}>
-            Browse…
-          </button>
-          <span className="grow" />
-          <button className="btn primary" type="submit" disabled={status !== 'open' || !path.trim()}>
-            Open
-          </button>
+          <button className="btn primary" type="submit" disabled={status !== 'open' || !path.trim()}>Open</button>
+          <button type="button" className="btn" disabled={status !== 'open'} onClick={() => setBrowsing(true)}><Icon name="folder" /> Browse…</button>
         </div>
       </form>
-      <p className="hint">Any folder works, git or not. Nothing in it runs until you trust it.</p>
+      <p className="hint">Any folder works, with or without git. CIC only reads it until you trust it.</p>
       {browsing && (
         <FolderBrowser
           initial={path.trim() || null}
@@ -112,7 +116,7 @@ function OpenFolderCard() {
 
 type Preview = MethodResult<'repos.preview'>;
 
-function CloneCard() {
+function Clone() {
   const status = useApp((s) => s.status);
   const clone = useApp((s) => s.clone);
   const { startClone, cancelClone, clearClone } = useApp.getState();
@@ -148,48 +152,36 @@ function CloneCard() {
 
   const running = clone?.state === 'running';
   return (
-    <section className="card">
+    <section>
       <h2>Clone a repository</h2>
       <form className="stack" onSubmit={submit}>
-        <input
-          className="input mono"
-          placeholder="owner/repo, https://github.com/…, git@host:org/repo.git"
-          value={url}
-          disabled={running}
-          onChange={(e) => setUrl(e.target.value)}
-        />
-        <div className="row">
-          <input
-            className="input mono grow"
-            placeholder="branch (optional)"
-            value={branch}
-            disabled={running}
-            onChange={(e) => setBranch(e.target.value)}
-          />
-          <label className="check small">
-            <input type="checkbox" checked={submodules} disabled={running} onChange={(e) => setSubmodules(e.target.checked)} />
-            submodules
-          </label>
-        </div>
-        {previewError && <p className="error small">{previewError}</p>}
-        {preview && (
-          <p className="hint mono">
-            {preview.exists ? 'Already on disk: ' : 'Into: '}
-            {preview.target}
-          </p>
+        <label className="field">
+          <span className="label">Address</span>
+          <input className="input mono" placeholder="owner/repo, or any git address" spellCheck={false} value={url} disabled={running} onChange={(e) => setUrl(e.target.value)} />
+        </label>
+        {url.trim() && (
+          <div className="row" style={{ alignItems: 'end' }}>
+            <label className="field grow">
+              <span className="label">Branch (optional)</span>
+              <input className="input mono" spellCheck={false} value={branch} disabled={running} onChange={(e) => setBranch(e.target.value)} />
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={submodules} disabled={running} onChange={(e) => setSubmodules(e.target.checked)} />
+              With submodules
+            </label>
+          </div>
         )}
+        {previewError && <p className="error small" role="alert">{previewError}</p>}
+        {preview && <p className="hint">{preview.exists ? 'Already on this computer, in' : 'Goes into'} <span className="mono">{preview.target}</span></p>}
         {clone && (
-          <div className={`clone-status ${clone.state}`}>
+          <div className="clone-status small" role="status">
             {clone.state === 'running' && (
               <>
-                <div className="row small">
-                  <span>{clone.phase}…</span>
-                  <span className="grow" />
+                <div className="row">
+                  <span className="grow">{clone.phase}…</span>
                   {clone.percent !== null && <span>{clone.percent}%</span>}
                 </div>
-                <div className="progress">
-                  <div style={{ width: `${clone.percent ?? 5}%` }} />
-                </div>
+                <div className="progress"><div style={{ width: `${clone.percent ?? 5}%` }} /></div>
               </>
             )}
             {clone.state === 'failed' && (
@@ -198,29 +190,21 @@ function CloneCard() {
                 {clone.hint && <p className="hint">{clone.hint}</p>}
               </>
             )}
-            {clone.state === 'done' && <p className="small">Cloned. Opening…</p>}
+            {clone.state === 'done' && <p>Cloned. Opening…</p>}
           </div>
         )}
         <div className="row">
-          <span className="grow" />
           {running ? (
             <button type="button" className="btn" onClick={() => void cancelClone()}>Cancel</button>
           ) : (
             <>
-              {clone?.state === 'failed' && (
-                <button type="button" className="btn ghost" onClick={clearClone}>Dismiss</button>
-              )}
-              <button className="btn primary" type="submit" disabled={status !== 'open' || !preview}>
-                {preview?.exists ? 'Open existing' : 'Clone'}
-              </button>
+              <button className="btn primary" type="submit" disabled={status !== 'open' || !preview}>{preview?.exists ? 'Open it' : 'Clone'}</button>
+              {clone?.state === 'failed' && <button type="button" className="btn ghost" onClick={clearClone}>Dismiss</button>}
             </>
           )}
         </div>
       </form>
-      <p className="hint">
-        Private repos use your git credentials (Git Credential Manager or <span className="mono">gh auth setup-git</span>).
-        CIC never stores passwords or tokens.
-      </p>
+      <p className="hint">Private repositories use the git sign-in you already have. CIC never stores passwords or tokens for them.</p>
     </section>
   );
 }

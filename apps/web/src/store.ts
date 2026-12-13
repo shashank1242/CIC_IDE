@@ -2,8 +2,9 @@ import { create } from 'zustand';
 import { Topics, type IndexStatus, type Project } from '@cic/protocol';
 import { Connection, daemonSocketUrl, type ConnectionStatus } from './lib/connection';
 import { hasSession } from './lib/session';
+import { placeHash, readPlace, type Page } from './lib/place';
 
-export type Page = 'universe' | 'tasks' | 'reports' | 'skills' | 'settings' | 'team';
+export type { Page };
 
 export interface CloneJob {
   jobId: string;
@@ -28,10 +29,20 @@ interface AppState {
   error: string | null;
   indexStatus: Record<string, IndexStatus>;
   clone: CloneJob | null;
+  /** A snippet to fly to (from another page, a link or a teammate). The universe view clears it. */
+  goTo: string | null;
+  /** The snippet open on the map. Kept while you look at other pages. */
+  snippet: string | null;
+  setSnippet(id: string | null): void;
+  /** The agent dock is showing. */
+  dock: boolean;
+  showSnippet(id: string): void;
+  setDock(open: boolean): void;
   setAuth(a: AppState['auth']): void;
   setPage(p: Page): void;
   setError(e: string | null): void;
-  openProject(id: string): Promise<void>;
+  /** Resolves once the project is open (or an error is showing). */
+  openProject(id: string, page?: Page): Promise<void>;
   closeProject(): void;
   addProject(path: string): Promise<void>;
   removeProject(id: string): Promise<void>;
@@ -47,6 +58,34 @@ export function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+const DOCK_KEY = 'cic.dock';
+
+function rememberDock(open: boolean) {
+  try {
+    localStorage.setItem(DOCK_KEY, open ? 'open' : 'closed');
+  } catch {
+    /* private mode: just not remembered */
+  }
+}
+
+/** On a small screen the dock covers the page, so it starts closed there. */
+function readDock(): boolean {
+  if (innerWidth <= 820) return false;
+  try {
+    return localStorage.getItem(DOCK_KEY) !== 'closed';
+  } catch {
+    return true;
+  }
+}
+
+/** Put where we are in the address. `push`: the browser's Back button returns to where we were. */
+function write(how: 'push' | 'replace') {
+  const { currentProjectId, page, snippet } = useApp.getState();
+  const hash = placeHash({ projectId: currentProjectId, page, snippetId: snippet });
+  if (location.hash === hash) return;
+  history[how === 'push' ? 'pushState' : 'replaceState'](null, '', hash || location.pathname + location.search);
+}
+
 export const useApp = create<AppState>((set, get) => ({
   auth: 'checking',
   signInNote: null,
@@ -57,22 +96,49 @@ export const useApp = create<AppState>((set, get) => ({
   error: null,
   indexStatus: {},
   clone: null,
+  goTo: null,
+  dock: readDock(),
+  showSnippet: (goTo) => {
+    get().setPage('universe');
+    set({ goTo });
+  },
+  snippet: null,
+  setSnippet: (snippet) => {
+    set({ snippet });
+    write('replace');
+  },
+  setDock: (dock) => {
+    set({ dock });
+    rememberDock(dock);
+  },
   setAuth: (auth) => set({ auth }),
-  setPage: (page) => set({ page }),
+  setPage: (page) => {
+    if (page === get().page) return;
+    set({ page });
+    write('push');
+  },
   setError: (error) => set({ error }),
-  async openProject(id) {
+  async openProject(id, page = 'universe') {
     try {
       await connection.request('projects.open', { id });
       const status = await connection.request('index.status', { projectId: id });
-      set((s) => ({ currentProjectId: id, page: 'universe', error: null, indexStatus: { ...s.indexStatus, [id]: status } }));
-      if (!location.hash.startsWith(`#/p/${id}`)) history.replaceState(null, '', `#/p/${id}`);
+      const at = readPlace(location.hash);
+      set((s) => ({
+        currentProjectId: id,
+        page,
+        goTo: null,
+        snippet: at.projectId === id ? at.snippetId : null,
+        error: null,
+        indexStatus: { ...s.indexStatus, [id]: status },
+      }));
+      write('push');
     } catch (err) {
       set({ error: message(err) });
     }
   },
   closeProject: () => {
-    history.replaceState(null, '', location.pathname + location.search);
-    set({ currentProjectId: null });
+    set({ currentProjectId: null, snippet: null });
+    write('push');
   },
   async addProject(path) {
     try {
@@ -121,6 +187,18 @@ export const useApp = create<AppState>((set, get) => ({
   clearClone: () => set({ clone: null }),
 }));
 
+/** Show what the address says (a refresh, a link, or the browser's Back and Forward). */
+function goToAddress() {
+  const at = readPlace(location.hash);
+  const { currentProjectId, projects, openProject } = useApp.getState();
+  if (!at.projectId) return useApp.setState({ currentProjectId: null, snippet: null });
+  if (at.projectId !== currentProjectId) {
+    if (projects.some((p) => p.id === at.projectId)) void openProject(at.projectId, at.page);
+    return;
+  }
+  useApp.setState({ page: at.page, ...(at.page === 'universe' ? { snippet: at.snippetId, goTo: at.snippetId } : {}) });
+}
+
 let wired = false;
 
 /** Wire the connection into the store (once) and connect. Call after sign-in. */
@@ -130,6 +208,7 @@ export function startConnection(): void {
     return;
   }
   wired = true;
+  window.addEventListener('popstate', goToAddress);
   connection.onStatus((status) => {
     useApp.setState({ status });
     if (status === 'closed') {
@@ -149,11 +228,8 @@ export function startConnection(): void {
         .request('projects.list', {})
         .then((projects) => {
           useApp.setState({ projects });
-          // Deep link / refresh: #/p/<projectId> reopens that project.
-          const linked = /^#\/p\/([\w-]+)(\/n\/[0-9a-f]{16})?$/.exec(location.hash)?.[1];
-          if (linked && !useApp.getState().currentProjectId && projects.some((p) => p.id === linked)) {
-            void useApp.getState().openProject(linked);
-          }
+          // A link, or a refresh: back to where it points.
+          if (!useApp.getState().currentProjectId) goToAddress();
         })
         .catch((err) => useApp.setState({ error: message(err) }));
       const current = useApp.getState().currentProjectId;

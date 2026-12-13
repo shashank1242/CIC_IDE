@@ -289,7 +289,9 @@ export class UniverseRenderer3D implements UniverseViewport {
     this.basePairs.forEach((v, k) => basePos.set(this.pos.subarray(v * 3, v * 3 + 3), k * 3));
     this.baseGeo.setAttribute('position', new THREE.BufferAttribute(basePos, 3));
     this.baseGeo.setAttribute('color', new THREE.BufferAttribute(Float32Array.from(baseColors), 3));
-    const baseMat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.75, depthWrite: false, blending: THREE.AdditiveBlending });
+    // Lines add up where they cross: the more there are, the fainter each one, or the middle turns white.
+    const opacity = Math.max(0.05, Math.min(0.75, 700 / Math.max(1, this.basePairs.length / 2)));
+    const baseMat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity, depthWrite: false, blending: THREE.AdditiveBlending });
     this.baseLines = new THREE.LineSegments(this.baseGeo, baseMat);
     this.baseLines.frustumCulled = false;
 

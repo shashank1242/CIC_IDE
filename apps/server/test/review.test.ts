@@ -207,6 +207,9 @@ describe('review flow', () => {
     review = (await call('review.get', { paneId })).result;
     expect(review.state).toBe('verified');
     expect(review.snapshots.length).toBeGreaterThanOrEqual(2);
+    // The first version saved has nothing to be compared with: it must not claim every file changed.
+    expect(review.snapshots.at(-1).files).toBe(0);
+    expect(review.snapshots[0].files).toBe(1);
   }, 60_000);
 
   it('shows the before/after of a changed file and refuses paths outside the worktree', async () => {
@@ -252,6 +255,11 @@ describe('review flow', () => {
     expect(report).toMatchObject({ ok: true, result: { kind: 'verifier', verdict: 'needs_changes', paneId, author: verifierPane.id } });
     const totalId = (await call('snippets.search', { projectId, query: 'total' })).result.items.find((s: any) => s.name === 'total').id;
     expect((report as any).result.findings[0]).toMatchObject({ severity: 'major', snippetId: totalId, file: 'calc.py', line: 6 });
+    // Names for ids (task chips), leaving out ids that are no longer in the code.
+    const named = (await call('snippets.summaries', { projectId, ids: ['0000000000000000', totalId] })).result;
+    expect(named).toHaveLength(1);
+    expect(named[0]).toMatchObject({ id: totalId, name: 'total', file: 'calc.py' });
+    expect(named[0]).not.toHaveProperty('code');
 
     // Back to the worker; a plain shell worker never gets the feedback pasted.
     const tasks = (await call('tasks.list', { projectId })).result;

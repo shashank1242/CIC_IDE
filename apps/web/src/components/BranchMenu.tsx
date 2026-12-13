@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Topics, type Project, type RepoBranches } from '@cic/protocol';
 import { connection, message } from '../store';
+import { Icon } from '../ui/Icon';
 
 /**
  * The project checkout's branch, next to its name: fetch, fast-forward pull
@@ -46,7 +47,8 @@ export function BranchMenu({ project }: { project: Project }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  if (!b || !b.isGit) return null;
+  // Until the project is trusted CIC doesn't run git in it (a folder's git settings can name programs to run).
+  if (!b || !b.isGit || !b.canRun) return null;
 
   async function act(label: string, fn: () => Promise<string | null>) {
     setBusy(label);
@@ -82,30 +84,29 @@ export function BranchMenu({ project }: { project: Project }) {
   const q = filter.trim().toLowerCase();
   const local = b.local.filter((x) => !q || x.name.toLowerCase().includes(q));
   const remote = b.remote.filter((x) => !q || x.name.toLowerCase().includes(q));
-  const label = b.canRun ? (b.current ?? (b.head ? `detached ${b.head}` : 'no commits')) : 'branch';
+  const label = b.current ?? (b.head ? `detached ${b.head}` : 'no commits');
+  const yours = local.filter((x) => !x.name.startsWith('cic/') || x.name === b.current);
+  const agents = local.filter((x) => !yours.includes(x));
 
   return (
     <div className="branch-menu" ref={box}>
       <button
         className="btn ghost small branch-btn"
         onClick={() => setOpen((o) => !o)}
-        title={b.canRun ? 'Branches: fetch, pull and switch' : 'Trust this project to see its branches'}
+        title="Branches: fetch, pull and switch"
+        aria-haspopup="dialog"
         aria-expanded={open}
       >
-        ⎇ {label}
-        {b.behind > 0 && <span className="branch-count" title={`${b.behind} behind ${b.upstream}`}> ↓{b.behind}</span>}
-        {b.ahead > 0 && <span className="branch-count" title={`${b.ahead} ahead of ${b.upstream}`}> ↑{b.ahead}</span>}
-        {b.dirty > 0 && <span className="branch-dirty" title={`${b.dirty} changed file(s)`}> ●</span>}
+        <Icon name="branch" size={14} />
+        <span className="clip">{label}</span>
+        {b.behind > 0 && <span title={`${b.behind} behind ${b.upstream}`}>↓{b.behind}</span>}
+        {b.ahead > 0 && <span title={`${b.ahead} ahead of ${b.upstream}`}>↑{b.ahead}</span>}
+        {b.dirty > 0 && <i className="swatch" style={{ background: 'var(--warn)' }} title={`${b.dirty} changed file${b.dirty === 1 ? '' : 's'}`} />}
       </button>
       {open && (
         <div className="branch-pop" role="dialog" aria-label="Branches">
-          {!b.canRun ? (
-            <p className="small muted">
-              CIC runs git in a local folder only after you trust the project: a folder's git settings can name programs to run.
-            </p>
-          ) : (
-            <>
-              <div className="branch-head small">
+          <>
+              <div className="small">
                 <div>
                   <b>{b.current ?? `detached at ${b.head ?? '?'}`}</b>
                   {b.upstream && <span className="muted"> → {b.upstream}</span>}
@@ -115,7 +116,7 @@ export function BranchMenu({ project }: { project: Project }) {
                   {b.dirty > 0 && <span className="warn-text"> · {b.dirty} changed file{b.dirty > 1 ? 's' : ''}</span>}
                 </div>
               </div>
-              <div className="row branch-actions">
+              <div className="row">
                 <button className="btn small" disabled={busy !== null} onClick={() => void fetchAll()}>
                   {busy === 'fetch' ? 'Fetching…' : 'Fetch'}
                 </button>
@@ -128,36 +129,40 @@ export function BranchMenu({ project }: { project: Project }) {
                   {busy === 'pull' ? 'Pulling…' : b.behind > 0 ? `Pull ${b.behind}` : 'Pull'}
                 </button>
               </div>
-              {note && <p className={`small ${note.kind === 'error' ? 'error' : 'ok'}`}>{note.text}</p>}
+              {note && <p role="status" className={`small ${note.kind === 'error' ? 'error' : 'ok'}`}>{note.text}</p>}
               {b.dirty > 0 && <p className="small warn-text">Commit or stash your changes before switching branches.</p>}
               {b.local.length + b.remote.length > 8 && (
-                <input className="input small" placeholder="Filter branches" value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Filter branches" />
+                <input className="input" type="search" placeholder="Filter branches" value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Filter branches" />
               )}
               <div className="branch-list">
-                {local.map((x) => (
-                  <button
-                    key={x.name}
-                    className={`branch-row ${x.name === b.current ? 'current' : ''}`}
-                    disabled={busy !== null || b.dirty > 0 || x.name === b.current}
-                    onClick={() => void switchTo(x.name)}
-                  >
-                    <span>{x.name === b.current ? '✓ ' : ''}{x.name}</span>
-                    <span className="muted small">{busy === `switch:${x.name}` ? 'switching…' : x.upstream ?? 'local only'}</span>
-                  </button>
-                ))}
-                {remote.length > 0 && <div className="branch-sub muted small">Remote</div>}
+                {yours.map((x) => <LocalBranch key={x.name} x={x} current={x.name === b.current} busy={busy} blocked={busy !== null || b.dirty > 0} onSwitch={switchTo} />)}
+                {agents.length > 0 && (
+                  <details className="more" open={Boolean(q)}>
+                    <summary className="branch-sub">{agents.length} made by agents</summary>
+                    {agents.map((x) => <LocalBranch key={x.name} x={x} current={false} busy={busy} blocked={busy !== null || b.dirty > 0} onSwitch={switchTo} />)}
+                  </details>
+                )}
+                {remote.length > 0 && <div className="branch-sub meta">On the remote</div>}
                 {remote.map((x) => (
                   <button key={x.name} className="branch-row" disabled={busy !== null || b.dirty > 0} onClick={() => void switchTo(x.name)}>
-                    <span>{x.name}</span>
-                    <span className="muted small">{busy === `switch:${x.name}` ? 'switching…' : `new local ${x.branch}`}</span>
+                    <span><span className="clip">{x.name}</span></span>
+                    <span className="meta">{busy === `switch:${x.name}` ? 'switching…' : `new local ${x.branch}`}</span>
                   </button>
                 ))}
               </div>
-              <p className="small muted">Switching and pulling change the checkout for everyone on this CIC (agent panes work in their own worktrees).</p>
-            </>
-          )}
+              <p className="meta">This changes the project folder for everyone using this CIC. Agents keep working in their own copies.</p>
+          </>
         </div>
       )}
     </div>
+  );
+}
+
+function LocalBranch({ x, current, busy, blocked, onSwitch }: { x: RepoBranches['local'][number]; current: boolean; busy: string | null; blocked: boolean; onSwitch: (name: string) => Promise<void> }) {
+  return (
+    <button className={`branch-row ${current ? 'current' : ''}`} aria-current={current} disabled={blocked || current} onClick={() => void onSwitch(x.name)}>
+      <span>{current && <Icon name="check" size={12} />}<span className="clip">{x.name}</span></span>
+      <span className="meta">{busy === `switch:${x.name}` ? 'switching…' : x.upstream ?? 'local only'}</span>
+    </button>
   );
 }

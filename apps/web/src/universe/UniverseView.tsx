@@ -2,48 +2,39 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type Graph from 'graphology';
 import type { UniverseGraph } from '@cic/protocol';
 import { connection, message, useApp } from '../store';
-import { CommandPalette } from './CommandPalette';
 import { Inspector } from './Inspector';
 import { Minimap } from './Minimap';
 import type { Adjacency } from './adjacency';
-import { LENSES, applyFindings, applyLens, buildGraph, categorical, galaxyName, type EdgeAttrs, type Lens, type NodeAttrs } from './model';
+import { LENSES, applyFindings, applyLens, buildGraph, categorical, galaxyName, languageColours, ramp, type EdgeAttrs, type Lens, type NodeAttrs } from './model';
 import { RefactorDialog, type RefactorProposal } from './RefactorDialog';
-import { UniverseRenderer } from './renderer';
+import { LABEL_FONT, UniverseRenderer } from './renderer';
 import type { UniverseRenderer3D } from './renderer3d';
 import type { UniverseViewport, ViewMode } from './viewport';
 import { setSnippetDrag, useAgents } from '../agents/store';
 import { useTeam } from '../team/store';
 import type { TeamMark } from './viewport';
+import { ViewSwitch, type UniverseMode } from './ViewSwitch';
+import { loadUniverse } from '../lib/universe';
+import { Icon } from '../ui/Icon';
+import { Splitter, usePanelWidth } from '../ui/Splitter';
 
 const MAX_CRUMBS = 10;
-const MODE_KEY = 'cic.universe.mode';
+const LEGEND_KEY = 'cic.universe.legend';
+const MIN_INSPECTOR = 340;
+const MIN_MAP = 300;
 
-function readMode(): ViewMode {
-  try {
-    return localStorage.getItem(MODE_KEY) === '3d' ? '3d' : '2d';
-  } catch {
-    return '2d';
-  }
-}
-
-function readLinkedNode(): string | null {
-  return /^#\/p\/[\w-]+\/n\/([0-9a-f]{16})$/.exec(location.hash)?.[1] ?? null;
-}
-
-export function UniverseView({ projectId, onShowList }: { projectId: string; onShowList: () => void }) {
+export function UniverseView({ projectId, mode, onView }: { projectId: string; mode: ViewMode; onView: (v: UniverseMode) => void }) {
   const version = useApp((s) => s.indexStatus[projectId]?.stats?.indexedAt ?? 0);
   const indexing = useApp((s) => s.indexStatus[projectId]?.state === 'indexing');
   const [data, setData] = useState<UniverseGraph | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [lens, setLens] = useState<Lens>('galaxy');
-  const [selected, setSelected] = useState<string | null>(readLinkedNode());
+  const [selected, setSelected] = useState<string | null>(() => useApp.getState().snippet);
   const [crumbs, setCrumbs] = useState<string[]>(() => (selected ? [selected] : []));
   const [focusHops, setFocusHops] = useState<number | null>(null);
   const [path, setPath] = useState<{ ids: string[] | null; from: string; to: string } | null>(null);
-  const [palette, setPalette] = useState(false);
   const [refactor, setRefactor] = useState<RefactorProposal | null>(null);
   const [tick, setTick] = useState(0);
-  const [mode, setMode] = useState<ViewMode>(readMode);
   const [viewError, setViewError] = useState<string | null>(null);
   /** The 3D renderer is large, so it is only fetched when someone switches to 3D. */
   const [renderer3d, setRenderer3d] = useState<{ create: typeof UniverseRenderer3D } | null>(null);
@@ -53,10 +44,13 @@ export function UniverseView({ projectId, onShowList }: { projectId: string; onS
       (m) => setRenderer3d({ create: m.UniverseRenderer3D }),
       (e) => {
         setViewError(`3D view unavailable: ${message(e)}`);
-        setMode('2d');
+        onView('2d');
       },
     );
-  }, [mode, renderer3d]);
+  }, [mode, renderer3d, onView]);
+  const root = useRef<HTMLDivElement>(null);
+  const defaultInspector = () => Math.max(MIN_INSPECTOR, Math.min(540, (root.current?.clientWidth ?? 1000) * 0.48));
+  const [inspectorWidth, setInspectorWidth] = usePanelWidth('cic.inspector.width', defaultInspector);
   const container = useRef<HTMLDivElement>(null);
   const renderer = useRef<UniverseViewport | null>(null);
   /** Last camera per mode, so switching 2D <-> 3D or reloading data keeps your place. */
@@ -72,8 +66,10 @@ export function UniverseView({ projectId, onShowList }: { projectId: string; onS
   // Load the universe; reload when the index version changes.
   useEffect(() => {
     let cancelled = false;
-    connection.request('graph.get', { projectId }).then(
-      (g) => !cancelled && (setData(g), setError(null)),
+    // The map draws its names in the app's typeface, so that has to be there first (or fail: then a fallback is fine).
+    const font = document.fonts.load(`13px ${LABEL_FONT}`).catch(() => []);
+    Promise.all([loadUniverse(projectId), font]).then(
+      ([g]) => !cancelled && (setData(g), setError(null)),
       (e) => !cancelled && setError(message(e)),
     );
     return () => {
@@ -91,13 +87,12 @@ export function UniverseView({ projectId, onShowList }: { projectId: string; onS
     setPath(null);
     if (id) {
       setCrumbs((c) => [...c.filter((x) => x !== id), id].slice(-MAX_CRUMBS));
-      history.replaceState(null, '', `#/p/${projectId}/n/${id}`);
       if (opts.fly) void renderer.current?.flyTo(id);
     } else {
       setFocusHops(null);
-      history.replaceState(null, '', `#/p/${projectId}`);
     }
-  }, [projectId]);
+    useApp.getState().setSnippet(id);
+  }, []);
 
   // The render graph and link index depend only on the data, so switching 2D <-> 3D reuses them.
   const built = useMemo(() => (data ? buildGraph(data, lensRef.current) : null), [data]);
@@ -142,7 +137,7 @@ export function UniverseView({ projectId, onShowList }: { projectId: string; onS
       container.current.replaceChildren();
       if (mode === '3d') {
         setViewError(`3D view unavailable: ${message(e)}`);
-        setMode('2d');
+        onView('2d');
       } else setError(message(e));
       return;
     }
@@ -158,19 +153,10 @@ export function UniverseView({ projectId, onShowList }: { projectId: string; onS
         flyOnLoad.current = false;
         void r.flyTo(sel);
       }
-    } else if (sel) setSelected(null);
+    } else if (sel) select(null);
     setTick((t) => t + 1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [built, mode, renderer3d]);
-
-  const switchMode = useCallback((m: ViewMode) => {
-    setMode(m);
-    try {
-      localStorage.setItem(MODE_KEY, m);
-    } catch {
-      /* private mode: the choice just isn't remembered */
-    }
-  }, []);
 
   useEffect(() => () => renderer.current?.destroy(), []);
 
@@ -187,11 +173,15 @@ export function UniverseView({ projectId, onShowList }: { projectId: string; onS
     useTeam.getState().setMySnippet(selected);
   }, [selected]);
   useEffect(() => () => useTeam.getState().setMySnippet(null), []);
-  const followTarget = useTeam((s) => s.followTarget);
+  // Asked for from elsewhere: the palette, a task, a report, or following a teammate.
+  const goTo = useApp((s) => s.goTo);
   useEffect(() => {
-    if (followTarget && graph.current?.hasNode(followTarget.snippetId)) select(followTarget.snippetId, { fly: true });
+    if (!goTo || !data) return;
+    useApp.setState({ goTo: null });
+    if (graph.current?.hasNode(goTo)) select(goTo, { fly: true });
+    else if (data.nodes.length) useApp.getState().setError('That snippet is no longer in the code: it was removed or renamed.');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [followTarget, data]);
+  }, [goTo, data]);
   const presence = useTeam((s) => s.presence);
   const meId = useTeam((s) => s.me?.id);
   useEffect(() => {
@@ -241,16 +231,11 @@ export function UniverseView({ projectId, onShowList }: { projectId: string; onS
     renderer.current?.refresh();
   }, [lens, data, worst, mode]);
 
-  // Keyboard: Ctrl+K palette, F focus, Esc to back out, Home to reset the view.
+  // Keyboard: F focus, Esc to back out, Home to reset the view.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const typing = e.target instanceof HTMLElement && (e.target.closest('input, textarea, select, .monaco-editor') !== null);
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setPalette(true);
-        return;
-      }
-      if (typing) return;
+      const typing = e.target instanceof HTMLElement && e.target.closest('input, textarea, select, .monaco-editor, .xterm') !== null;
+      if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key === 'Escape') {
         if (path) setPath(null);
         else if (focusHops) setFocusHops(null);
@@ -275,111 +260,120 @@ export function UniverseView({ projectId, onShowList }: { projectId: string; onS
     };
   }, [data]);
 
+  const mapping = indexing || (data !== null && data.version !== version);
+  const empty = data !== null && data.nodes.length === 0;
   return (
-    <div className="universe">
-      <div className="universe-canvas" ref={container} />
+    <div className={`universe ${selected ? 'inspecting' : ''}`} ref={root} style={{ '--inspector': `min(${inspectorWidth}px, calc(100% - ${MIN_MAP}px))` } as React.CSSProperties}>
+      <div className="map">
+        <div className="universe-canvas" ref={container} />
 
-      {!data && !error && <div className="universe-loading muted">{indexing ? 'Mapping your universe…' : 'Loading…'}</div>}
-      {error && <div className="universe-loading error">{error}</div>}
-      {data && data.nodes.length === 0 && (
-        <div className="universe-loading muted">{indexing || data.version !== version ? 'Mapping your universe…' : 'No code found in this project yet.'}</div>
-      )}
+        {((!data && !error) || (empty && mapping)) && (
+          <div className="universe-loading muted" role="status">
+            <Orbit />
+            {mapping ? 'Mapping the code. A large project takes a minute the first time.' : 'Loading the map…'}
+          </div>
+        )}
+        {error && (
+          <div className="universe-loading">
+            <p className="error">{error}</p>
+            <button className="btn" onClick={() => { setError(null); loadUniverse(projectId, true).then(setData, (e) => setError(message(e))); }}>Try again</button>
+          </div>
+        )}
+        {empty && !mapping && (
+          <div className="universe-loading">
+            <p>No code found in this project yet.</p>
+            <p className="hint">The map fills in by itself as files appear.</p>
+          </div>
+        )}
 
-      <div className="u-toolbar">
-        <div className="lens-group" role="radiogroup" aria-label="Lens">
-          {LENSES.map((l) => (
-            <button key={l.id} role="radio" aria-checked={lens === l.id} className={`lens ${lens === l.id ? 'on' : ''}`} title={l.hint} onClick={() => setLens(l.id)}>
-              {l.label}
-            </button>
-          ))}
-        </div>
-        <div className="row">
-          <div className="lens-group" role="radiogroup" aria-label="View">
-            {(['2d', '3d'] as const).map((m) => (
-              <button
-                key={m}
-                role="radio"
-                aria-checked={mode === m}
-                className={`lens ${mode === m ? 'on' : ''}`}
-                title={m === '2d' ? 'Flat map: drag to pin, Alt+drag to propose a move' : 'Universe in depth: entry points in front, deep code behind'}
-                onClick={() => switchMode(m)}
-              >
-                {m.toUpperCase()}
+        <div className="u-toolbar">
+          <ViewSwitch view={mode} onView={onView} />
+          <div className="segmented lens-group" role="radiogroup" aria-label="Colour by">
+            {LENSES.map((l) => (
+              <button key={l.id} role="radio" aria-checked={lens === l.id} title={l.hint} onClick={() => setLens(l.id)}>
+                {l.label}
               </button>
             ))}
           </div>
-          <button className="btn small" onClick={() => setPalette(true)} title="Find a snippet (Ctrl+K)">⌕ Go to… <span className="kbd">Ctrl K</span></button>
-          <button className="btn small" onClick={() => void renderer.current?.resetView()} title="Show the whole universe (Home)">Whole universe</button>
-          <button className="btn small" onClick={onShowList} title="Searchable list of snippets">List</button>
+          <select className="input lens-select" aria-label="Colour by" value={lens} onChange={(e) => setLens(e.target.value as Lens)}>
+            {LENSES.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
+          </select>
+          <span className="grow" />
+          <button className="btn small icon-only" onClick={() => void renderer.current?.resetView()} aria-label="Show everything" title="Show everything (Home)">
+            <Icon name="home" />
+          </button>
           {stats && stats.pinned > 0 && (
             <button
-              className="btn ghost small"
+              className="btn small"
               title="Return dragged snippets to their computed place"
-              onClick={() => void connection.request('graph.unpin', { projectId, ids: null }).then(() => connection.request('graph.get', { projectId }).then(setData))}
+              onClick={() => void connection.request('graph.unpin', { projectId, ids: null }).then(() => loadUniverse(projectId, true)).then(setData, (e) => setError(message(e)))}
             >
-              Unpin {stats.pinned}
+              <Icon name="undo" /> Unpin {stats.pinned}
             </button>
           )}
         </div>
-      </div>
 
-      {crumbs.length > 0 && (
-        <nav className="crumbs" aria-label="Visited snippets">
-          {crumbs.map((id) => (
-            <button
-              key={id}
-              className={`crumb ${id === selected ? 'on' : ''}`}
-              onClick={() => select(id, { fly: true })}
-              draggable
-              onDragStart={(e) => setSnippetDrag(e, { ids: [id], labels: [nodeName(id)] })}
-              title="Click to fly there · drag onto an agent pane to give it a task"
-            >
-              {nodeName(id)}
-            </button>
-          ))}
-        </nav>
-      )}
-
-      {path && (
-        <div className="path-bar">
-          {path.ids ? (
-            <>
-              <span className="muted small">Path ({path.ids.length - 1} hops):</span>
-              {path.ids.map((id, i) => (
-                <span key={id} className="row">
-                  {i > 0 && <span className="muted">→</span>}
-                  <button className="crumb" onClick={() => void renderer.current?.flyTo(id)}>{nodeName(id)}</button>
-                </span>
+        <div className="trail">
+          {crumbs.length > 0 && (
+            <nav className="crumbs" aria-label="Visited snippets">
+              {crumbs.map((id) => (
+                <button
+                  key={id}
+                  className={`chip ${id === selected ? 'on' : ''}`}
+                  aria-current={id === selected ? 'true' : undefined}
+                  onClick={() => select(id, { fly: true })}
+                  draggable
+                  onDragStart={(e) => setSnippetDrag(e, { ids: [id], labels: [nodeName(id)] })}
+                  title={`${nodeName(id)}: click to fly there, or drag onto an agent to give it a task`}
+                >
+                  <span className="clip">{nodeName(id)}</span>
+                </button>
               ))}
-            </>
-          ) : (
-            <span className="small">No connection between <b>{nodeName(path.from)}</b> and <b>{nodeName(path.to)}</b>.</span>
+            </nav>
           )}
-          <button className="btn ghost small" onClick={() => setPath(null)}>Clear (Esc)</button>
-        </div>
-      )}
-
-      {data && data.nodes.length > 0 && (
-        <div className="u-legend small">
-          <Legend lens={lens} data={data} />
-          {stats && (
-            <div className="muted">
-              {data.nodes.length.toLocaleString()} snippets · {data.galaxies.length} galaxies · {stats.entries} entry points ·{' '}
-              {stats.dark} unlinked{stats.cycles ? ` · ${stats.cycles} in cycles` : ''}
+          {path && (
+            <div className="path-bar" role="status">
+              {path.ids ? (
+                <>
+                  <span className="muted">{path.ids.length - 1} {path.ids.length === 2 ? 'step' : 'steps'}</span>
+                  {path.ids.map((id, i) => (
+                    <span key={id} className="row">
+                      {i > 0 && <Icon name="right" size={12} />}
+                      <button className="chip" onClick={() => void renderer.current?.flyTo(id)}>{nodeName(id)}</button>
+                    </span>
+                  ))}
+                </>
+              ) : (
+                <span>Nothing connects <b>{nodeName(path.from)}</b> and <b>{nodeName(path.to)}</b>.</span>
+              )}
+              <button className="btn ghost small" onClick={() => setPath(null)}>Clear</button>
             </div>
           )}
-          <div className="muted">
-            {mode === '3d'
-              ? `Drag to orbit · right-drag to pan · scroll to zoom · Shift+click to trace a path · F to focus${renderer.current?.zoomedOut ? ' · click a galaxy name to fly there' : ''}`
-              : renderer.current?.zoomedOut
-                ? 'Galaxy view: zoom in or click a galaxy'
-                : 'Drag to pin · Alt+drag onto another galaxy to propose a move · Shift+click to trace a path · F to focus'}
-          </div>
-          {viewError && <div className="error">{viewError}</div>}
         </div>
-      )}
 
-      {data && data.nodes.length > 0 && <Minimap data={data} renderer={renderer.current} tick={tick} />}
+        {data && !empty && (
+          <LegendBox title={LENSES.find((l) => l.id === lens)!.label}>
+            {/* Zoomed out, the galaxies carry their names on the map itself. */}
+            {!(lens === 'galaxy' && renderer.current?.zoomedOut) && <Legend lens={lens} data={data} onGalaxy={(id) => void renderer.current?.flyToGalaxy(id)} />}
+            {stats && (
+              <div className="meta">
+                {data.nodes.length.toLocaleString()} snippets in {data.galaxies.length} galaxies, {stats.entries} entry points, {stats.dark} unlinked
+                {stats.cycles ? `, ${stats.cycles} in cycles` : ''}
+              </div>
+            )}
+            <div className="meta">
+              {mode === '3d'
+                ? `Drag to orbit, right-drag to pan, scroll to zoom. Shift+click traces a path, F focuses.${renderer.current?.zoomedOut ? ' Click a galaxy name to fly there.' : ''}`
+                : renderer.current?.zoomedOut
+                  ? 'Scroll to zoom in, or click a galaxy.'
+                  : 'Drag to pin, Alt+drag onto another galaxy to propose a move. Shift+click traces a path, F focuses.'}
+            </div>
+          </LegendBox>
+        )}
+        {viewError && <div className="notice warn" role="status" style={{ position: 'absolute', right: 10, top: 52 }}><Icon name="alert" />{viewError}</div>}
+
+        {data && !empty && <Minimap data={data} renderer={renderer.current} tick={tick} />}
+      </div>
 
       {selected && (
         <Inspector
@@ -392,48 +386,90 @@ export function UniverseView({ projectId, onShowList }: { projectId: string; onS
           onClose={() => select(null)}
           onFocus={setFocusHops}
           onRenamed={(id) => select(id)}
-        />
+        >
+          <Splitter
+            label="Snippet panel width"
+            width={inspectorWidth}
+            min={MIN_INSPECTOR}
+            max={() => Math.max(MIN_INSPECTOR, (root.current?.clientWidth ?? 1000) - MIN_MAP)}
+            reset={defaultInspector}
+            onChange={setInspectorWidth}
+          />
+        </Inspector>
       )}
 
       {refactor && <RefactorDialog proposal={refactor} onClose={() => setRefactor(null)} />}
-
-      {palette && data && (
-        <CommandPalette
-          nodes={data.nodes}
-          onClose={() => setPalette(false)}
-          onPick={(id) => {
-            setPalette(false);
-            select(id, { fly: true });
-          }}
-        />
-      )}
     </div>
   );
 }
 
-function Legend({ lens, data }: { lens: Lens; data: UniverseGraph }) {
+/** CIC is working: a snippet circling its origin. */
+function Orbit() {
+  return (
+    <svg className="orbit" viewBox="0 0 56 56" fill="none" aria-hidden="true">
+      <circle cx="28" cy="28" r="22" stroke="var(--line-2)" strokeWidth="1.5" />
+      <circle cx="28" cy="28" r="4" fill="var(--text)" />
+      <circle cx="28" cy="6" r="4" fill="var(--accent)" />
+    </svg>
+  );
+}
+
+function LegendBox({ title, children }: { title: string; children: React.ReactNode }) {
+  const [open] = useState(() => {
+    try {
+      return localStorage.getItem(LEGEND_KEY) !== 'closed';
+    } catch {
+      return true;
+    }
+  });
+  return (
+    <details
+      className="u-legend"
+      open={open}
+      onToggle={(e) => {
+        try {
+          localStorage.setItem(LEGEND_KEY, e.currentTarget.open ? 'open' : 'closed');
+        } catch {
+          /* private mode */
+        }
+      }}
+    >
+      <summary><Icon name="down" size={12} /> {title}</summary>
+      <div className="legend-body">{children}</div>
+    </details>
+  );
+}
+
+const LEGEND: Record<Exclude<Lens, 'galaxy'>, [string, string][]> = {
+  language: [],
+  kind: [['#7aa2ff', 'functions'], ['#c792ea', 'classes'], ['#6fdc9b', 'types'], ['#f0b35a', 'modules'], ['#ff9e64', 'constants'], ['#6b7390', 'other text']],
+  depth: [[ramp(0), 'near the entry points'], [ramp(0.5), 'further in'], [ramp(1), 'deepest'], ['#5a6078', 'unlinked']],
+  hotspots: [[ramp(1), 'used a lot and large: change with care'], [ramp(0.5), 'busy'], [ramp(0), 'quiet']],
+  dead: [['#ff6b7a', 'nothing links to it: unused, or only used from outside']],
+  cycles: [['#ffb454', 'part of a loop of dependencies']],
+  findings: [['#ff4d5e', 'blocker, major or failing check'], ['#f0b35a', 'minor'], ['#7aa2ff', 'info']],
+};
+
+function Legend({ lens, data, onGalaxy }: { lens: Lens; data: UniverseGraph; onGalaxy: (id: number) => void }) {
   if (lens === 'galaxy') {
     return (
       <div className="legend-items">
         {data.galaxies.slice(0, 8).map((g) => (
-          <span key={g.id} className="legend-item" title={`${g.size} snippets, mostly in ${g.area}`}>
-            <i style={{ background: categorical(g.id) }} />
-            {galaxyName(g)}
-          </span>
+          <button key={g.id} className="legend-item" title={`${g.size} snippets, mostly in ${g.area}. Click to fly there.`} onClick={() => onGalaxy(g.id)}>
+            <i className="swatch" style={{ background: categorical(g.id) }} />
+            <span className="clip">{galaxyName(g)}</span>
+          </button>
         ))}
-        {data.galaxies.length > 8 && <span className="muted">+{data.galaxies.length - 8} more</span>}
+        {data.galaxies.length > 8 && <span className="legend-item">and {data.galaxies.length - 8} more</span>}
       </div>
     );
   }
-  const text: Record<Lens, string> = {
-    galaxy: '',
-    language: 'Colour = language',
-    kind: 'Blue functions · violet classes · green types · orange modules/constants',
-    depth: 'Blue = near the entry points → warm = deep in the call graph · grey = unlinked',
-    hotspots: 'Warm = heavily used and large: change with care',
-    dead: 'Red = nothing links to it (possibly dead, or only used from outside)',
-    cycles: 'Orange = part of a dependency cycle',
-    findings: `Red = blocker/major finding or failing check · amber = minor · blue = info`,
-  };
-  return <div>{text[lens]}</div>;
+  const items = lens === 'language' ? languageColours(data) : LEGEND[lens];
+  return (
+    <div className="legend-items">
+      {items.map(([color, label]) => (
+        <span key={label} className="legend-item"><i className="swatch" style={{ background: color }} />{label}</span>
+      ))}
+    </div>
+  );
 }

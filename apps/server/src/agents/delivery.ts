@@ -38,11 +38,28 @@ export function screenState(agent: string, screen: string): ScreenState {
   return p.ready.test(tail) ? 'ready' : 'unknown';
 }
 
-/** Renders a terminal's output without a window, so CIC can read what the user would see. */
+/** The colours the web terminal draws with (see TerminalView), for programs that ask in order to pick a theme. */
+const COLOURS: Record<number, string> = { 10: 'rgb:e8e8/eaea/f0f0', 11: 'rgb:0808/0909/0d0d', 12: 'rgb:7c7c/b0b0/ffff' };
+
+/**
+ * Renders a terminal's output without a window, so CIC can read what the user would see.
+ *
+ * It is also the terminal as far as programs are concerned: questions they ask it ("what are you?", "where is the
+ * cursor?", "is the background dark?") are answered here, through `reply`. Browsers never answer. There can be none,
+ * or several, and an answer sent by one would look like a person typing.
+ */
 export class Screen {
   private readonly term: HeadlessTerminal;
-  constructor(cols: number, rows: number) {
+  constructor(cols: number, rows: number, reply: (data: string) => void = () => undefined) {
     this.term = new Terminal({ cols, rows, scrollback: 0, allowProposedApi: true });
+    this.term.onData(reply);
+    for (const [code, colour] of Object.entries(COLOURS)) {
+      this.term.parser.registerOscHandler(Number(code), (data) => {
+        if (data !== '?') return false;
+        reply(`\x1b]${code};${colour}\x1b\\`);
+        return true;
+      });
+    }
   }
   write(data: string): void {
     this.term.write(data);

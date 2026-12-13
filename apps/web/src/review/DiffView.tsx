@@ -13,7 +13,9 @@ const LANG_BY_EXT: Record<string, string> = {
 export function DiffView({ paneId, file, version }: { paneId: string; file: string; version: number }) {
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<Monaco.editor.IStandaloneDiffEditor | null>(null);
+  const sized = useRef(false);
   const [error, setError] = useState<string | null>(null);
+  const [height, setHeight] = useState(240);
 
   useEffect(() => {
     let disposed = false;
@@ -29,11 +31,24 @@ export function DiffView({ paneId, file, version }: { paneId: string; file: stri
           minimap: { enabled: false },
           fontSize: 12.5,
           scrollBeyondLastLine: false,
+          renderOverviewRuler: false,
+          // Only the changes and a few lines around them; the rest unfolds on click.
+          hideUnchangedRegions: { enabled: true, contextLineCount: 4, minimumLineCount: 6, revealLineCount: 30 },
         });
+        if (!sized.current) {
+          sized.current = true;
+          const sides = [editor.current.getOriginalEditor(), editor.current.getModifiedEditor()];
+          const fit = () => setHeight(Math.max(...sides.map((e) => e.getContentHeight())) + 4);
+          for (const side of sides) side.onDidContentSizeChange(fit);
+        }
         const old = editor.current.getModel();
         editor.current.setModel({
           original: monaco.editor.createModel(v.before ?? '', lang),
           modified: monaco.editor.createModel(v.after ?? '', lang),
+        });
+        const first = editor.current.onDidUpdateDiff(() => {
+          first.dispose();
+          editor.current?.revealFirstDiff();
         });
         old?.original.dispose();
         old?.modified.dispose();
@@ -53,13 +68,14 @@ export function DiffView({ paneId, file, version }: { paneId: string; file: stri
       m?.original.dispose();
       m?.modified.dispose();
       editor.current = null;
+      sized.current = false;
     },
     [],
   );
 
   return (
-    <div className="diff-wrap">
-      {error && <p className="error small pad">{error}</p>}
+    <div className="diff-wrap" style={{ height }}>
+      {error && <p className="error small" style={{ padding: 12 }}>{error}</p>}
       <div className="diff-host" ref={host} />
     </div>
   );

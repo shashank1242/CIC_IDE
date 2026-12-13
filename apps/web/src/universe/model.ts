@@ -64,6 +64,12 @@ export function hslToHex(h: number, s: number, l: number): string {
   return `#${hex(f(0))}${hex(f(8))}${hex(f(4))}`;
 }
 
+/** Between two #rrggbb colours. */
+export function mix(a: string, b: string, t: number): string {
+  const ch = (c: string, i: number) => parseInt(c.slice(1 + i * 2, 3 + i * 2), 16);
+  return `#${[0, 1, 2].map((i) => Math.round(ch(a, i) + (ch(b, i) - ch(a, i)) * Math.max(0, Math.min(1, t))).toString(16).padStart(2, '0')).join('')}`;
+}
+
 /** Distinct, readable hues on a dark background (golden-angle spacing). */
 export function categorical(i: number): string {
   const hue = (i * 137.508 + 210) % 360;
@@ -83,11 +89,17 @@ function langColor(lang: string): string {
   return categorical(langIndex.get(lang)! * 3 + 1);
 }
 
-function ramp(t: number): string {
-  // deep blue -> violet -> warm white
+/** Languages in this universe with their colours, most snippets first. */
+export function languageColours(u: UniverseGraph): [string, string][] {
+  const count = new Map<string, number>();
+  for (const n of u.nodes) count.set(n.lang, (count.get(n.lang) ?? 0) + 1);
+  return [...count].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([lang]) => [langColor(lang), lang.replace('c_sharp', 'c#')]);
+}
+
+/** Low to high, one direction: cool and dark -> violet -> warm and light. */
+export function ramp(t: number): string {
   const c = Math.max(0, Math.min(1, t));
-  const hue = (230 - c * 200 + 360) % 360;
-  return hslToHex(hue, 85, 45 + c * 25);
+  return hslToHex((232 + c * 168) % 360, 78, 50 + c * 22);
 }
 
 export const DIM = '#2a2f45';
@@ -191,11 +203,13 @@ export function buildGraph(u: UniverseGraph, lens: Lens): BuiltUniverse {
       g.addEdge(from, to, linkAttrs(kind, weight));
     }
   }
+  // Faint for a single link, bright for the heaviest: the main routes through the code stand out.
+  const heaviest = Math.log2(1 + u.galaxyLinks.reduce((m, l) => Math.max(m, l.weight), 1));
   for (const l of u.galaxyLinks) {
     const a = galaxyKey(l.from);
     const b = galaxyKey(l.to);
     if (g.hasEdge(a, b)) continue;
-    g.addEdge(a, b, { kind: 'galaxy', weight: l.weight, size: Math.min(6, 0.6 + Math.log2(1 + l.weight)), color: '#3a4470', overview: true });
+    g.addEdge(a, b, { kind: 'galaxy', weight: l.weight, size: Math.min(5, 0.4 + Math.log2(1 + l.weight) * 0.75), color: mix('#1b202c', '#5f6f9c', (Math.log2(1 + l.weight) / heaviest) ** 2), overview: true });
   }
   return { graph: g, adjacency, dynamicLinks };
 }
@@ -212,25 +226,4 @@ export function applyLens(g: Graph<NodeAttrs, EdgeAttrs>, u: UniverseGraph, lens
   g.forEachNode((key, attrs) => {
     if (attrs.type === 'snippet' && attrs.data) g.setNodeAttribute(key, 'color', nodeColor(attrs.data, lens, u.maxDepth, maxHot));
   });
-}
-
-/** Fuzzy match score (higher is better), or -1 for no match. */
-export function fuzzyScore(query: string, text: string): number {
-  const q = query.toLowerCase();
-  const t = text.toLowerCase();
-  if (!q) return 0;
-  const idx = t.indexOf(q);
-  if (idx === 0) return 1000 - t.length;
-  if (idx > 0) return 600 - idx - t.length * 0.1;
-  let ti = 0;
-  let score = 0;
-  let streak = 0;
-  for (const ch of q) {
-    const found = t.indexOf(ch, ti);
-    if (found === -1) return -1;
-    streak = found === ti ? streak + 1 : 0;
-    score += 10 + streak * 5 - (found - ti);
-    ti = found + 1;
-  }
-  return Math.max(1, score - t.length * 0.2);
 }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { exchangeToken, joinOptions, joinWithInvite, pendingInvite, pollGitHub, startGitHub, type GitHubStart } from '../lib/session';
 import { startConnection, useApp } from '../store';
+import { Icon, Mark } from '../ui/Icon';
 
 function signedIn() {
   useApp.setState({ signInNote: null });
@@ -19,35 +20,48 @@ export function SignIn() {
   if (pendingInvite) return <JoinForm code={pendingInvite} />;
   return (
     <div className="center">
-      <div className="card signin">
-        <h1 className="brand">CIC</h1>
-        {note && <p className="warn-text">{note}</p>}
-        {github && <GitHubSignIn />}
+      <main className="signin">
+        <Brand />
+        {note && <div className="notice"><Icon name="lock" /><span>{note}</span></div>}
+        {github && (
+          <>
+            <GitHubSignIn />
+            <div className="or">or</div>
+          </>
+        )}
         <TokenForm />
-        <p className="muted small">
-          Invited by a teammate? Open the invite link they sent you. Running CIC on another machine over SSH? Run{' '}
-          <code>npm run url</code> there for the tunnel command.
+        <p className="hint">
+          Invited by a teammate? Open the link they sent you. Is CIC on another machine over SSH? Run <code>npm run url</code> there to get its link.
         </p>
-      </div>
+      </main>
     </div>
   );
 }
 
+function Brand() {
+  return <div className="signin-brand"><Mark size={28} /><h1>CIC</h1></div>;
+}
+
 function TokenForm() {
-  const [token, setToken] = useState('');
+  const [typed, setTyped] = useState('');
   const [error, setError] = useState<string | null>(null);
+  /** The whole link works too, not only the token in it. */
+  const token = /[?&]token=([^&\s]+)/.exec(typed)?.[1] ?? typed.trim();
   async function submit(e: FormEvent) {
     e.preventDefault();
     setError(null);
-    if (await exchangeToken(token.trim())) signedIn();
-    else setError('That token was not accepted. Copy the URL the daemon printed when it started.');
+    if (await exchangeToken(token)) signedIn();
+    else setError('CIC did not accept that. Copy the link it printed when it started (a restart makes a new one).');
   }
   return (
     <form className="stack" onSubmit={submit}>
-      <p className="muted">Owner: open the link the CIC daemon printed in your terminal, or paste its token here.</p>
-      <input className="input mono" type="password" placeholder="token" aria-label="Daemon token" value={token} onChange={(e) => setToken(e.target.value)} />
-      {error && <p className="error">{error}</p>}
-      <button className="btn" type="submit" disabled={token.trim().length === 0}>Sign in with token</button>
+      <p>CIC printed a link in your terminal when it started. Open it, or paste it here.</p>
+      <label className="field">
+        <span className="label">Link or token</span>
+        <input className="input mono" type="password" autoFocus autoComplete="off" value={typed} onChange={(e) => setTyped(e.target.value)} />
+      </label>
+      {error && <p className="error small" role="alert">{error}</p>}
+      <button className="btn primary" type="submit" disabled={!token}>Sign in</button>
     </form>
   );
 }
@@ -67,19 +81,19 @@ function JoinForm({ code }: { code: string }) {
   }
   return (
     <div className="center">
-      <form className="card signin" onSubmit={submit}>
-        <h1 className="brand">CIC</h1>
-        <p>You were invited to work in this CIC.</p>
-        <p className="muted small">
-          You'll be able to explore the code, give agents tasks and type into their terminals on the owner's machine. Join only
-          if you know who sent this link.
-        </p>
-        <label className="stack">
-          <span className="small muted">Your name (shown to the team)</span>
-          <input className="input" autoFocus maxLength={40} value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Sam" />
+      <form className="signin" onSubmit={submit}>
+        <Brand />
+        <div className="stack">
+          <h2>You're invited to work here</h2>
+          <p>You'll be able to read the code, give agents tasks, and type into their terminals on the owner's computer.</p>
+        </div>
+        <label className="field">
+          <span className="label">Your name, shown to the team</span>
+          <input className="input" autoFocus maxLength={40} autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} />
         </label>
-        {error && <p className="error">{error}</p>}
+        {error && <p className="error small" role="alert">{error}</p>}
         <button className="btn primary" type="submit" disabled={busy || !name.trim()}>{busy ? 'Joining…' : 'Join'}</button>
+        <p className="hint">Only join if you know who sent you this link.</p>
       </form>
     </div>
   );
@@ -118,14 +132,14 @@ function GitHubSignIn() {
           Open <a href={flow.verificationUri} target="_blank" rel="noopener noreferrer">{flow.verificationUri}</a> and enter this code:
         </p>
         <div className="device-code mono" aria-label="GitHub device code">{flow.userCode}</div>
-        <p className="muted small">Waiting for GitHub… this page continues by itself.</p>
+        <p className="hint" role="status">Waiting for GitHub. This page continues by itself.</p>
       </div>
     );
   }
   return (
     <div className="stack">
       <button className="btn primary" onClick={() => void start()}>Sign in with GitHub</button>
-      {error && <p className="error">{error}</p>}
+      {error && <p className="error small" role="alert">{error}</p>}
     </div>
   );
 }

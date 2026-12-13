@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import * as pty from '@lydell/node-pty';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { screenState } from '../src/agents/delivery.js';
+import { Screen, screenState } from '../src/agents/delivery.js';
 import { platformLaunch } from '../src/agents/profiles.js';
 import { git, sleep, until, world, type World } from './harness.js';
 
@@ -31,6 +31,28 @@ describe('reading an agent screen', () => {
   it('only looks at the bottom of the screen', () => {
     const chat = `press enter to continue\n${'line\n'.repeat(20)}${BOX}\n❯ \n${BOX}`;
     expect(screenState('claude', chat)).toBe('ready');
+  });
+});
+
+describe('answering what programs ask their terminal', () => {
+  const ask = async (question: string) => {
+    const replies: string[] = [];
+    const s = new Screen(80, 24, (d) => replies.push(d));
+    s.write(question);
+    await sleep(50);
+    s.dispose();
+    return replies;
+  };
+
+  it('answers once itself, so no browser has to', async () => {
+    expect(await ask('\x1b[c')).toEqual([expect.stringMatching(/^\x1b\[\?[\d;]+c$/)]);
+    expect(await ask('abc\x1b[6n')).toEqual(['\x1b[1;4R']);
+    // Claude Code and others pick a light or dark theme from this.
+    expect(await ask('\x1b]11;?\x1b\\')).toEqual(['\x1b]11;rgb:0808/0909/0d0d\x1b\\']);
+  });
+
+  it('says nothing to ordinary output, or when a program sets a colour', async () => {
+    expect(await ask('hello \x1b[31mred\x1b[0m\x1b]11;#101010\x07')).toEqual([]);
   });
 });
 

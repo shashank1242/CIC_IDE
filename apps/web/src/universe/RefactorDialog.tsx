@@ -2,6 +2,7 @@ import { useMemo, useState, type FormEvent } from 'react';
 import type { GalaxyInfo, GraphNode } from '@cic/protocol';
 import { useAgents } from '../agents/store';
 import { galaxyName } from './model';
+import { Dialog } from '../ui/Dialog';
 
 export interface RefactorProposal {
   node: GraphNode;
@@ -51,29 +52,28 @@ export function RefactorDialog({ proposal, onClose }: { proposal: RefactorPropos
   }
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <form className="modal task-dialog" onClick={(e) => e.stopPropagation()} onSubmit={submit}>
-        <h2>Move code</h2>
-        <p className="small">
-          Move <b>{name}</b> <span className="mono muted">({node.file})</span> into <b>{galaxyName(galaxy)}</b>{' '}
-          <span className="muted">({galaxy.size} snippets, mostly in {galaxy.area})</span>.
+    <Dialog title="Move this code?" onClose={onClose} keepOnBackdrop>
+      <form onSubmit={submit}>
+        <p>
+          Move <b>{name}</b> out of <span className="mono">{node.file}</span> and in with <b>{galaxyName(galaxy)}</b>, probably into <span className="mono">{targetFiles[0]}</span>.
         </p>
-        <p className="muted small">Likely destination: <span className="mono">{targetFiles.join(', ')}</span></p>
-        <textarea className="input" rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Anything the agent should know (optional)" />
-        <label className="small muted">
-          Agent{' '}
+        <label className="field">
+          <span className="label">Anything the agent should know? (optional)</span>
+          <textarea className="input" data-autofocus rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} />
+        </label>
+        <label className="field">
+          <span className="label">Agent</span>
           <select className="input" value={target} onChange={(e) => setTarget(e.target.value)}>
-            <option value="">nobody yet (queue it)</option>
+            <option value="">Nobody yet, keep it on the board</option>
             {agents.map((p) => <option key={p.id} value={p.id}>{p.title}</option>)}
           </select>
         </label>
-        <p className="hint">The agent works in its own worktree; checks run when it finishes and you approve the diff in Reports.</p>
-        <div className="row">
-          <span className="grow" />
+        <p className="hint">The agent works in its own copy. You approve the change in Reports before anything ships.</p>
+        <div className="dialog-foot">
           <button type="button" className="btn ghost" onClick={onClose}>Cancel</button>
           <button className="btn primary" disabled={busy}>{target ? 'Send to agent' : 'Add to board'}</button>
         </div>
       </form>
-    </div>
+    </Dialog>
   );
 }

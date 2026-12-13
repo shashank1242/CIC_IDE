@@ -31,12 +31,22 @@ export function loadMonaco(): Promise<typeof Monaco> {
       inherit: true,
       rules: [],
       colors: {
-        'editor.background': '#0a0c14',
-        'editor.lineHighlightBackground': '#141829',
-        'editorLineNumber.foreground': '#3e4560',
-        'editorGutter.background': '#0a0c14',
+        'editor.background': '#08090d',
+        'editor.lineHighlightBackground': '#12151c',
+        'editorLineNumber.foreground': '#6d768a',
+        'editorLineNumber.activeForeground': '#b3bac9',
+        'editorCursor.foreground': '#7cb0ff',
+        'editor.selectionBackground': '#2b4468',
+        'diffEditor.insertedTextBackground': '#62d29626',
+        'diffEditor.removedTextBackground': '#ff7f8526',
+        'diffEditor.insertedLineBackground': '#62d29614',
+        'diffEditor.removedLineBackground': '#ff7f8514',
+        'scrollbarSlider.background': '#3d445588',
+        'scrollbarSlider.hoverBackground': '#525b70aa',
+        'editorGutter.background': '#08090d',
       },
     });
+    monaco.editor.setTheme('cic'); // also for code coloured without an editor (the list view)
     // A snippet shown on its own lacks its imports and enclosing class, so both
     // semantic and syntax diagnostics would be noise (a method alone is not valid
     // top-level code). The verifier agent and checks own correctness instead.

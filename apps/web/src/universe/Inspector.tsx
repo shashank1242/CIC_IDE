@@ -1,11 +1,15 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type * as Monaco from 'monaco-editor';
 import type { CoeditState, SnippetDetail } from '@cic/protocol';
 import { RpcFailure } from '../lib/connection';
 import { connection, message } from '../store';
 import { loadMonaco, monacoLanguage } from './monaco';
 import { SharedSnippet } from './coedit';
-import { setSnippetDrag } from '../agents/store';
+import { setSnippetDrag, useAgents } from '../agents/store';
+import { TaskDialog } from '../agents/TaskDialog';
+import { displayName } from '../lib/universe';
+import { Icon } from '../ui/Icon';
+import { LinkList, neighbours } from './LinkList';
 import { useTeam } from '../team/store';
 
 interface Props {
@@ -18,6 +22,8 @@ interface Props {
   onClose(): void;
   onFocus(hops: number | null): void;
   onRenamed(id: string): void;
+  /** The edge that resizes this panel. */
+  children?: ReactNode;
 }
 
 type SaveState = { kind: 'idle' } | { kind: 'saving' } | { kind: 'saved' } | { kind: 'error'; text: string; conflict: boolean };
@@ -26,12 +32,15 @@ type SaveState = { kind: 'idle' } | { kind: 'saving' } | { kind: 'saved' } | { k
  * The open snippet. Its code is a shared document: everyone who opens the same
  * snippet edits it together live, and anyone can save it (see coedit.ts).
  */
-export function Inspector({ projectId, nodeId, version, focusHops, onNavigate, onClose, onFocus, onRenamed }: Props) {
+export function Inspector({ projectId, nodeId, version, focusHops, onNavigate, onClose, onFocus, onRenamed, children }: Props) {
   const [detail, setDetail] = useState<SnippetDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [room, setRoom] = useState<CoeditState | null>(null);
   const [save, setSave] = useState<SaveState>({ kind: 'idle' });
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [direction, setDirection] = useState<'incoming' | 'outgoing'>('incoming');
+  const [giving, setGiving] = useState(false);
+  const canGive = useAgents((s) => s.projectId === projectId);
   /** Unsaved edits the daemon lost (it restarted), offered back. */
   const [lost, setLost] = useState<string | null>(null);
   const host = useRef<HTMLDivElement>(null);
@@ -199,137 +208,128 @@ export function Inspector({ projectId, nodeId, version, focusHops, onNavigate, o
     }
   }
 
-  const title = detail?.qualifiedName.replace(/^#(block|section):/, '') ?? '…';
+  const title = detail ? displayName(detail) : '…';
+  const working = save.kind === 'saving' || Boolean(room?.saving);
   return (
     <aside className="inspector" aria-label="Snippet inspector">
+      {children}
       <header className="inspector-head">
         <div className="inspector-title">
-          {detail && <span className={`kind k-${detail.kind}`}>{detail.kind}</span>}
-          <h2
-            title={`${title}: drag onto an agent pane to give it a task`}
-            className="draggable"
+          <span
+            className="grip draggable"
+            title="Drag onto an agent to give it a task"
             draggable={Boolean(detail)}
             onDragStart={(e) => detail && setSnippetDrag(e, { ids: [detail.id], labels: [title] })}
           >
-            ⠿ {title}
-          </h2>
+            <Icon name="grip" />
+          </span>
+          <h2 className="clip grow" title={title}>{title}</h2>
+          <button className="btn ghost small icon-only" onClick={onClose} aria-label="Close" title="Close (Esc)"><Icon name="close" /></button>
         </div>
-        <button className="btn ghost small" onClick={onClose} title="Close (Esc)">✕</button>
+        {detail && (
+          <div className="inspector-meta">
+            <span className={`kind k-${detail.kind}`}>{detail.kind}</span>
+            <span className="path-end meta mono"><bdi>{detail.file}:{detail.startLine + 1}–{detail.endLine + 1}</bdi></span>
+          </div>
+        )}
       </header>
-      {detail && (
-        <div className="inspector-meta mono small muted">
-          {detail.file}:{detail.startLine + 1}–{detail.endLine + 1} · {detail.lang}
+      <div className="inspector-actions">
+        {canGive && (
+          <button className="btn small" disabled={!detail} onClick={() => setGiving(true)} title="Make a task about this snippet">
+            <Icon name="send" size={14} /> Give to agent
+          </button>
+        )}
+        <button className={`btn small ${focusHops ? 'on' : 'ghost'}`} aria-pressed={focusHops !== null} onClick={() => onFocus(focusHops ? null : 1)} title="Show only this snippet and what it is linked to (F)">
+          <Icon name="target" size={14} /> Focus
+        </button>
+        {focusHops !== null && (
+          <div className="segmented" role="radiogroup" aria-label="How far from this snippet">
+            {[1, 2, 3].map((h) => (
+              <button key={h} role="radio" aria-checked={focusHops === h} aria-label={`${h} ${h === 1 ? 'step' : 'steps'} away`} title={`${h} ${h === 1 ? 'step' : 'steps'} away`} onClick={() => onFocus(h)}>{h}</button>
+            ))}
+          </div>
+        )}
+        <span className="grow" />
+        <span className="small" role="status">
+          {working ? <span className="muted">Saving…</span>
+            : save.kind === 'saved' && !dirty ? <span className="ok">Saved</span>
+            : dirty ? <span className="warn-text">Unsaved</span>
+            : room?.lastSave && room.lastSave.by !== useTeam.getState().me?.name ? <span className="meta">Saved by {room.lastSave.by}, {new Date(room.lastSave.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+            : null}
+        </span>
+        {dirty && !confirmDiscard && <button className="btn ghost small" disabled={working} onClick={() => void discard()}>Discard</button>}
+        {(dirty || working) && (
+          <button className="btn primary small" disabled={!dirty || working || Boolean(room?.stale) || Boolean(room?.gone)} title="Save (Ctrl+S)" onClick={() => void doSave()}>Save</button>
+        )}
+      </div>
+      {confirmDiscard && (
+        <div className="notice warn" role="alert">
+          <Icon name="alert" />
+          <span className="grow">This throws away everyone's unsaved edits here.</span>
+          <button className="btn danger small" onClick={() => void discard()}>Discard for all</button>
+          <button className="btn ghost small" onClick={() => setConfirmDiscard(false)}>Keep</button>
+        </div>
+      )}
+      {save.kind === 'error' && (
+        <div className="notice bad" role="alert">
+          <Icon name="alert" />
+          <span className="grow">{save.text}</span>
+          {save.conflict && <button className="btn small" onClick={() => void discard()}>Load the file's code</button>}
         </div>
       )}
       {people.length > 0 && (
-        <div className="also-here small">
+        <div className="also-here">
           <span className="muted">Editing together:</span>
           {people.map((p) => (
-            <span key={p.userId} className="chip" style={{ borderColor: p.color }}>
-              <i style={{ background: p.color }} />
+            <span key={p.userId} className="chip">
+              <i className="swatch" style={{ background: p.color }} />
               {p.name}
               {room?.editors.includes(p.userId) ? ' (typing)' : ''}
             </span>
           ))}
-          <span className="muted">Changes appear live for everyone here; anyone can save.</span>
         </div>
       )}
       {room?.stale && (
-        <p className="warn-text small pad">
-          The file changed on disk while there were unsaved edits here, so saving is blocked. Copy what you need, then Discard to load the new code.
-        </p>
+        <div className="notice warn">
+          <Icon name="alert" />
+          <span>The file changed on disk while there were unsaved edits here, so saving is blocked. Copy what you need, then Discard to load the new code.</span>
+        </div>
       )}
       {lost !== null && (
-        <p className="warn-text small pad">
-          CIC restarted and your unsaved edits to this snippet were not saved.{' '}
+        <div className="notice warn">
+          <Icon name="alert" />
+          <span className="grow">CIC restarted before your edits to this snippet were saved.</span>
           <button
-            className="link"
+            className="btn small"
             onClick={() => {
               shared.current?.restore(lost);
               setLost(null);
             }}
           >
-            Restore my edits
-          </button>{' '}
-          <button className="link" onClick={() => setLost(null)}>
-            Dismiss
+            Restore them
           </button>
-        </p>
-      )}
-      {room?.gone && <p className="warn-text small pad">This snippet no longer exists in its file (it was removed or renamed elsewhere).</p>}
-      <div className="inspector-actions">
-        <button className={`btn small ${focusHops ? 'primary' : ''}`} onClick={() => onFocus(focusHops ? null : 1)} title="Show only this snippet and its neighbours (F)">
-          Focus
-        </button>
-        {focusHops !== null && (
-          <span className="row small">
-            hops
-            {[1, 2, 3].map((h) => (
-              <button key={h} className={`btn ghost small ${focusHops === h ? 'on' : ''}`} onClick={() => onFocus(h)}>{h}</button>
-            ))}
-          </span>
-        )}
-        <span className="grow" />
-        <span className="muted small">Shift+click another node to trace a path</span>
-      </div>
-      {error && <p className="error small pad">{error}</p>}
-      <div className="editor-host" ref={host} />
-      <div className="editor-bar small">
-        {(save.kind === 'saving' || room?.saving) && <span className="muted">Saving…</span>}
-        {save.kind === 'saved' && !dirty && !room?.saving && <span className="ok">Saved and re-indexed</span>}
-        {save.kind === 'error' && (
-          <span className="error">
-            {save.text} {save.conflict && <button className="link" onClick={() => void discard()}>Load the file's code</button>}
-          </span>
-        )}
-        {save.kind === 'idle' && !room?.saving && dirty && <span className="muted">Unsaved changes</span>}
-        {save.kind === 'idle' && !dirty && room?.lastSave && room.lastSave.by !== useTeam.getState().me?.name && (
-          <span className="muted">Saved by {room.lastSave.by} at {new Date(room.lastSave.at).toLocaleTimeString()}</span>
-        )}
-        <span className="grow" />
-        {confirmDiscard ? (
-          <>
-            <span className="warn-text">Discard everyone's unsaved edits?</span>
-            <button className="btn danger small" onClick={() => void discard()}>Discard for all</button>
-            <button className="btn ghost small" onClick={() => setConfirmDiscard(false)}>Keep</button>
-          </>
-        ) : (
-          <button className="btn ghost small" disabled={!dirty} onClick={() => void discard()}>Discard</button>
-        )}
-        <button
-          className="btn primary small"
-          disabled={!dirty || save.kind === 'saving' || Boolean(room?.saving) || Boolean(room?.stale) || Boolean(room?.gone)}
-          onClick={() => void doSave()}
-        >
-          Save (Ctrl+S)
-        </button>
-      </div>
-      {detail && (
-        <div className="inspector-links">
-          <LinkList title="Uses" links={detail.outgoing} onNavigate={onNavigate} />
-          <LinkList title="Used by" links={detail.incoming} onNavigate={onNavigate} />
+          <button className="btn ghost small" onClick={() => setLost(null)}>Dismiss</button>
         </div>
       )}
+      {room?.gone && (
+        <div className="notice warn"><Icon name="alert" /><span>This snippet is no longer in its file: it was removed or renamed elsewhere.</span></div>
+      )}
+      {error && <div className="notice bad" role="alert"><Icon name="alert" /><span>{error}</span></div>}
+      <div className="editor-host" ref={host} />
+      {detail && (
+        <div className="inspector-links">
+          <div className="segmented" role="tablist" aria-label="Links">
+            <button role="tab" aria-selected={direction === 'incoming'} onClick={() => setDirection('incoming')}>Used by <span className="n">{neighbours(detail.incoming)}</span></button>
+            <button role="tab" aria-selected={direction === 'outgoing'} onClick={() => setDirection('outgoing')}>Uses <span className="n">{neighbours(detail.outgoing)}</span></button>
+          </div>
+          <LinkList
+            links={detail[direction]}
+            empty={direction === 'incoming' ? 'Nothing in this project uses it. It may still be used from outside.' : 'It uses nothing else in this project.'}
+            onNavigate={onNavigate}
+          />
+        </div>
+      )}
+      {giving && detail && <TaskDialog pane={null} snippets={{ ids: [detail.id], labels: [title] }} onClose={() => setGiving(false)} />}
     </aside>
-  );
-}
-
-function LinkList({ title, links, onNavigate }: { title: string; links: SnippetDetail['outgoing']; onNavigate: (id: string) => void }) {
-  return (
-    <div className="link-list">
-      <h3>{title} <span className="muted">({links.length})</span></h3>
-      {links.length === 0 && <p className="muted small">none</p>}
-      <ul>
-        {links.map((l) => (
-          <li key={`${l.kind}-${l.snippet.id}`}>
-            <button className="link-row" onClick={() => onNavigate(l.snippet.id)}>
-              <span className="edge-kind">{l.kind}</span>
-              <span>{l.snippet.qualifiedName.replace(/^#(block|section):/, '')}</span>
-              <span className="mono muted small">{l.snippet.file}</span>
-            </button>
-          </li>
-        ))}
-      </ul>
-    </div>
   );
 }

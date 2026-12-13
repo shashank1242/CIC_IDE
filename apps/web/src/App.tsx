@@ -24,7 +24,7 @@ export function App() {
       .catch(() => useApp.getState().setAuth('signed-out'));
   }, []);
 
-  if (auth === 'checking') return <div className="center muted">Connecting to CIC daemon…</div>;
+  if (auth === 'checking') return <div className="center muted" role="status">Connecting to CIC…</div>;
   if (auth === 'signed-out') return <SignIn />;
   return currentProjectId ? <Shell /> : <StartScreen />;
 }

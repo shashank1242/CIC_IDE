@@ -2,47 +2,66 @@ import { useEffect, useMemo, useState } from 'react';
 import type { CheckRun, Finding, Pane, Review, Task, VerificationState } from '@cic/protocol';
 import { connection, message, useApp } from '../store';
 import { useAgents } from '../agents/store';
+import { TASK_RING } from '../agents/TaskBoard';
+import { Icon, Ring, type RingState } from '../ui/Icon';
+import { Menu } from '../ui/Menu';
 import { DiffView } from './DiffView';
 import { ShipPanel } from './ShipPanel';
 
-const STATE_LABEL: Record<VerificationState, { text: string; cls: string; hint: string }> = {
-  verified: { text: 'Verified', cls: 'ok', hint: 'Checks passed on exactly this code' },
-  checks_altered: { text: 'Passed, but checks changed', cls: 'warn', hint: 'The checks passed, but this change also altered the tests or how they run. A person has to approve it.' },
-  failed: { text: 'Checks failed', cls: 'bad', hint: 'The latest checks on this code failed' },
-  checked_then_edited: { text: 'Edited after checks', cls: 'warn', hint: 'Checks ran, then the code changed again: re-run them' },
-  never_checked: { text: 'Never checked', cls: 'warn', hint: 'No checks have run on this code' },
-  no_changes: { text: 'No changes', cls: 'muted', hint: 'Nothing changed yet' },
+const STATE_LABEL: Record<VerificationState, { text: string; cls: string; ring: RingState; hint: string }> = {
+  verified: { text: 'Checks passed', cls: 'ok', ring: 'full', hint: 'On exactly this code.' },
+  checks_altered: { text: 'Passed, but the checks changed', cls: 'warn', ring: 'stale', hint: 'This change also altered the tests or how they run, so a person has to approve it.' },
+  failed: { text: 'Checks failed', cls: 'bad', ring: 'failed', hint: 'The latest run on this code failed.' },
+  checked_then_edited: { text: 'Edited after the checks', cls: 'warn', ring: 'stale', hint: 'The code changed since the last run. Run the checks again.' },
+  never_checked: { text: 'Never checked', cls: 'warn', ring: 'empty', hint: 'No checks have run on this code.' },
+  no_changes: { text: 'No changes', cls: 'muted', ring: 'off', hint: 'Nothing differs from where the work started.' },
 };
+
+const ATTENTION: Record<string, string> = { careful: 'Read carefully', read: 'Read', skim: 'Skim' };
 
 const SEVERITY_ORDER = { blocker: 0, major: 1, minor: 2, info: 3 } as const;
 
-/** Reports: per-task review of agent work (diff, smells, checks, verifier/reviewer findings, history). */
-export function ReportsPage({ projectId, onOpenSnippet }: { projectId: string; onOpenSnippet: (id: string) => void }) {
+/** Reports: what each agent changed, whether it is proven, and shipping it. */
+export function ReportsPage({ projectId }: { projectId: string }) {
   const tasks = useAgents((s) => s.tasks);
   const panes = useAgents((s) => s.panes);
   const reports = useAgents((s) => s.reports);
-  const workers = useMemo(() => panes.filter((p) => p.role === 'worker'), [panes]);
-  const [paneId, setPaneId] = useState<string | null>(null);
-
+  const workers = useMemo(() => panes.filter((p) => p.role === 'worker').reverse(), [panes]);
+  const reviewing = useAgents((s) => s.reviewing);
+  const dock = useApp((s) => s.dock);
+  const taskOf = (id: string) => tasks.filter((x) => x.paneId === id).at(-1);
+  // What was asked for, else work waiting for a review, else the newest.
+  const paneId = (workers.find((p) => p.id === reviewing) ?? workers.find((p) => taskOf(p.id)?.status === 'verifying') ?? workers[0])?.id ?? null;
+  // Keep showing the same work when another task changes state underneath.
   useEffect(() => {
-    if (!paneId && workers.length) setPaneId(workers.at(-1)!.id);
-  }, [workers, paneId]);
+    if (paneId && paneId !== reviewing) useAgents.setState({ reviewing: paneId });
+  }, [paneId, reviewing]);
 
+  if (workers.length === 0) {
+    return (
+      <div className="empty">
+        <h1>Nothing to review yet</h1>
+        <p>When an agent changes code, its work lands here: what changed, what to look at closely, and whether the checks passed on exactly that code.</p>
+        <p>Nothing ships until you approve it.</p>
+        {!dock && <button className="btn" onClick={() => useApp.getState().setDock(true)}>Show agents</button>}
+      </div>
+    );
+  }
   return (
     <div className="reports">
       <aside className="reports-side">
         <h2>Work to review</h2>
-        {workers.length === 0 && <p className="muted small">Agent panes appear here once they start working.</p>}
         <ul>
           {workers.map((p) => {
-            const t = tasks.filter((x) => x.paneId === p.id).at(-1);
-            const r = reports.filter((x) => x.paneId === p.id);
+            const t = taskOf(p.id);
+            const latest = reports.find((x) => x.paneId === p.id);
             return (
               <li key={p.id}>
-                <button className={`review-item ${p.id === paneId ? 'on' : ''}`} onClick={() => setPaneId(p.id)}>
-                  <span className="pane-chip"><i style={{ background: p.color }} />{p.title}</span>
-                  <span className="muted small">{t ? `T-${t.number} ${t.title} · ${t.status}` : 'no task'}</span>
-                  {r.length > 0 && <span className="small">{r.length} report{r.length === 1 ? '' : 's'} · latest: {r[0]!.verdict.replace('_', ' ')}</span>}
+                <button className="review-item" aria-current={p.id === paneId} onClick={() => useAgents.setState({ reviewing: p.id })}>
+                  <Ring state={t ? TASK_RING[t.status] : 'off'} size={14} />
+                  <span className="clip">{p.title}</span>
+                  <span className="meta">{t ? <>T-{t.number} {t.title}</> : 'No task'}</span>
+                  {latest && <span className="meta">{latest.kind}: {latest.verdict.replace(/_/g, ' ')}</span>}
                 </button>
               </li>
             );
@@ -50,11 +69,13 @@ export function ReportsPage({ projectId, onOpenSnippet }: { projectId: string; o
         </ul>
         <ProjectChecks projectId={projectId} />
       </aside>
-      <section className="reports-main">
-        {paneId ? <ReviewPanel key={paneId} paneId={paneId} onOpenSnippet={onOpenSnippet} /> : <div className="center muted">Pick an agent&apos;s work to review.</div>}
-      </section>
+      <section className="reports-main">{paneId && <ReviewPanel key={paneId} paneId={paneId} />}</section>
     </div>
   );
+}
+
+function runChecks(projectId: string, paneId: string | null) {
+  void connection.request('checks.run', { projectId, paneId }).catch((e) => useApp.getState().setError(message(e)));
 }
 
 function ProjectChecks({ projectId }: { projectId: string }) {
@@ -62,20 +83,17 @@ function ProjectChecks({ projectId }: { projectId: string }) {
   const trusted = useApp((s) => s.projects.find((p) => p.id === projectId)?.trusted ?? false);
   return (
     <div className="project-checks">
-      <h3>Main checkout</h3>
-      <button
-        className="btn small"
-        disabled={!trusted || run?.status === 'running'}
-        onClick={() => void connection.request('checks.run', { projectId, paneId: null }).catch((e) => useApp.getState().setError(message(e)))}
-      >
-        {run?.status === 'running' ? 'Running…' : 'Run checks'}
+      <h3>Your own checkout</h3>
+      <button className="btn small" disabled={!trusted || run?.status === 'running'} onClick={() => runChecks(projectId, null)}>
+        <Icon name="play" size={14} /> {run?.status === 'running' ? 'Running…' : 'Run checks'}
       </button>
       {run && <RunSummary run={run} />}
     </div>
   );
 }
 
-function ReviewPanel({ paneId, onOpenSnippet }: { paneId: string; onOpenSnippet: (id: string) => void }) {
+function ReviewPanel({ paneId }: { paneId: string }) {
+  const onOpenSnippet = useApp.getState().showSnippet;
   const pane = useAgents((s) => s.panes.find((p) => p.id === paneId)) as Pane | undefined;
   const task = useAgents((s) => s.tasks.filter((t) => t.paneId === paneId).at(-1)) as Task | undefined;
   const profiles = useAgents((s) => s.profiles);
@@ -106,84 +124,106 @@ function ReviewPanel({ paneId, onOpenSnippet }: { paneId: string; onOpenSnippet:
   }, [paneId, runTick?.status, runTick?.id, snapTick, reportCount]);
 
   if (!pane) return null;
+  if (!review && !error) {
+    return <div className="skeleton" aria-label="Loading"><i style={{ width: '45%' }} /><i style={{ width: '25%' }} /><i style={{ width: '80%' }} /><i style={{ width: '65%' }} /></div>;
+  }
   const state = review ? STATE_LABEL[review.state] : null;
   const run: CheckRun | null = runTick ?? review?.lastRun ?? null;
 
+  const moved = task?.status === 'approved' && review && task.approvedSignature !== review.signature;
+  const canApprove = task && review && (task.status === 'verifying' || moved);
   return (
     <div className="review">
-      <header className="review-head">
-        <div>
-          <h2>{pane.title} {task && <span className="muted">· T-{task.number} {task.title}</span>}</h2>
-          <div className="mono muted small">{pane.branch ? `⎇ ${pane.branch}` : 'shared project folder'}</div>
-          {task?.status === 'approved' && review && task.approvedSignature !== review.signature && (
-            <p className="error small">The code changed after {task.approvedBy ?? 'someone'} approved it, so that approval no longer counts.</p>
-          )}
+      <header className="review-top">
+        <div className="review-title">
+          <h1 style={{ fontSize: 'var(--t-4)' }}>{task ? task.title : pane.title}</h1>
+          <div className="meta">
+            {task && <span>T-{task.number}</span>}
+            <span className="pane-chip"><i className="swatch" style={{ background: pane.color }} />{pane.title}</span>
+            <span className="row" style={{ gap: 4 }}><Icon name={pane.branch ? 'branch' : 'folder'} size={12} /><span className="mono">{pane.branch ?? 'your project folder'}</span></span>
+            {task?.status === 'approved' && !moved && <span className="ok">Approved by {task.approvedBy ?? 'someone'}</span>}
+            {task?.status === 'shipped' && <span className="ok">Shipped</span>}
+          </div>
         </div>
-        {state && (
-          <span className={`state-badge ${state.cls}`} title={state.hint}>{state.text}</span>
-        )}
-      </header>
-      {review?.evidence && <p className="evidence mono small">&gt; {review.evidence}</p>}
-      {error && <p className="error small">{error}</p>}
-
-      <div className="review-actions">
-        <button
-          className="btn small"
-          disabled={run?.status === 'running'}
-          onClick={() => void connection.request('checks.run', { projectId: pane.projectId, paneId }).catch((e) => useApp.getState().setError(message(e)))}
-        >
-          {run?.status === 'running' ? 'Checks running…' : 'Run checks'}
-        </button>
-        {task && verifiers.map((v) => (
-          <span key={v.id} className="row">
-            <button className="btn small" onClick={() => void startReviewer(task.id, 'verifier', v.id)}>Verify with {v.label}</button>
-            <button className="btn ghost small" onClick={() => void startReviewer(task.id, 'reviewer', v.id)}>Review with {v.label}</button>
-          </span>
-        ))}
-        {task && review && (task.status === 'verifying' || (task.status === 'approved' && task.approvedSignature !== review.signature)) && (
-          <button
-            className="btn primary small"
-            title="Approves exactly the code shown here. If it changes, it needs approving again."
-            onClick={() => void useAgents.getState().setTaskStatus(task.id, 'approved', review.signature)}
-          >
-            {task.status === 'approved' ? 'Approve the new version' : 'Approve'}
+        <div className="review-actions">
+          {state && <span className={`state ${state.cls}`}><Ring state={state.ring} />{state.text}</span>}
+          {state && <span className="meta">{review?.evidence && review.state === 'verified' ? review.evidence : state.hint}</span>}
+          <span className="grow" />
+          <div className="row">
+          {task && verifiers.length > 0 && (
+            <Menu
+              label="Ask an agent"
+              className="btn small"
+              items={verifiers.flatMap((v) => [
+                { label: `Verify with ${v.label}`, hint: 'Does it do what was asked?', onSelect: () => void startReviewer(task.id, 'verifier', v.id) },
+                { label: `Review with ${v.label}`, hint: 'Is the code good?', onSelect: () => void startReviewer(task.id, 'reviewer', v.id) },
+              ])}
+            />
+          )}
+          <button className="btn small" disabled={run?.status === 'running'} onClick={() => runChecks(pane.projectId, paneId)}>
+            <Icon name="play" size={14} /> {run?.status === 'running' ? 'Running checks…' : 'Run checks'}
           </button>
-        )}
-      </div>
+          {canApprove && (
+            <button
+              className="btn primary small"
+              title="Approves exactly the code shown here. If it changes, it needs approving again."
+              onClick={() => void useAgents.getState().setTaskStatus(task.id, 'approved', review.signature)}
+            >
+              <Icon name="check" size={14} /> {moved ? 'Approve the new version' : 'Approve'}
+            </button>
+          )}
+          </div>
+        </div>
+        {moved && <div className="notice warn"><Icon name="alert" /><span>The code changed after {task.approvedBy ?? 'someone'} approved it, so that approval no longer counts.</span></div>}
+      </header>
+      {error && <div className="notice bad" role="alert"><Icon name="alert" /><span>{error}</span></div>}
 
       {review && review.smells.length > 0 && (
         <section className="review-section">
-          <h3>Smells <span className="muted">({review.smells.length})</span></h3>
+          <h3>Look at these first <span className="n">{review.smells.length}</span></h3>
           <ul className="smells">
             {review.smells.map((s, i) => (
-              <li key={i} className="small">
-                <span className="tag warn">{s.rule.replace(/_/g, ' ')}</span> {s.message} <span className="mono muted">{s.file}{s.line ? `:${s.line}` : ''}</span>
-                {s.snippetId && <button className="link" onClick={() => onOpenSnippet(s.snippetId!)}>show</button>}
+              <li key={i}>
+                <span className="tag warn">{s.rule.replace(/_/g, ' ')}</span>
+                <span>
+                  {s.message}{' '}
+                  <button className="link mono" onClick={() => (s.snippetId ? onOpenSnippet(s.snippetId) : setFile(s.file))} title={s.snippetId ? 'Show on the map' : 'Show the change'}>
+                    {s.file}{s.line ? `:${s.line}` : ''}
+                  </button>
+                </span>
               </li>
             ))}
           </ul>
         </section>
       )}
 
-      <div className="review-body">
-        <section className="review-files">
-          <h3>Changes <span className="muted">({review?.changes.length ?? 0})</span></h3>
-          {review?.changes.length === 0 && <p className="muted small">No changes yet.</p>}
-          <ul>
-            {review?.changes.map((c) => (
-              <li key={c.file}>
-                <button className={`file-row ${file === c.file ? 'on' : ''}`} onClick={() => setFile(c.file)}>
-                  <span className={`attention ${c.attention}`} title={`attention: ${c.attention}`} />
-                  <span className="mono small file-name">{c.file}</span>
-                  <span className="small"><span className="ok">+{c.additions}</span> <span className="bad">-{c.deletions}</span></span>
-                </button>
-              </li>
-            ))}
-          </ul>
-          <p className="hint">● careful &nbsp; ● read &nbsp; ● skim: based on how much depends on the changed snippets and on smells.</p>
-        </section>
-        <section className="review-diff">{file ? <DiffView paneId={paneId} file={file} version={version} /> : <div className="center muted small">Select a file</div>}</section>
-      </div>
+      {review && review.changes.length > 0 ? (
+        <div className="review-body">
+          <section className="review-files review-section" style={{ alignContent: 'start' }}>
+            <h3>Changed files <span className="n">{review.changes.length}</span></h3>
+            <ul>
+              {review.changes.map((c) => (
+                <li key={c.file}>
+                  <button className="file-row" aria-current={file === c.file} title={`${c.file}. ${ATTENTION[c.attention]}.`} onClick={() => setFile(c.file)}>
+                    <span className={`attention ${c.attention}`} />
+                    <span className="path-end mono"><bdi>{c.file}</bdi></span>
+                    <span className="counts"><span className="ok">+{c.additions}</span> <span className="bad">−{c.deletions}</span></span>
+                    <span className="sr">{ATTENTION[c.attention]}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <div className="attention-key meta" title="Based on how much depends on the changed code, and on what CIC noticed">
+              {(['careful', 'read', 'skim'] as const).filter((a) => review.changes.some((c) => c.attention === a)).map((a) => (
+                <span key={a}><i className={`attention ${a}`} />{ATTENTION[a]}</span>
+              ))}
+            </div>
+          </section>
+          <section className="review-diff" aria-label={`Changes in ${file ?? 'the selected file'}`}>{file && <DiffView paneId={paneId} file={file} version={version} />}</section>
+        </div>
+      ) : (
+        review && <p className="hint">This agent hasn't changed any files yet.</p>
+      )}
 
       {run && (
         <section className="review-section">
@@ -194,10 +234,10 @@ function ReviewPanel({ paneId, onOpenSnippet }: { paneId: string; onOpenSnippet:
 
       {review && review.reports.length > 0 && (
         <section className="review-section">
-          <h3>Agent reports</h3>
+          <h3>What other agents found</h3>
           {review.reports.map((r) => (
             <article key={r.id} className={`report verdict-${r.verdict}`}>
-              <div className="row small"><span className={`tag ${r.verdict === 'pass' ? 'ok' : 'bad'}`}>{r.kind}: {r.verdict.replace('_', ' ')}</span><span className="muted">{new Date(r.createdAt).toLocaleString()}</span></div>
+              <div className="row small"><span className={`tag ${r.verdict === 'pass' ? 'ok' : 'bad'}`}>{r.kind}: {r.verdict.replace(/_/g, ' ')}</span><span className="meta">{new Date(r.createdAt).toLocaleString()}</span></div>
               <p className="small">{r.summary}</p>
               <Findings findings={r.findings} onOpenSnippet={onOpenSnippet} />
             </article>
@@ -214,13 +254,15 @@ function ReviewPanel({ paneId, onOpenSnippet }: { paneId: string; onOpenSnippet:
 
       {review && review.snapshots.length > 0 && (
         <section className="review-section">
-          <h3>History <span className="muted">({review.snapshots.length} snapshots)</span></h3>
+          <h3>Earlier versions <span className="n">{review.snapshots.length}</span></h3>
           <ol className="timeline">
             {review.snapshots.map((s) => (
-              <li key={s.id} className="small">
-                <span className="mono muted">{new Date(s.at).toLocaleTimeString()}</span> {s.message} <span className="muted">· {s.files} files</span>
+              <li key={s.id}>
+                <span className="mono muted">{new Date(s.at).toLocaleTimeString()}</span>
+                <span>{s.message}</span>
+                <span className="meta">{s.files === 0 ? 'the first version saved' : `${s.files} ${s.files === 1 ? 'file' : 'files'}`}</span>
                 {file && (
-                  <button className="link" onClick={() => void restore(paneId, s.id, file)}>restore {file.split('/').pop()}</button>
+                  <button className="link" onClick={() => void restore(paneId, s.id, file)}>Restore {file.split('/').pop()}</button>
                 )}
                 <RestoreAll onConfirm={() => restore(paneId, s.id, null)} />
               </li>
@@ -243,11 +285,11 @@ async function startReviewer(taskId: string, role: 'verifier' | 'reviewer', agen
 
 function RestoreAll({ onConfirm }: { onConfirm: () => Promise<void> }) {
   const [asking, setAsking] = useState(false);
-  if (!asking) return <button className="link" onClick={() => setAsking(true)}>restore all…</button>;
+  if (!asking) return <button className="link" onClick={() => setAsking(true)}>Restore everything…</button>;
   return (
     <span className="confirm-inline">
-      Replace every file with this version? The current state is saved in the history first.{' '}
-      <button className="btn small" onClick={() => { setAsking(false); void onConfirm(); }}>Restore all</button>{' '}
+      Replace every file with this version? The current one is saved here first.{' '}
+      <button className="btn small" onClick={() => { setAsking(false); void onConfirm(); }}>Restore</button>
       <button className="btn ghost small" onClick={() => setAsking(false)}>Cancel</button>
     </span>
   );
@@ -264,27 +306,30 @@ async function restore(paneId: string, snapshotId: string, file: string | null) 
 function RunSummary({ run, onOpenSnippet }: { run: CheckRun; onOpenSnippet?: (id: string) => void }) {
   return (
     <div className="run">
-      <div className="small">
-        <span className={`tag ${run.status === 'passed' ? 'ok' : run.status === 'running' ? 'muted' : 'bad'}`}>{run.status}</span>{' '}
-        <span className="muted">{new Date(run.startedAt).toLocaleTimeString()}</span>
+      <div className="row small">
+        <span className={`tag ${run.status === 'passed' ? 'ok' : run.status === 'running' ? '' : 'bad'}`}>{run.status}</span>
+        <span className="meta">{new Date(run.startedAt).toLocaleTimeString()}</span>
       </div>
-      {run.note && <p className="small run-note">{run.note}</p>}
+      {run.note && <p className="small warn-text">{run.note}</p>}
       {run.results.map((r) => (
         <details key={r.name} className="check-result" open={r.exitCode !== 0 && run.status !== 'running'}>
-          <summary className="small">
-            <span className={r.exitCode === 0 ? 'ok' : 'bad'}>{r.timedOut ? 'timed out' : r.exitCode === 0 ? '✓' : `✗ exit ${r.exitCode}`}</span> {r.name}{' '}
-            <span className="mono muted">{r.command}</span> <span className="muted">{(r.durationMs / 1000).toFixed(1)}s</span>
+          <summary title={r.command}>
+            <Icon name="right" size={12} />
+            <Icon name={r.exitCode === 0 ? 'check' : 'close'} size={14} className={r.exitCode === 0 ? 'ok' : 'bad'} />
+            <span>{r.name}</span>
+            {r.timedOut ? <span className="bad">timed out</span> : r.exitCode !== 0 && <span className="bad">exit code {r.exitCode}</span>}
+            <span className="meta">{(r.durationMs / 1000).toFixed(1)} s</span>
           </summary>
           {r.locations.length > 0 && onOpenSnippet && (
             <div className="chips">
               {r.locations.map((l) => (
-                <button key={`${l.file}:${l.line}`} className="chip link-chip" disabled={!l.snippetId} onClick={() => l.snippetId && onOpenSnippet(l.snippetId)}>
+                <button key={`${l.file}:${l.line}`} className="chip mono" disabled={!l.snippetId} onClick={() => l.snippetId && onOpenSnippet(l.snippetId)}>
                   {l.file}:{l.line}
                 </button>
               ))}
             </div>
           )}
-          <pre className="check-output">{r.output.slice(-6000)}</pre>
+          <pre className="check-output" tabIndex={0}>{`> ${r.command}\n${r.output.slice(-6000)}`}</pre>
         </details>
       ))}
     </div>
@@ -297,13 +342,16 @@ function Findings({ findings, onOpenSnippet }: { findings: Finding[]; onOpenSnip
   return (
     <ul className="findings">
       {sorted.map((f, i) => (
-        <li key={i} className="small">
-          <span className={`tag sev-${f.severity}`}>{f.severity}</span> {f.message}{' '}
-          {(f.file || f.snippetId) && (
-            <button className="link" disabled={!f.snippetId} onClick={() => f.snippetId && onOpenSnippet(f.snippetId)}>
-              {f.file ? `${f.file}${f.line ? `:${f.line}` : ''}` : 'show'}
-            </button>
-          )}
+        <li key={i}>
+          <span className={`tag sev-${f.severity}`}>{f.severity}</span>
+          <span>
+            {f.message}{' '}
+            {(f.file || f.snippetId) && (
+              <button className="link mono" disabled={!f.snippetId} onClick={() => f.snippetId && onOpenSnippet(f.snippetId)}>
+                {f.file ? `${f.file}${f.line ? `:${f.line}` : ''}` : 'Show'}
+              </button>
+            )}
+          </span>
         </li>
       ))}
     </ul>

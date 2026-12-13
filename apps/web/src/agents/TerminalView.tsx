@@ -6,6 +6,8 @@ import { Topics } from '@cic/protocol';
 import { connection } from '../store';
 import { RpcFailure } from '../lib/connection';
 import { useTeam } from '../team/store';
+import { useAgents } from './store';
+import { isPassingBy, swallowQueries } from './quiet';
 
 /** One agent terminal: replays scrollback, streams output, forwards keystrokes and size. */
 export function TerminalView({ paneId, active, running }: { paneId: string; active: boolean; running: boolean }) {
@@ -28,8 +30,9 @@ export function TerminalView({ paneId, active, running }: { paneId: string; acti
       cursorBlink: true,
       scrollback: 10_000,
       allowProposedApi: false,
-      theme: { background: '#0a0c14', foreground: '#d8dcea', cursor: '#7aa2ff', selectionBackground: '#2a3460' },
+      theme: { background: '#08090d', foreground: '#e8eaf0', cursor: '#7cb0ff', selectionBackground: '#2b4468' },
     });
+    swallowQueries(t);
     const f = new FitAddon();
     t.loadAddon(f);
     t.open(host.current);
@@ -37,8 +40,9 @@ export function TerminalView({ paneId, active, running }: { paneId: string; acti
     fit.current = f;
 
     // Stream offsets make attach exact: write only output past what the scrollback already covers.
-    let written = -1; // stream offset written so far; -1 until scrollback arrives
-    const queued: { data: string; start: number }[] = [];
+    let written = -1; // stream offset written so far; -1 until the first scrollback arrives
+    let attaching = false;
+    let queued: { data: string; start: number }[] = [];
     const writeChunk = (c: { data: string; start: number }) => {
       const end = c.start + c.data.length;
       if (end <= written) return;
@@ -48,22 +52,39 @@ export function TerminalView({ paneId, active, running }: { paneId: string; acti
     const off = connection.on(Topics.paneOutput, (data) => {
       const d = data as { paneId: string; data: string; start: number };
       if (d.paneId !== paneId) return;
-      if (written >= 0) writeChunk(d);
+      if (written >= 0 && !attaching) writeChunk(d);
       else queued.push(d);
     });
-    connection.request('panes.attach', { paneId }).then(
-      ({ buffer, end }) => {
-        t.write(buffer);
-        written = end;
-        for (const q of queued) writeChunk(q);
-      },
-      () => {
-        written = 0;
-        for (const q of queued) writeChunk(q);
-      },
-    );
+    /** Catch up with the pane: at first, and again after the connection was lost. */
+    const attach = () => {
+      attaching = true;
+      queued = [];
+      connection
+        .request('panes.attach', { paneId })
+        .then(
+          ({ buffer, end }) => {
+            const start = end - buffer.length;
+            if (written < 0 || end < written || start > written) {
+              // First time, the pane started over, or we missed more than it still remembers: redraw it all.
+              if (written >= 0) t.reset();
+              t.write(buffer);
+              written = end;
+            } else writeChunk({ data: buffer, start });
+          },
+          () => {
+            if (written < 0) written = 0;
+          },
+        )
+        .finally(() => {
+          attaching = false;
+          for (const q of queued) writeChunk(q);
+          queued = [];
+        });
+    };
+    attach();
+    const offStatus = connection.onStatus((st) => st === 'open' && attach());
     const input = t.onData((data) => {
-      if (lockedRef.current) return;
+      if (lockedRef.current || isPassingBy(data)) return;
       void connection.request('panes.input', { paneId, data }).catch((err) => {
         // Lost a race for the pane: the lock bar shows who has it.
         if (err instanceof RpcFailure && err.code === 'pane_in_use') void useTeam.getState().load().catch(() => undefined);
@@ -86,6 +107,7 @@ export function TerminalView({ paneId, active, running }: { paneId: string; acti
     observer.observe(host.current);
     return () => {
       off();
+      offStatus();
       input.dispose();
       resize.dispose();
       observer.disconnect();
@@ -99,6 +121,7 @@ export function TerminalView({ paneId, active, running }: { paneId: string; acti
     if (term.current) term.current.options.disableStdin = lockedByOther;
   }, [lockedByOther]);
 
+  const wanted = useAgents((s) => s.focusPane === paneId);
   useEffect(() => {
     if (!active) return;
     requestAnimationFrame(() => {
@@ -107,9 +130,12 @@ export function TerminalView({ paneId, active, running }: { paneId: string; acti
       } catch {
         // hidden
       }
-      if (running) term.current?.focus();
+      if (running && wanted) {
+        term.current?.focus();
+        useAgents.setState({ focusPane: null });
+      }
     });
-  }, [active, running]);
+  }, [active, running, wanted]);
 
   return <div className="terminal-host" ref={host} style={{ display: active ? 'block' : 'none' }} />;
 }

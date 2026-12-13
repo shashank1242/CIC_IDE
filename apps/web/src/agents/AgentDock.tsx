@@ -1,6 +1,9 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Pane, Project } from '@cic/protocol';
-import { connection, useApp } from '../store';
+import { connection } from '../store';
+import { Dialog } from '../ui/Dialog';
+import { Icon } from '../ui/Icon';
+import { TaskDialog } from './TaskDialog';
 import { useTeam } from '../team/store';
 import { TerminalView } from './TerminalView';
 import { readSnippetDrag, SNIPPET_DRAG_TYPE, useAgents, wireAgentEvents, type DraggedSnippets } from './store';
@@ -17,38 +20,59 @@ export function AgentDock({ project }: { project: Project }) {
     void useAgents.getState().load(project.id);
   }, [project.id]);
 
+  const tabs = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    tabs.current?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [activePane, panes.length]);
+
   const active = panes.find((p) => p.id === activePane) ?? null;
   const task = active ? tasks.find((t) => t.paneId === active.id && (t.status === 'working' || t.status === 'queued')) : undefined;
 
   if (!project.trusted) {
     return (
       <div className="dock-empty">
-        <p className="muted small">Agents can run commands and edit code, so they only start in trusted projects.</p>
-        <p className="muted small">Use “Review &amp; trust…” above to enable them.</p>
+        <h2>Agents are off here</h2>
+        <p>An agent can run commands and edit code, so CIC only starts one in a project you trust.</p>
+        <p>Use “Review and trust” at the top to turn them on.</p>
       </div>
     );
   }
 
+  /** Arrow keys move between tabs, as in any tab list. */
+  function onTabKey(e: React.KeyboardEvent) {
+    const i = panes.findIndex((p) => p.id === activePane);
+    const to = e.key === 'ArrowRight' ? i + 1 : e.key === 'ArrowLeft' ? i - 1 : null;
+    const next = to === null ? null : panes[(to + panes.length) % panes.length];
+    if (!next) return;
+    e.preventDefault();
+    useAgents.setState({ activePane: next.id });
+    tabs.current?.querySelector<HTMLElement>(`[data-pane="${next.id}"]`)?.focus();
+  }
+
   return (
     <div className="agent-dock">
-      <div className="pane-tabs" role="tablist">
-        {panes.map((p) => (
-          <button
-            key={p.id}
-            role="tab"
-            aria-selected={p.id === activePane}
-            className={`pane-tab ${p.id === activePane ? 'on' : ''} ${p.status}`}
-            onClick={() => useAgents.getState().setActive(p.id)}
-            title={`${p.title} · ${p.agent} · ${p.status}${p.branch ? ` · ${p.branch}` : ''}`}
-          >
-            <i style={{ background: p.color }} />
-            {p.title}
-            {p.status === 'exited' && <span className="muted"> (stopped)</span>}
-            <AttentionBadge paneId={p.id} />
-            <LockBadge paneId={p.id} />
-          </button>
-        ))}
-        <button className="pane-tab add" onClick={() => setLauncher((v) => !v)} title="Start an agent">＋ Agent</button>
+      <div className="pane-tabs">
+        <div role="tablist" aria-label="Agents" ref={tabs} onKeyDown={onTabKey}>
+          {panes.map((p) => (
+            <button
+              key={p.id}
+              role="tab"
+              data-pane={p.id}
+              aria-selected={p.id === activePane}
+              tabIndex={p.id === activePane ? 0 : -1}
+              className="pane-tab"
+              onClick={() => useAgents.getState().setActive(p.id)}
+              title={`${p.title}, ${p.agent}${p.branch ? `, on ${p.branch}` : ''}`}
+            >
+              <i className="swatch" style={p.status === 'exited' ? { background: 'none', boxShadow: `inset 0 0 0 1.5px ${p.color}` } : { background: p.color }} />
+              {p.title}
+              {p.status === 'exited' && <span className="meta">stopped</span>}
+              <AttentionBadge paneId={p.id} />
+              <LockBadge paneId={p.id} />
+            </button>
+          ))}
+        </div>
+        <button className="btn ghost small" aria-expanded={launcher} onClick={() => setLauncher((v) => !v)} title="Start another agent"><Icon name="plus" size={14} /> New agent</button>
       </div>
 
       {launcher && <Launcher profiles={profiles} onDone={() => setLauncher(false)} />}
@@ -73,34 +97,36 @@ export function AgentDock({ project }: { project: Project }) {
       >
         {panes.length === 0 && !launcher && (
           <div className="dock-empty">
-            <p>No agents yet.</p>
+            <h2>Put an agent to work</h2>
+            <p>Claude Code, Codex and others run here in real terminals. Each one gets its own copy and branch of the project, so several can work at once without touching your files.</p>
             <button className="btn primary" onClick={() => setLauncher(true)}>Start an agent</button>
-            <p className="muted small">Each agent works in its own git worktree and branch, so several can work in parallel.</p>
+            <p className="hint">Once one is running, drag snippets onto it from the map to give it a task.</p>
           </div>
         )}
         {panes.map((p) => (
           <TerminalView key={`${p.id}:${p.launches}`} paneId={p.id} active={p.id === activePane} running={p.status === 'running'} />
         ))}
-        {dropTarget && <div className="drop-hint">Drop to give these snippets to {active?.title}</div>}
+        {dropTarget && <div className="drop-hint">Drop to give {active?.title} a task about this</div>}
         {active?.status === 'running' && <PaneLockBar paneId={active.id} />}
       </div>
 
       {active && <PaneNoticeBar pane={active} />}
 
       {active && (
-        <div className="pane-foot small">
+        <div className="pane-foot">
           <div className="pane-meta">
-            <span className="mono muted" title={active.cwd}>{active.branch ? `⎇ ${active.branch}` : active.isolated ? 'own copy of the work under review' : 'shared project folder'}</span>
-            {task && <span className="pane-task">T-{task.number} {task.title}</span>}
-            {active.intent && <span className="pane-intent" title="Declared with cic_intent">“{active.intent}”</span>}
+            {task && <span className="clip" title={task.title}><span className="muted">T-{task.number}</span> {task.title}</span>}
+            <span className="row meta" title={active.cwd}>
+              <Icon name={active.branch ? 'branch' : 'folder'} size={12} />
+              <span className="clip">{active.branch ?? (active.isolated ? 'Its own copy of the work under review' : 'Your project folder, shared')}</span>
+            </span>
+            {active.intent && <span className="meta clip" title={active.intent}>Doing now: {active.intent}</span>}
           </div>
-          <div className="row">
-            {active.status === 'running' ? (
-              <button className="btn ghost small" onClick={() => void useAgents.getState().closePane(active.id)}>Stop</button>
-            ) : (
-              <StoppedActions key={active.id} pane={active} canResume={profiles.find((p) => p.id === active.agent)?.resume ?? false} />
-            )}
-          </div>
+          {active.status === 'running' ? (
+            <button className="btn ghost small" title="Stop this agent. Its work is kept." onClick={() => void useAgents.getState().closePane(active.id)}>Stop</button>
+          ) : (
+            <StoppedActions key={active.id} pane={active} canResume={profiles.find((p) => p.id === active.agent)?.resume ?? false} />
+          )}
         </div>
       )}
 
@@ -131,21 +157,17 @@ function StoppedActions({ pane, canResume }: { pane: Pane; canResume: boolean })
       >
         {canResume ? 'Start fresh' : 'Start again'}
       </button>
-      <button className="btn ghost small danger" disabled={busy} onClick={() => act(async () => setWarning(await discardPane(pane.id)))}>
-        Discard{pane.branch ? ' worktree' : ''}
+      <button className="btn ghost small danger" disabled={busy} title="Remove this agent and its copy of the project" onClick={() => act(async () => setWarning(await discardPane(pane.id)))}>
+        Discard
       </button>
       {warning && (
-        <div className="modal-backdrop" onClick={() => setWarning(null)}>
-          <div className="modal confirm" role="alertdialog" aria-label="Discard unmerged work" onClick={(e) => e.stopPropagation()}>
-            <h2>Delete this work?</h2>
-            <p>{warning}</p>
-            <div className="row">
-              <span className="grow" />
-              <button className="btn" autoFocus onClick={() => setWarning(null)}>Keep it</button>
-              <button className="btn danger" onClick={() => { setWarning(null); act(() => discardPane(pane.id, true)); }}>Delete for good</button>
-            </div>
+        <Dialog title="Delete this work?" alert onClose={() => setWarning(null)}>
+          <p>{warning}</p>
+          <div className="dialog-foot">
+            <button className="btn" data-autofocus onClick={() => setWarning(null)}>Keep it</button>
+            <button className="btn danger" onClick={() => { setWarning(null); act(() => discardPane(pane.id, true)); }}>Delete for good</button>
           </div>
-        </div>
+        </Dialog>
       )}
     </>
   );
@@ -167,6 +189,7 @@ function PaneNoticeBar({ pane }: { pane: Pane }) {
     <>
       {delivery && pane.status === 'running' && (
         <div className={`pane-notice ${delivery.reason === 'question' || delivery.reason === 'unsure' ? 'attention' : ''}`} role="status">
+          <Icon name={delivery.reason === 'question' || delivery.reason === 'unsure' ? 'alert' : 'send'} />
           <span className="grow">{DELIVERY_TEXT[delivery.reason]}</span>
           {delivery.reason === 'unsure' && (
             <button className="btn small" onClick={() => void connection.request('panes.deliverNow', { paneId: pane.id }).catch(() => undefined)}>Yes, send now</button>
@@ -174,7 +197,7 @@ function PaneNoticeBar({ pane }: { pane: Pane }) {
         </div>
       )}
       {setup?.state === 'running' && (
-        <div className="pane-notice" role="status">Installing this worktree&apos;s dependencies (<span className="mono">{setup.command}</span>)…</div>
+        <div className="pane-notice" role="status"><span>Installing dependencies for this copy (<span className="mono">{setup.command}</span>)…</span></div>
       )}
       {setup?.state === 'failed' && (
         <details className="pane-notice attention">
@@ -202,85 +225,33 @@ function Launcher({ profiles, onDone }: { profiles: ReturnType<typeof useAgents.
   }
 
   return (
-    <form className="launcher" onSubmit={submit}>
-      <div className="launcher-agents">
-        {profiles.map((p) => (
-          <label key={p.id} className={`agent-choice ${agent === p.id ? 'on' : ''} ${p.command ? '' : 'missing'}`}>
+    <form className="launcher" onSubmit={submit} onKeyDown={(e) => e.key === 'Escape' && (e.stopPropagation(), onDone())}>
+      <fieldset>
+        <legend>Which agent?</legend>
+        {/* Installed ones first: the rest only show what else would work. */}
+        {[...profiles].sort((a, b) => Number(Boolean(b.command)) - Number(Boolean(a.command))).map((p) => (
+          <label key={p.id} className={`agent-choice ${p.command ? '' : 'missing'}`}>
             <input type="radio" name="agent" value={p.id} checked={agent === p.id} disabled={!p.command} onChange={() => setAgent(p.id)} />
             <span>{p.label}</span>
-            {!p.command && <span className="muted small">not installed</span>}
-            {p.command && p.cicTools && <span className="badge ok-badge">CIC tools</span>}
+            {!p.command ? <span className="meta">not installed</span> : p.cicTools && <span className="tag ok" title="It can read the map, take tasks and report back">CIC tools</span>}
           </label>
         ))}
-      </div>
+      </fieldset>
       {chosen?.note && <p className="hint">{chosen.note}</p>}
-      <input className="input" placeholder="Name (optional), e.g. Parser refactor" value={title} onChange={(e) => setTitle(e.target.value)} />
-      <label className="check small">
-        <input type="checkbox" checked={isolate} onChange={(e) => setIsolate(e.target.checked)} />
-        Own git worktree and branch (recommended; needs a git repo)
+      <label className="field">
+        <span className="label">Name (optional)</span>
+        <input className="input" placeholder="e.g. Parser refactor" maxLength={60} value={title} onChange={(e) => setTitle(e.target.value)} />
       </label>
-      <div className="row">
-        <span className="grow" />
-        <button type="button" className="btn ghost small" onClick={onDone}>Cancel</button>
-        <button className="btn primary small" disabled={busy || !chosen?.command}>{busy ? 'Starting…' : 'Start'}</button>
+      <label className="check">
+        <input type="checkbox" checked={isolate} onChange={(e) => setIsolate(e.target.checked)} />
+        Work in its own copy and branch (recommended, needs git)
+      </label>
+      <div className="dialog-foot">
+        <button type="button" className="btn ghost" onClick={onDone}>Cancel</button>
+        <button className="btn primary" disabled={busy || !chosen?.command}>{busy ? 'Starting…' : 'Start'}</button>
       </div>
     </form>
   );
-}
-
-/** Turn dropped snippets into a task for a pane. */
-export function TaskDialog({ pane, snippets, onClose }: { pane: Pane | null; snippets: DraggedSnippets; onClose: () => void }) {
-  // Select the stable array and derive from it: a selector returning a new array every
-  // time makes zustand re-render forever (React error #185).
-  const allPanes = useAgents((s) => s.panes);
-  // Only agents take tasks: a plain shell would run the text as commands.
-  const panes = useMemo(() => allPanes.filter((p) => p.status === 'running' && p.agent !== 'shell'), [allPanes]);
-  const [target, setTarget] = useState(pane?.id ?? '');
-  const [title, setTitle] = useState(snippets.labels.length === 1 ? `Work on ${snippets.labels[0]}` : `Work on ${snippets.labels.length} snippets`);
-  const [body, setBody] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  async function submit(e: FormEvent) {
-    e.preventDefault();
-    setBusy(true);
-    const task = await useAgents.getState().createTask({
-      title: title.trim(),
-      body: body.trim(),
-      snippetIds: snippets.ids,
-      ...(target ? { paneId: target } : {}),
-    });
-    setBusy(false);
-    if (task) onClose();
-  }
-
-  return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <form className="modal task-dialog" onClick={(e) => e.stopPropagation()} onSubmit={submit}>
-        <h2>New task</h2>
-        <div className="chips">
-          {snippets.labels.map((l, i) => <span key={snippets.ids[i]} className="chip">{l}</span>)}
-        </div>
-        <input className="input" autoFocus value={title} onChange={(e) => setTitle(e.target.value)} placeholder="What should happen?" />
-        <textarea className="input" rows={5} value={body} onChange={(e) => setBody(e.target.value)} placeholder="Details, constraints, acceptance criteria (optional)" />
-        <label className="small muted">
-          Give to{' '}
-          <select className="input" value={target} onChange={(e) => setTarget(e.target.value)}>
-            <option value="">nobody yet (queue it)</option>
-            {panes.map((p) => <option key={p.id} value={p.id}>{p.title}</option>)}
-          </select>
-        </label>
-        <div className="row">
-          <span className="grow" />
-          <button type="button" className="btn ghost" onClick={onClose}>Cancel</button>
-          <button className="btn primary" disabled={busy || !title.trim()}>{target ? 'Send to agent' : 'Add to board'}</button>
-        </div>
-      </form>
-    </div>
-  );
-}
-
-export function useProjectTrusted(): boolean {
-  return useApp((s) => s.projects.find((p) => p.id === s.currentProjectId)?.trusted ?? false);
 }
 
 /**
@@ -300,14 +271,13 @@ function PaneLockBar({ paneId }: { paneId: string }) {
     <div className={`pane-lock ${mine ? 'mine' : 'other'}`} role="status">
       {mine ? (
         <>
-          <span>You have the keyboard of this pane. Others can watch.</span>
-          <span className="grow" />
+          <span className="grow">You're typing here. Others can watch.</span>
           <button className="btn ghost small" onClick={() => void connection.request('panes.release', { paneId }).catch(() => undefined)}>Release</button>
         </>
       ) : (
         <>
-          <span>🔒 In use by <b>{lock.userName}</b>. You can watch; it frees up when they leave it.</span>
-          <span className="grow" />
+          <Icon name="lock" />
+          <span className="grow"><b>{lock.userName}</b> is typing here. You can watch until they leave it.</span>
           {me.role === 'owner' &&
             (confirm ? (
               <>
@@ -329,7 +299,7 @@ function PaneLockBar({ paneId }: { paneId: string }) {
 function AttentionBadge({ paneId }: { paneId: string }) {
   const reason = useAgents((s) => s.notices[paneId]?.delivery?.reason);
   if (reason !== 'question' && reason !== 'unsure') return null;
-  return <span className="attention-badge" title={DELIVERY_TEXT[reason]}>needs you</span>;
+  return <span className="tag warn" title={DELIVERY_TEXT[reason]}>needs you</span>;
 }
 
 /** Tab marker: someone else is typing in this pane. */
@@ -338,5 +308,5 @@ function LockBadge({ paneId }: { paneId: string }) {
     const l = s.locks[paneId];
     return l?.userId && l.userId !== s.me?.id ? l.userName : null;
   });
-  return holder ? <span className="lock-badge" title={`In use by ${holder}`}>🔒 {holder}</span> : null;
+  return holder ? <span className="lock-badge" title={`${holder} is typing here`}><Icon name="lock" size={12} /> {holder}</span> : null;
 }

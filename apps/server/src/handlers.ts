@@ -98,6 +98,10 @@ export function createHandlers(
       project(projectId);
       return indexStore.search(projectId, opts);
     },
+    'snippets.summaries': ({ projectId, ids }) => {
+      project(projectId);
+      return indexStore.summaries(projectId, ids);
+    },
     'graph.get': ({ projectId }) => {
       const p = project(projectId);
       return graph.get(projectId, index.status(p).stats?.indexedAt ?? 0);

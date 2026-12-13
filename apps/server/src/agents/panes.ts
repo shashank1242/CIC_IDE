@@ -25,7 +25,7 @@ interface Live {
   pending: string;
   timer: NodeJS.Timeout | null;
   /** What the user would see in this terminal (agents only). */
-  screen: Screen | null;
+  screen: Screen;
   startedAt: number;
   lastOutputAt: number;
   /** Kill requested: no more input. */
@@ -70,7 +70,8 @@ export class PaneManager {
     this.deliveries = new Deliveries(
       (id) => {
         const l = this.live.get(id);
-        return l && !l.stopping && l.screen
+        // A plain shell never gets text from CIC: it would run it as commands.
+        return l && !l.stopping && l.pane.agent !== 'shell'
           ? { pane: l.pane, startedAt: l.startedAt, lastOutputAt: l.lastOutputAt, screen: l.screen, write: (data) => this.write(id, data) }
           : null;
       },
@@ -209,8 +210,13 @@ export class PaneManager {
     }
 
     const now = Date.now();
-    // A plain shell never gets text from CIC, so its screen isn't tracked.
-    const screen = def.binary === null ? null : new Screen(opts.cols, opts.rows);
+    const screen = new Screen(opts.cols, opts.rows, (data) => {
+      try {
+        proc.write(data);
+      } catch {
+        // The program asked something and exited before the answer.
+      }
+    });
     return { proc, token, buffer: '', total: 0, pending: '', timer: null, screen, startedAt: now, lastOutputAt: now };
   }
 
@@ -226,7 +232,7 @@ export class PaneManager {
       live.buffer = (live.buffer + data).slice(-SCROLLBACK_CHARS);
       live.total += data.length;
       live.lastOutputAt = Date.now();
-      live.screen?.write(data);
+      live.screen.write(data);
       live.pending += data;
       live.timer ??= setTimeout(() => {
         live.timer = null;
@@ -246,7 +252,7 @@ export class PaneManager {
       this.byToken.delete(token);
       this.live.delete(id);
       this.deliveries.drop(id);
-      live.screen?.dispose();
+      live.screen.dispose();
       // Exit events can arrive after the daemon shut down (state already closed).
       if (this.shutDown) return;
       if (live.pending) this.deps.hub.broadcast(Topics.paneOutput, { paneId: id, data: live.pending, start: live.total - live.pending.length });
@@ -313,7 +319,7 @@ export class PaneManager {
     if (!l) return false;
     try {
       l.proc.resize(cols, rows);
-      l.screen?.resize(cols, rows);
+      l.screen.resize(cols, rows);
     } catch (err) {
       this.deps.log.warn({ err }, 'pty resize failed');
     }

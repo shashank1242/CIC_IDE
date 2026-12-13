@@ -164,6 +164,7 @@ describe('shipping a pane', () => {
     await call('tasks.update', { id: task.id, status: 'approved' });
     status = (await call('ship.status', { paneId })).result;
     expect(status.gate).toMatchObject({ checks: 'verified', approved: true, approvedBy: server.team.owner().name, ok: true });
+    expect(status.message).toMatch(/^Checks: passed/m);
   }, 60_000);
 
   it('pushes the branch and opens a pull request through the GitHub API', async () => {

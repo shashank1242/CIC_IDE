@@ -13,8 +13,6 @@ interface TeamState {
   /** What I'm looking at in the universe (set by the universe view / inspector). */
   mySnippet: string | null;
   myEditing: string | null;
-  /** Set when following a teammate: the universe flies to this snippet. */
-  followTarget: { snippetId: string; at: number } | null;
   load(): Promise<void>;
   setMySnippet(id: string | null): void;
   setMyEditing(id: string | null): void;
@@ -27,7 +25,6 @@ export const useTeam = create<TeamState>((set) => ({
   locks: {},
   mySnippet: null,
   myEditing: null,
-  followTarget: null,
   async load() {
     const [me, users, presence, locks] = await Promise.all([
       connection.request('team.me', {}),

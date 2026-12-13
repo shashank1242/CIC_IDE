@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { Review, ShipStatus, Task } from '@cic/protocol';
 import { prBody } from './prBody';
 import { connection, message, useApp } from '../store';
+import { Icon } from '../ui/Icon';
 
 const SLOW = 5 * 60_000;
 /** A merge may install dependencies and run every check first. */
@@ -61,24 +62,27 @@ export function ShipPanel({ paneId, task, review, onShipped }: { paneId: string;
 
   return (
     <div className="ship">
-      <div className={`gate ${status.gate.ok ? 'open' : 'closed'}`}>
-        <strong>{status.gate.ok ? 'Ready to ship' : 'Ship gate closed'}</strong>
-        <span className="small"> · checks: {status.gate.checks.replace(/_/g, ' ')} · {status.gate.approved ? `approved by ${status.gate.approvedBy}` : 'not approved'}</span>
-        {status.gate.reasons.length > 0 && <ul className="small">{status.gate.reasons.map((r) => <li key={r}>{r}</li>)}</ul>}
+      <div className={`gate ${status.gate.ok ? 'open' : ''}`}>
+        <span className={`state ${status.gate.ok ? 'ok' : 'warn'}`}><Icon name={status.gate.ok ? 'check' : 'lock'} />{status.gate.ok ? 'Ready to ship' : 'Not ready to ship'}</span>
+        {status.gate.ok && status.gate.approved && <span className="small">Approved by {status.gate.approvedBy}, and the checks passed on this code.</span>}
+        {status.gate.reasons.length > 0 && <ul>{status.gate.reasons.map((r) => <li key={r}>{r}</li>)}</ul>}
         {!status.gate.ok && (
-          <button className="link small" onClick={() => setShowOverride((v) => !v)}>{showOverride ? 'Cancel override' : 'Ship anyway…'}</button>
+          <button className="btn ghost small" aria-expanded={showOverride} onClick={() => { setShowOverride((v) => !v); setOverride(''); }}>{showOverride ? 'Cancel' : 'Ship anyway…'}</button>
         )}
-        {showOverride && (
-          <input className="input small" placeholder="Why it is safe to ship without the gate (min 10 chars, recorded in the PR/commit)" value={override} onChange={(e) => setOverride(e.target.value)} />
+        {showOverride && !status.gate.ok && (
+          <label className="field">
+            <span className="label">Why is it safe to ship without this? (at least 10 characters, recorded in the commit or pull request)</span>
+            <input className="input" autoFocus value={override} onChange={(e) => setOverride(e.target.value)} />
+          </label>
         )}
       </div>
 
       <div className="ship-step">
-        <h4>1. Commit {status.uncommitted > 0 ? <span className="muted">({status.uncommitted} changed file{status.uncommitted === 1 ? '' : 's'})</span> : <span className="muted">(nothing uncommitted · {status.ahead} commit{status.ahead === 1 ? '' : 's'} on branch)</span>}</h4>
+        <h4>1. Commit <span className="muted">{status.uncommitted > 0 ? `${status.uncommitted} changed file${status.uncommitted === 1 ? '' : 's'}` : status.ahead > 0 ? `done, ${status.ahead} commit${status.ahead === 1 ? '' : 's'}` : 'nothing to commit'}</span></h4>
         {status.uncommitted > 0 && (
           <>
-            <textarea className="input mono small" rows={4} value={commitMsg} onChange={(e) => setCommitMsg(e.target.value)} />
-            <button className="btn small" disabled={busy !== null || !commitMsg.trim()} onClick={() => void act('commit', () => connection.request('ship.commit', { paneId, message: commitMsg }), (r) => `Committed ${r.files} file(s) · ${String(r.commit).slice(0, 8)}`)}>
+            <textarea className="input mono" rows={4} aria-label="Commit message" value={commitMsg} onChange={(e) => setCommitMsg(e.target.value)} />
+            <button className="btn small" disabled={busy !== null || !commitMsg.trim()} onClick={() => void act('commit', () => connection.request('ship.commit', { paneId, message: commitMsg }), (r) => `Committed ${r.files} file${r.files === 1 ? '' : 's'} as ${String(r.commit).slice(0, 8)}`)}>
               {busy === 'commit' ? 'Committing…' : 'Commit'}
             </button>
           </>
@@ -86,9 +90,10 @@ export function ShipPanel({ paneId, task, review, onShipped }: { paneId: string;
       </div>
 
       <div className="ship-step">
-        <h4>2. Push <span className="muted mono small">{status.branch}</span> {status.pushed && <span className="ok small">pushed</span>}</h4>
-        {!status.remote && <p className="muted small">No “origin” remote: merge locally instead.</p>}
-        {status.remote && (
+        <h4>2. Push <span className="muted mono">{status.branch}</span> {status.pushed && <span className="tag ok">pushed</span>}</h4>
+        {!status.remote ? (
+          <p className="hint">This project has no “origin” to push to. Merge it into your own checkout below instead.</p>
+        ) : (
           <button className="btn small" disabled={busy !== null || status.uncommitted > 0 || status.ahead === 0 || gateBlocks} onClick={() => void act('push', () => connection.request('ship.push', { paneId, ...ov }, SLOW), () => 'Pushed')}>
             {busy === 'push' ? 'Pushing…' : status.pushed ? 'Push again' : 'Push branch'}
           </button>
@@ -98,40 +103,39 @@ export function ShipPanel({ paneId, task, review, onShipped }: { paneId: string;
       <div className="ship-step">
         <h4>3. Pull request {status.prUrl && <a className="small" href={status.prUrl} target="_blank" rel="noreferrer noopener">{status.prUrl}</a>}</h4>
         {!status.remote?.github ? (
-          <p className="muted small">Pull requests need a github.com origin.</p>
+          <p className="hint">Pull requests need an “origin” on github.com.</p>
         ) : !status.provider.ready ? (
-          <p className="muted small">{status.provider.detail} (Settings → GitHub)</p>
+          <p className="hint">{status.provider.detail} You can change this in Settings, under GitHub.</p>
         ) : (
           <>
             <div className="row">
-              <input className="input small grow" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title" />
-              <span className="small muted">into</span>
-              <input className="input small mono" style={{ width: 110 }} value={base} onChange={(e) => setBase(e.target.value)} />
+              <label className="field grow"><span className="label">Title</span><input className="input" value={title} onChange={(e) => setTitle(e.target.value)} /></label>
+              <label className="field" style={{ width: 130 }}><span className="label">Into branch</span><input className="input mono" value={base} onChange={(e) => setBase(e.target.value)} /></label>
             </div>
-            <textarea className="input small" rows={8} value={body} onChange={(e) => setBody(e.target.value)} />
+            <label className="field"><span className="label">Description</span><textarea className="input" rows={8} value={body} onChange={(e) => setBody(e.target.value)} /></label>
             <button
               className="btn primary small"
               disabled={busy !== null || !status.pushed || gateBlocks || !title.trim() || !base.trim()}
               onClick={() => void act('pr', () => connection.request('ship.pr', { paneId, base, title, body, ...ov }, SLOW), (r) => `Opened ${r.url}`)}
             >
-              {busy === 'pr' ? 'Opening…' : `Open pull request (${status.provider.kind === 'gh' ? 'gh' : 'API'})`}
+              {busy === 'pr' ? 'Opening…' : 'Open pull request'}
             </button>
           </>
         )}
       </div>
 
       <div className="ship-step">
-        <h4>Or merge locally into <span className="mono">{base}</span></h4>
+        <h4>Or merge into your own checkout <span className="muted mono">{base}</span></h4>
         <p className="hint">If {base} has moved on since this work started, CIC first runs the checks on the two together.</p>
         <button
-          className="btn ghost small"
+          className="btn small"
           disabled={busy !== null || status.uncommitted > 0 || status.ahead === 0 || gateBlocks}
-          onClick={() => void act('merge', () => connection.request('ship.merge', { paneId, base, ...ov }, CHECKED_MERGE), (r) => `Merged · ${String(r.commit).slice(0, 8)}`)}
+          onClick={() => void act('merge', () => connection.request('ship.merge', { paneId, base, ...ov }, CHECKED_MERGE), (r) => `Merged as ${String(r.commit).slice(0, 8)}`)}
         >
-          {busy === 'merge' ? 'Checking and merging…' : 'Merge into main checkout'}
+          {busy === 'merge' ? 'Checking and merging…' : `Merge into ${base}`}
         </button>
       </div>
-      {notice && <p className="ok small">{notice}</p>}
+      {notice && <div className="ship-step"><span className="state ok" role="status"><Icon name="check" />{notice}</span></div>}
     </div>
   );
 }

@@ -1,7 +1,7 @@
 import type Graph from 'graphology';
 import Sigma from 'sigma';
 import type { Adjacency, LinkRecord } from './adjacency';
-import { DIM, galaxyKey, linkAttrs, type BuiltUniverse, type EdgeAttrs, type NodeAttrs } from './model';
+import { DIM, galaxyKey, linkAttrs, mix, type BuiltUniverse, type EdgeAttrs, type NodeAttrs } from './model';
 import { placeLabels } from './space';
 import type { RendererCallbacks, TeamMark, UniverseViewport, ViewportBounds } from './viewport';
 
@@ -9,11 +9,16 @@ import type { RendererCallbacks, TeamMark, UniverseViewport, ViewportBounds } fr
 const FAR_RATIO = 0.55;
 /** Universes smaller than this never collapse. */
 const LOD_MIN_NODES = 600;
-const LABEL = '#c9cfe0';
-const LABEL_DIM = '#4a5068';
+/** Everything, with room for the toolbar above and the legend below. */
+const HOME = { x: 0.5, y: 0.475, ratio: 1.12, angle: 0 };
+const LABEL = '#d5d9e4';
+const LABEL_DIM = '#5a6275';
+/** The app's typeface (loaded before the map is drawn, see UniverseView). */
+export const LABEL_FONT = "'Atkinson Hyperlegible Next Variable', sans-serif";
 /** Caps for links drawn on demand in large universes. */
 const MAX_FOCAL_LINKS = 3000;
 const MAX_FOCUS_LINKS = 20_000;
+const MAX_NAMED_NEIGHBOURS = 14;
 
 export type { RendererCallbacks } from './viewport';
 
@@ -31,6 +36,9 @@ export class UniverseRenderer implements UniverseViewport {
   private readonly dynamicLinks: boolean;
   private readonly drawn = new Set<string>();
   private selected: string | null = null;
+  /** What the selected snippet is linked to, named on the map when there are few enough to read. */
+  private near: Set<string> | null = null;
+  private nearNamed = new Set<string>();
   private hovered: string | null = null;
   private hoverSet: Set<string> | null = null;
   private focus: Set<string> | null = null;
@@ -46,6 +54,9 @@ export class UniverseRenderer implements UniverseViewport {
   private readonly galaxies: string[] = [];
   private named = new Set<string>();
   private lod: boolean;
+  /** How strongly ordinary links are drawn: with thousands on screen they must recede, or they hide the code. */
+  private readonly linkStrength: number;
+  private readonly resizeObserver: ResizeObserver;
 
   constructor(container: HTMLElement, built: BuiltUniverse, private readonly cb: RendererCallbacks) {
     const graph = built.graph;
@@ -53,6 +64,7 @@ export class UniverseRenderer implements UniverseViewport {
     this.adjacency = built.adjacency;
     this.dynamicLinks = built.dynamicLinks;
     this.lod = graph.order > LOD_MIN_NODES;
+    this.linkStrength = Math.max(0.22, Math.min(1, 1100 / Math.max(1, graph.size)));
     graph.forEachNode((k, a) => {
       if (a.type === 'galaxy') this.galaxies.push(k);
     });
@@ -70,9 +82,15 @@ export class UniverseRenderer implements UniverseViewport {
       nodeReducer: (key, _data, attrs) => this.reduceNode(key, attrs),
       edgeReducer: (key, _data, attrs) => this.reduceEdge(key, attrs),
     });
+    this.sigma.getCamera().setState(HOME);
     this.far = this.computeFar();
     this.placeNames();
     this.sigma.on('resize', () => this.placeNames());
+    // Sigma only watches the window; panels next to the map change its size too.
+    this.resizeObserver = new ResizeObserver(() => {
+      if (container.clientWidth > 0 && container.clientHeight > 0) this.sigma.resize().scheduleRefresh(); // resizing clears the canvas
+    });
+    this.resizeObserver.observe(container);
 
     this.sigma.on('clickNode', ({ node, event }) => {
       const type = this.graph.getNodeAttribute(node, 'type');
@@ -116,8 +134,23 @@ export class UniverseRenderer implements UniverseViewport {
 
   /** Pick the galaxy names to show for the current view, and redraw the ones that changed. */
   private placeNames(): void {
-    if (!this.far) return;
     const box = this.sigma.getContainer();
+    if (!this.far) {
+      if (!this.near) return;
+      // The open snippet's own name first, then its neighbours'.
+      const keys = [this.selected!, ...this.near];
+      const boxes = keys.map((key, i) => {
+        const a = this.graph.getNodeAttributes(key);
+        const p = this.sigma.graphToViewport(a);
+        const width = a.label.length * 6.5 + 8;
+        return { x: p.x + this.sigma.scaleSize(a.size) + width / 2, y: p.y + 8, width, height: 16, priority: -i };
+      });
+      const next = new Set(placeLabels(boxes, box.clientWidth, box.clientHeight, MAX_NAMED_NEIGHBOURS).map((i) => keys[i]!));
+      const changed = keys.filter((k) => next.has(k) !== this.nearNamed.has(k));
+      this.nearNamed = next;
+      this.repaint(changed);
+      return;
+    }
     const candidates = this.galaxies.map((key, i) => {
       const a = this.graph.getNodeAttributes(key);
       const p = this.sigma.graphToViewport(a);
@@ -128,7 +161,18 @@ export class UniverseRenderer implements UniverseViewport {
     const next = new Set(placeLabels(candidates, box.clientWidth, box.clientHeight, 40).map((i) => this.galaxies[i]!));
     const changed = this.galaxies.filter((k) => next.has(k) !== this.named.has(k));
     this.named = next;
-    if (changed.length) this.sigma.refresh({ partialGraph: { nodes: changed }, skipIndexation: true });
+    this.repaint(changed);
+  }
+
+  /** Redraw only these nodes. */
+  private repaint(nodes: string[]): void {
+    if (!nodes.length) return;
+    try {
+      this.sigma.refresh({ partialGraph: { nodes }, skipIndexation: true });
+    } catch {
+      // Between a full refresh and the frame that draws it, Sigma has no single nodes to repaint. Draw everything then.
+      this.sigma.scheduleRefresh();
+    }
   }
 
   get zoomedOut(): boolean {
@@ -140,7 +184,7 @@ export class UniverseRenderer implements UniverseViewport {
   }
 
   private reduceNode(key: string, attrs: NodeAttrs) {
-    const out: Record<string, unknown> = { labelColor: LABEL };
+    const out: Record<string, unknown> = { labelColor: LABEL, labelFont: LABEL_FONT };
     if (attrs.type === 'origin') {
       out.labelVisibility = 'visible';
       out.zIndex = 3;
@@ -189,6 +233,7 @@ export class UniverseRenderer implements UniverseViewport {
       out.labelColor = mark.color;
       out.zIndex = Math.max(Number(out.zIndex ?? 0), 3);
     }
+    if (this.near?.has(key)) out.labelVisibility = this.nearNamed.has(key) ? 'visible' : 'hidden';
     if (key === this.selected) {
       out.highlighted = true;
       out.size = attrs.size * 1.6;
@@ -220,11 +265,14 @@ export class UniverseRenderer implements UniverseViewport {
     }
     const focal = this.hovered ?? this.selected;
     if (focal && (s === focal || t === focal)) {
-      out.color = s === focal ? '#7aa2ff' : '#c792ea'; // outgoing blue, incoming violet
+      out.color = s === focal ? '#7cb0ff' : '#d0a5ee'; // outgoing blue, incoming violet
       out.size = Math.max(1.2, attrs.size * 1.5);
       out.zIndex = 2;
     } else if (this.hoverSet) {
       out.visibility = 'hidden';
+    } else if (!this.dynamicLinks) {
+      // With a snippet open, its own links are the subject.
+      out.color = mix('#0c0e13', attrs.color, this.linkStrength * (focal ? 0.5 : 1));
     }
     return out;
   }
@@ -239,8 +287,13 @@ export class UniverseRenderer implements UniverseViewport {
 
   setSelected(id: string | null) {
     this.selected = id && this.graph.hasNode(id) ? id : null;
+    const near = this.selected ? this.adjacency.neighbors(this.selected) : [];
+    const list = [...near];
+    this.near = list.length > 0 && list.length <= MAX_NAMED_NEIGHBOURS ? new Set(list) : null;
+    this.nearNamed.clear();
     this.syncLinks();
     this.sigma.refresh({ skipIndexation: true });
+    this.placeNames();
   }
 
   setPresence(marks: Map<string, TeamMark>) {
@@ -341,7 +394,7 @@ export class UniverseRenderer implements UniverseViewport {
   }
 
   resetView(): Promise<void> {
-    return this.sigma.getCamera().animate({ x: 0.5, y: 0.5, ratio: 1, angle: 0 }, { duration: 500 });
+    return this.sigma.getCamera().animate(HOME, { duration: 500 });
   }
 
   /** Current viewport in graph coordinates (for the minimap). */
@@ -369,6 +422,7 @@ export class UniverseRenderer implements UniverseViewport {
   }
 
   destroy() {
+    this.resizeObserver.disconnect();
     this.sigma.kill();
     // The render graph outlives this renderer (the 3D view reuses it): take back the links we added.
     for (const key of this.drawn) if (this.graph.hasEdge(key)) this.graph.dropEdge(key);

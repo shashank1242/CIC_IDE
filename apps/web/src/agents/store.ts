@@ -18,8 +18,14 @@ interface AgentsState {
   /** Bumped when a pane's code changes (new snapshot), so open reviews refresh. */
   snapshotTick: Record<string, number>;
   activePane: string | null;
-  load(projectId: string): Promise<void>;
+  /** Put the cursor in this pane once it shows. Only set when the person chose it, so a page load never grabs the keyboard. */
+  focusPane: string | null;
+  /** The pane whose work the Reports page shows. */
+  reviewing: string | null;
+  /** `keep`: refresh what is shown instead of starting empty (after the connection was lost). */
+  load(projectId: string, keep?: boolean): Promise<void>;
   setActive(id: string | null): void;
+  openReview(paneId: string): void;
   createPane(opts: { agent: string; title?: string; isolate?: boolean; cols?: number; rows?: number }): Promise<Pane | null>;
   closePane(id: string): Promise<void>;
   /** Resolves to a warning when discarding would lose work (nothing deleted yet): ask, then call with force. */
@@ -57,8 +63,10 @@ export const useAgents = create<AgentsState>((set, get) => ({
   runs: {},
   snapshotTick: {},
   activePane: null,
-  async load(projectId) {
-    set({ projectId, panes: [], tasks: [], activity: {}, notices: {}, messages: [], reports: [], runs: {}, snapshotTick: {}, activePane: null });
+  focusPane: null,
+  reviewing: null,
+  async load(projectId, keep = false) {
+    if (!keep) set({ projectId, panes: [], tasks: [], activity: {}, notices: {}, messages: [], reports: [], runs: {}, snapshotTick: {}, activePane: null, reviewing: null });
     try {
       const [profiles, panes, tasks, activity, messages, reports, notices] = await Promise.all([
         connection.request('agents.profiles', {}),
@@ -71,6 +79,7 @@ export const useAgents = create<AgentsState>((set, get) => ({
       ]);
       if (get().projectId !== projectId) return;
       const running = panes.filter((p) => p.status === 'running');
+      const active = keep ? get().activePane : null;
       set({
         profiles,
         panes,
@@ -79,19 +88,23 @@ export const useAgents = create<AgentsState>((set, get) => ({
         reports,
         activity: Object.fromEntries(activity.map((a) => [a.paneId, a])),
         notices: Object.fromEntries(notices.map((n) => [n.paneId, n])),
-        activePane: (running.at(-1) ?? panes.at(-1))?.id ?? null,
+        activePane: panes.some((p) => p.id === active) ? active : ((running.at(-1) ?? panes.at(-1))?.id ?? null),
       });
     } catch (err) {
       fail(err);
     }
   },
-  setActive: (id) => set({ activePane: id }),
+  setActive: (id) => set({ activePane: id, focusPane: id }),
+  openReview: (reviewing) => {
+    set({ reviewing });
+    useApp.getState().setPage('reports');
+  },
   async createPane(opts) {
     const projectId = get().projectId;
     if (!projectId) return null;
     try {
       const pane = await connection.request('panes.create', { projectId, ...opts }, 180_000);
-      set((s) => ({ panes: upsert(s.panes, pane), activePane: pane.id }));
+      set((s) => ({ panes: upsert(s.panes, pane), activePane: pane.id, focusPane: pane.id }));
       return pane;
     } catch (err) {
       return fail(err);
@@ -117,7 +130,7 @@ export const useAgents = create<AgentsState>((set, get) => ({
   async resumePane(id, fresh) {
     try {
       const pane = await connection.request('panes.resume', { paneId: id, ...(fresh ? { fresh } : {}) });
-      set((s) => ({ panes: upsert(s.panes, pane), activePane: pane.id }));
+      set((s) => ({ panes: upsert(s.panes, pane), activePane: pane.id, focusPane: pane.id }));
     } catch (err) {
       fail(err);
     }
@@ -156,11 +169,23 @@ let wired = false;
 export function wireAgentEvents(): void {
   if (wired) return;
   wired = true;
+  // Whatever happened while we were away was not sent again: fetch it.
+  let dropped = false;
+  connection.onStatus((st) => {
+    if (st === 'closed') dropped = true;
+    const projectId = useAgents.getState().projectId;
+    if (st !== 'open' || !dropped || !projectId) return;
+    dropped = false;
+    void useAgents.getState().load(projectId, true);
+  });
   connection.on(Topics.paneChanged, (data) => {
     const pane = data as Pane & { discarded?: boolean };
     if (pane.projectId !== useAgents.getState().projectId) return;
     if (pane.discarded) {
-      useAgents.setState((s) => ({ panes: s.panes.filter((p) => p.id !== pane.id) }));
+      useAgents.setState((s) => {
+        const panes = s.panes.filter((p) => p.id !== pane.id);
+        return { panes, activePane: s.activePane === pane.id ? (panes.at(-1)?.id ?? null) : s.activePane };
+      });
       return;
     }
     useAgents.setState((s) => ({ panes: upsert(s.panes, pane) }));

@@ -3,12 +3,13 @@ import type { ChecksConfig, GitProvider } from '@cic/protocol';
 import { connection, message, useApp } from '../store';
 import { useAgents } from '../agents/store';
 import { signOut } from '../lib/session';
+import { Icon } from '../ui/Icon';
 
 const SOURCE_TEXT: Record<ChecksConfig['source'], string> = {
-  repo: 'From cic.config.json in the repository (edit that file to change them).',
-  project: 'Saved in CIC for this project.',
-  detected: 'Detected from the project files. Save to keep or edit them.',
-  none: 'No checks found. Add the commands that prove this project works.',
+  repo: 'These come from cic.config.json in the repository. Edit that file to change them.',
+  project: '',
+  detected: 'CIC found these in the project files. Save to keep them.',
+  none: 'CIC found none here. Add the commands that prove this project works.',
 };
 
 /** Project settings: the checks that verify agent work, and automatic verification. */
@@ -55,57 +56,65 @@ export function SettingsPage({ projectId }: { projectId: string }) {
     }
   }
 
-  if (!cfg) return <div className="center muted">Loading…</div>;
+  if (!cfg) return <div className="skeleton" aria-label="Loading"><i style={{ width: '20%' }} /><i style={{ width: '60%' }} /><i style={{ width: '60%' }} /></div>;
   const readOnly = cfg.source === 'repo';
+  const row = (i: number, change: Partial<{ name: string; command: string }>) => setRows(rows.map((x, j) => (j === i ? { ...x, ...change } : x)));
   return (
-    <form className="settings" onSubmit={save}>
-      <h2>Checks</h2>
-      <p className="muted small">{SOURCE_TEXT[cfg.source]} They run in the agent&apos;s worktree when you click Run checks, when an agent calls cic_checks_run, and (if enabled) when an agent completes a task. They only run in trusted projects.</p>
-      <div className="check-rows">
-        {rows.map((r, i) => (
-          <div key={i} className="row">
-            <input className="input" style={{ width: 120 }} value={r.name} disabled={readOnly} placeholder="name" onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} />
-            <input className="input mono grow" value={r.command} disabled={readOnly} placeholder="command, e.g. npm test" onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, command: e.target.value } : x)))} />
-            {!readOnly && <button type="button" className="btn ghost small" onClick={() => setRows(rows.filter((_, j) => j !== i))}>✕</button>}
+    <div className="page">
+      <div className="settings">
+        <h1>Settings</h1>
+        <form onSubmit={save}>
+          <section>
+            <h2>Checks</h2>
+            <p className="hint">The commands that prove this project works. An agent's change can't ship until they pass on exactly that code. {SOURCE_TEXT[cfg.source]}</p>
+            <div className="check-rows">
+              {rows.map((r, i) => (
+                <div key={i} className="row">
+                  <input className="input" style={{ width: 130 }} value={r.name} disabled={readOnly} aria-label={`Name of check ${i + 1}`} placeholder="Name" onChange={(e) => row(i, { name: e.target.value })} />
+                  <input className="input mono grow" value={r.command} disabled={readOnly} aria-label={`Command of check ${i + 1}`} placeholder="Command, e.g. npm test" onChange={(e) => row(i, { command: e.target.value })} />
+                  {!readOnly && <button type="button" className="btn ghost icon-only" aria-label={`Remove ${r.name || `check ${i + 1}`}`} title="Remove" onClick={() => setRows(rows.filter((_, j) => j !== i))}><Icon name="close" size={14} /></button>}
+                </div>
+              ))}
+              {!readOnly && <button type="button" className="btn ghost small" onClick={() => setRows([...rows, { name: '', command: '' }])}><Icon name="plus" size={14} /> Add a check</button>}
+            </div>
+            <label className="row small">
+              Stop a check after
+              <input className="input" type="number" min={10} max={7200} style={{ width: 84 }} value={timeoutSec} onChange={(e) => setTimeoutSec(Number(e.target.value))} />
+              seconds
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={autoRun} onChange={(e) => setAutoRun(e.target.checked)} />
+              Run them whenever an agent says it is done
+            </label>
+          </section>
+          <section>
+            <h2>New copies of the project</h2>
+            <p className="hint">Each agent works in its own copy, which starts without installed dependencies. CIC runs this there once, and again when the lockfile changes.</p>
+            <label className="field">
+              <span className="label">Setup command</span>
+              <input className="input mono" value={setup} disabled={readOnly} placeholder="e.g. npm ci (leave empty for none)" onChange={(e) => setSetup(e.target.value)} />
+            </label>
+          </section>
+          <section>
+            <h2>Second opinion</h2>
+            <label className="field">
+              <span className="label">When an agent finishes, have another agent verify it</span>
+              <select className="input" value={autoVerifier} onChange={(e) => setAutoVerifier(e.target.value)}>
+                <option value="">No, I'll ask from Reports</option>
+                {profiles.filter((p) => p.cicTools && p.command).map((p) => <option key={p.id} value={p.id}>Yes, with {p.label}</option>)}
+              </select>
+            </label>
+            <p className="hint">This uses your AI subscription each time it runs.</p>
+          </section>
+          <div className="save-bar">
+            <button className="btn primary">Save</button>
+            <span className="ok small" role="status">{saved && 'Saved'}</span>
           </div>
-        ))}
-        {!readOnly && <button type="button" className="btn ghost small" onClick={() => setRows([...rows, { name: '', command: '' }])}>＋ Add check</button>}
-      </div>
-      <h2>Worktree setup</h2>
-      <p className="muted small">
-        Each agent works in a fresh copy of the project, without installed dependencies. CIC runs this command there once, and again when the lockfile changes.
-      </p>
-      <input className="input mono" aria-label="Setup command" value={setup} disabled={readOnly} placeholder="e.g. npm ci (leave empty for none)" onChange={(e) => setSetup(e.target.value)} />
-      <label className="row small">
-        Timeout per check
-        <input className="input" type="number" min={10} max={7200} style={{ width: 90 }} value={timeoutSec} onChange={(e) => setTimeoutSec(Number(e.target.value))} />
-        seconds
-      </label>
-      <h2>Verification</h2>
-      <label className="check small">
-        <input type="checkbox" checked={autoRun} onChange={(e) => setAutoRun(e.target.checked)} />
-        Run checks automatically when an agent completes a task
-      </label>
-      <label className="row small">
-        Start a verifier agent automatically:
-        <select className="input" value={autoVerifier} onChange={(e) => setAutoVerifier(e.target.value)}>
-          <option value="">no (start one from Reports)</option>
-          {profiles.filter((p) => p.cicTools && p.command).map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
-        </select>
-      </label>
-      <p className="hint">A verifier agent uses your AI subscription each time it runs, so it is off unless you choose one.</p>
-      <div className="row">
-        <button className="btn primary">Save</button>
-        {saved && <span className="ok small">Saved</span>}
-      </div>
-      <GitHubSettings />
-      <section className="github-settings">
-        <h2>This browser</h2>
-        <p className="hint">
-          Signing out removes this browser's session; the daemon and its agents keep running. Useful on shared
-          machines or after opening CIC through an SSH tunnel.
-        </p>
-        <div className="row">
+        </form>
+        <GitHubSettings />
+        <section>
+          <h2>This browser</h2>
+          <p className="hint">Signing out ends this browser's session. CIC and its agents keep running.</p>
           <button
             type="button"
             className="btn"
@@ -118,9 +127,9 @@ export function SettingsPage({ projectId }: { projectId: string }) {
           >
             Sign out
           </button>
-        </div>
-      </section>
-    </form>
+        </section>
+      </div>
+    </div>
   );
 }
 
@@ -134,42 +143,45 @@ function GitHubSettings() {
   }, []);
   if (!provider) return null;
   return (
-    <section className="github-settings">
-      <h2>GitHub (pull requests)</h2>
-      <label className="row small">
-        Open pull requests with
+    <section>
+      <h2>GitHub</h2>
+      <label className="field">
+        <span className="label">Open pull requests with</span>
         <select className="input" value={provider.kind} onChange={(e) => connection.request('git.setProvider', { kind: e.target.value as GitProvider['kind'] }).then(setProvider, fail)}>
-          <option value="gh">GitHub CLI (gh), recommended</option>
-          <option value="api">GitHub API with a token</option>
+          <option value="gh">GitHub CLI (recommended)</option>
+          <option value="api">A GitHub token</option>
         </select>
       </label>
-      <p className={`small ${provider.ready ? 'ok' : 'muted'}`}>{provider.detail}</p>
+      <p className="row small"><Icon name={provider.ready ? 'check' : 'alert'} className={provider.ready ? 'ok' : 'warn-text'} />{provider.detail}</p>
       {provider.kind === 'api' && (
-        <div className="row">
-          <input
-            className="input mono grow"
-            type="password"
-            autoComplete="off"
-            placeholder={provider.ready ? 'Replace the stored token' : 'Fine-grained token with Pull requests: read/write'}
-            value={token}
-            onChange={(e) => setToken(e.target.value)}
-          />
-          <button
-            type="button"
-            className="btn small"
-            disabled={token.trim().length < 20}
-            onClick={() => connection.request('git.setToken', { token: token.trim() }).then((p) => { setProvider(p); setToken(''); }, fail)}
-          >
-            Save to keychain
-          </button>
-          {provider.ready && (
-            <button type="button" className="btn ghost small danger" onClick={() => connection.request('git.deleteToken', {}).then(setProvider, fail)}>
-              Remove
+        <>
+          <div className="row">
+            <input
+              className="input mono grow"
+              type="password"
+              autoComplete="off"
+              aria-label="GitHub token"
+              placeholder={provider.ready ? 'Replace the stored token' : 'Fine-grained token with “Pull requests: read and write”'}
+              value={token}
+              onChange={(e) => setToken(e.target.value)}
+            />
+            <button
+              type="button"
+              className="btn"
+              disabled={token.trim().length < 20}
+              onClick={() => connection.request('git.setToken', { token: token.trim() }).then((p) => { setProvider(p); setToken(''); }, fail)}
+            >
+              Save token
             </button>
-          )}
-        </div>
+            {provider.ready && (
+              <button type="button" className="btn ghost danger" onClick={() => connection.request('git.deleteToken', {}).then(setProvider, fail)}>
+                Remove
+              </button>
+            )}
+          </div>
+          <p className="hint">The token goes into your system's keychain only. CIC never writes it to disk or shows it again.</p>
+        </>
       )}
-      <p className="hint">Tokens go to the operating system keychain only; CIC never shows them again or writes them to disk.</p>
     </section>
   );
 }

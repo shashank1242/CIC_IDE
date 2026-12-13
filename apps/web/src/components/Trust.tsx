@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { MethodResult, Project } from '@cic/protocol';
 import { connection, message, useApp } from '../store';
+import { Dialog } from '../ui/Dialog';
+import { Icon } from '../ui/Icon';
 
 type TrustInfo = MethodResult<'projects.trustInfo'>;
 
@@ -9,12 +11,10 @@ export function TrustBanner({ project }: { project: Project }) {
   if (project.trusted) return null;
   return (
     <>
-      <div className="trust-banner" role="status">
-        <span>
-          <strong>Restricted mode.</strong> CIC only reads and parses this project. Agents, checks and scripts stay off
-          until you trust it.
-        </span>
-        <button className="btn small" onClick={() => setOpen(true)}>Review &amp; trust…</button>
+      <div className="notice flat" role="status">
+        <Icon name="lock" />
+        <span className="grow"><b>Read only.</b> CIC reads this project but runs nothing in it. Agents and checks need your trust.</span>
+        <button className="btn small" onClick={() => setOpen(true)}>Review and trust…</button>
       </div>
       {open && <TrustDialog project={project} onClose={() => setOpen(false)} />}
     </>
@@ -30,41 +30,36 @@ function TrustDialog({ project, onClose }: { project: Project; onClose: () => vo
   }, [project.id]);
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal trust" role="dialog" aria-label="Trust this project" onClick={(e) => e.stopPropagation()}>
-        <h2>Trust “{project.name}”?</h2>
-        <p>Trusting lets CIC:</p>
-        <ul>
-          <li>start terminal agents (claude, codex, …) inside this folder,</li>
-          <li>run its test, lint and build commands,</li>
-          <li>let agents edit, commit and push its code.</li>
-        </ul>
-        <p className="muted small mono">{project.root}</p>
-        {project.source.kind === 'git' && <p className="small">Cloned from <span className="mono">{project.source.url}</span></p>}
-        {error && <p className="error">{error}</p>}
-        {info && info.instructionFiles.length > 0 && (
-          <div className="warn-box">
-            <strong>Agents will read these instruction files from the repository:</strong>
-            <ul className="mono small">
-              {info.instructionFiles.map((f) => <li key={f}>{f}</li>)}
-            </ul>
-            <span className="small">Read them first if you did not write this code: they can steer what agents do.</span>
+    <Dialog title={`Trust “${project.name}”?`} onClose={onClose}>
+      <p>CIC will then be able to:</p>
+      <ul className="plain">
+        <li>start agents such as Claude Code and Codex in this folder</li>
+        <li>run its tests, checks and build commands</li>
+        <li>let agents edit and commit its code</li>
+      </ul>
+      <p className="meta mono">{project.root}{project.source.kind === 'git' && <><br />from {project.source.url}</>}</p>
+      {error && <p className="error small" role="alert">{error}</p>}
+      {info && info.instructionFiles.length > 0 && (
+        <div className="notice warn" style={{ alignItems: 'start' }}>
+          <Icon name="alert" />
+          <div className="stack" style={{ gap: 6 }}>
+            <span>Agents will follow instructions in these files. If you didn't write this code, read them first.</span>
+            <ul className="plain mono">{info.instructionFiles.map((f) => <li key={f}>{f}</li>)}</ul>
           </div>
-        )}
-        <div className="row">
-          <span className="grow" />
-          <button className="btn ghost" onClick={onClose}>Not now</button>
-          <button
-            className="btn primary"
-            onClick={() => {
-              void useApp.getState().setTrusted(project.id, true);
-              onClose();
-            }}
-          >
-            Trust this project
-          </button>
         </div>
+      )}
+      <div className="dialog-foot">
+        <button className="btn ghost" data-autofocus onClick={onClose}>Not now</button>
+        <button
+          className="btn primary"
+          onClick={() => {
+            void useApp.getState().setTrusted(project.id, true);
+            onClose();
+          }}
+        >
+          Trust this project
+        </button>
       </div>
-    </div>
+    </Dialog>
   );
 }

@@ -215,7 +215,7 @@ export class ShipService {
     const title = task ? `${task.title} (T-${task.number})` : 'Agent changes';
     const lines = [title, ''];
     if (task?.summary) lines.push(task.summary, '');
-    lines.push(`Verified: ${gate.checks}${evidence ? ` (${evidence})` : ''}`);
+    lines.push(`Checks: ${gate.checks === 'verified' ? 'passed' : gate.checks.replace(/_/g, ' ')}${evidence ? ` (${evidence})` : ''}`);
     if (gate.approvedBy) lines.push(`Approved by: ${gate.approvedBy}`);
     return lines.join('\n');
   }

@@ -151,9 +151,10 @@ export class ShadowHistory {
     return { tree, created: true };
   }
 
+  /** Newest first. The first one ever saved reports 0 files: it has nothing to be compared with. */
   async list(projectId: string, paneId: string, workTree: string, limit = 100): Promise<Snapshot[]> {
     if (!fs.existsSync(path.join(this.gitDir(projectId), 'HEAD'))) return [];
-    const r = await this.run(projectId, workTree, paneId, ['log', `-${limit}`, '--format=%H%x1f%ct%x1f%s', '--shortstat', `refs/heads/${paneId}`]);
+    const r = await this.run(projectId, workTree, paneId, ['-c', 'log.showRoot=false', 'log', `-${limit}`, '--format=%H%x1f%ct%x1f%s', '--shortstat', `refs/heads/${paneId}`]);
     if (r.code !== 0) return [];
     const out: Snapshot[] = [];
     for (const line of r.stdout.split('\n')) {

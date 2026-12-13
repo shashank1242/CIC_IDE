@@ -1,6 +1,7 @@
 import type { Presence, User } from '@cic/protocol';
 import { useApp } from '../store';
 import { useTeam } from './store';
+import { PAGE_IDS } from '../lib/place';
 
 const initials = (name: string) =>
   name
@@ -23,9 +24,10 @@ function where(p: Presence): string {
 /** Go to where a teammate is: their project, page and selected snippet. */
 export async function follow(p: Presence): Promise<void> {
   const app = useApp.getState();
-  if (p.projectId && p.projectId !== app.currentProjectId) await app.openProject(p.projectId);
-  if (p.projectId && p.page && p.page !== 'start') app.setPage(p.page as Parameters<typeof app.setPage>[0]);
-  if (p.snippetId) useTeam.setState({ followTarget: { snippetId: p.snippetId, at: Date.now() } });
+  const page = PAGE_IDS.find((x) => x === p.page);
+  if (p.projectId && p.projectId !== app.currentProjectId) await app.openProject(p.projectId, page);
+  if (p.projectId && page) app.setPage(page);
+  if (p.snippetId && p.page === 'universe') app.showSnippet(p.snippetId);
 }
 
 export function Avatar({ user, presence, me }: { user: Pick<User, 'name' | 'color'>; presence?: Presence; me?: boolean }) {

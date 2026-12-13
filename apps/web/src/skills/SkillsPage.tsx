@@ -5,6 +5,7 @@ import { connection, message, useApp } from '../store';
 import { useAgents } from '../agents/store';
 import { loadMonaco } from '../universe/monaco';
 import { renderMarkdown } from './markdown';
+import { Icon } from '../ui/Icon';
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
@@ -19,6 +20,7 @@ export function SkillsPage({ projectId }: { projectId: string }) {
   const [history, setHistory] = useState<SkillVersion[]>([]);
   const [usage, setUsage] = useState<{ projectId: string; name: string }[]>([]);
   const [saved, setSaved] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const profiles = useAgents((s) => s.profiles);
   const hasClaude = profiles.some((p) => p.id === 'claude' && p.command);
   const trusted = useApp((s) => s.projects.find((p) => p.id === projectId)?.trusted ?? false);
@@ -34,6 +36,7 @@ export function SkillsPage({ projectId }: { projectId: string }) {
 
   const current = selected ? skills.find((s) => s.name === selected.name && s.scope === selected.scope) ?? null : null;
   useEffect(() => {
+    setDeleting(false);
     if (!current) return;
     setDraft(
       current.scope === 'builtin'
@@ -99,8 +102,8 @@ export function SkillsPage({ projectId }: { projectId: string }) {
   return (
     <div className="skills">
       <aside className="skills-side">
-        <div className="row">
-          <h2>Skills</h2>
+        <div className="side-head">
+          <h1 style={{ fontSize: 'var(--t-4)' }}>Skills</h1>
           <span className="grow" />
           <button
             className="btn small"
@@ -109,95 +112,120 @@ export function SkillsPage({ projectId }: { projectId: string }) {
               setDraft({ scope: 'project', name: '', description: '', body: '# Instructions\n\n' });
             }}
           >
-            ＋ New
+            <Icon name="plus" size={14} /> New
           </button>
         </div>
-        <p className="muted small">Claude panes load enabled skills natively; Codex and other agents with CIC tools read them through cic_skills.</p>
+        <p className="hint">Instructions agents pick up when they fit the work. Ticked ones are on in this project.</p>
         <ul>
           {groups.map((versions) => {
             const winner = versions.find((v) => v.overriddenBy === null)!;
             return (
-              <li key={winner.name}>
-                <div className={`skill-row ${selected?.name === winner.name ? 'on' : ''}`}>
+              <li key={winner.name} className={`skill-row ${selected?.name === winner.name ? 'on' : ''} ${winner.enabled ? '' : 'off'}`}>
+                <label className="skill-toggle" title={winner.enabled ? 'On in this project' : 'Off in this project'}>
                   <input
                     type="checkbox"
                     checked={winner.enabled}
-                    title={winner.enabled ? 'Enabled in this project' : 'Disabled in this project'}
-                    onChange={(e) => void connection.request('skills.setEnabled', { projectId, name: winner.name, enabled: e.target.checked }).then(reload)}
+                    aria-label={`Use ${winner.name} in this project`}
+                    onChange={(e) => void connection.request('skills.setEnabled', { projectId, name: winner.name, enabled: e.target.checked }).then(reload, (err) => useApp.getState().setError(message(err)))}
                   />
-                  <button className="skill-name" onClick={() => setSelected({ name: winner.name, scope: winner.scope })}>
-                    <span>{winner.name}</span>
-                    <span className="muted small">{winner.description}</span>
-                  </button>
-                </div>
-                <div className="scopes">
-                  {versions.map((v) => (
-                    <button
-                      key={v.scope}
-                      className={`tag scope-${v.scope} ${selected?.name === v.name && selected.scope === v.scope ? 'on' : ''} ${v.overriddenBy ? 'shadowed' : ''}`}
-                      title={v.overriddenBy ? `Overridden by the ${v.overriddenBy} version` : 'In effect'}
-                      onClick={() => setSelected({ name: v.name, scope: v.scope })}
-                    >
-                      {v.scope}
-                    </button>
-                  ))}
-                </div>
+                </label>
+                <button className="skill-name" aria-current={selected?.name === winner.name} onClick={() => setSelected({ name: winner.name, scope: winner.scope })}>
+                  <span className="clip">{winner.name}</span>
+                  <span className="meta">{winner.description}</span>
+                </button>
+                {(versions.length > 1 || winner.scope !== 'builtin') && (
+                  <div className="scopes">
+                    {versions.map((v) => (
+                      <button
+                        key={v.scope}
+                        className={`tag ${selected?.name === v.name && selected.scope === v.scope ? 'on' : ''} ${v.overriddenBy ? 'shadowed' : ''}`}
+                        title={v.overriddenBy ? `Not used: your ${v.overriddenBy} version replaces it` : 'This version is used'}
+                        onClick={() => setSelected({ name: v.name, scope: v.scope })}
+                      >
+                        {SCOPE_TEXT[v.scope]}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </li>
             );
           })}
         </ul>
       </aside>
 
-      <section className="skills-main">
+      <section className="skills-main" aria-label="Skill">
         {!draft ? (
-          <div className="center muted">Pick a skill, or create one. Skills are SKILL.md folders: a name, a description agents use to decide when to apply it, and instructions.</div>
+          <div className="empty">
+            <h2>Teach your agents how you work</h2>
+            <p>A skill is a short set of instructions with a description of when to use it: how you write tests, how you review, how you release. Agents read the description and load the rest when it fits.</p>
+            <p className="hint">Claude Code loads them directly. Codex and other agents with CIC tools ask CIC for them.</p>
+          </div>
         ) : (
           <div className="skill-editor">
             {draft.fromBuiltin && (
-              <p className="hint">This is a built-in skill. Saving creates your own global copy, which then overrides the built-in in every project.</p>
+              <div className="notice"><Icon name="lock" /><span>This one comes with CIC. Saving makes your own copy, which then replaces it in all your projects.</span></div>
             )}
-            <div className="row">
-              <label className="small muted">
-                Scope{' '}
-                <select className="input" value={draft.scope} disabled={Boolean(draft.previousName) || draft.fromBuiltin} onChange={(e) => setDraft({ ...draft, scope: e.target.value as Draft['scope'] })}>
-                  <option value="project">project (in the repo, shared with the team)</option>
-                  <option value="global">global (all your projects)</option>
+            <div className="skill-fields">
+              <label className="field">
+                <span className="label">Name</span>
+                <input className={`input mono ${draft.name && !nameOk ? 'invalid' : ''}`} aria-invalid={Boolean(draft.name && !nameOk)} placeholder="e.g. write-tests" value={draft.name} disabled={draft.fromBuiltin} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
+                {draft.name && !nameOk && <span className="error small">Use lowercase letters, numbers and dashes.</span>}
+              </label>
+              <label className="field">
+                <span className="label">For</span>
+                <select className="input" style={{ width: '100%' }} value={draft.scope} disabled={Boolean(draft.previousName) || draft.fromBuiltin} onChange={(e) => setDraft({ ...draft, scope: e.target.value as Draft['scope'] })}>
+                  <option value="project">This project (kept in the repository, shared with the team)</option>
+                  <option value="global">All my projects</option>
                 </select>
               </label>
-              <input className={`input mono ${draft.name && !nameOk ? 'invalid' : ''}`} placeholder="skill-name" value={draft.name} disabled={draft.fromBuiltin} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
             </div>
-            <input className="input" placeholder="When should an agent use this skill? (shown to agents)" value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} />
-            <div className="row tabs-inline">
-              <button className={`tab ${tab === 'edit' ? 'active' : ''}`} onClick={() => setTab('edit')}>Instructions</button>
-              <button className={`tab ${tab === 'preview' ? 'active' : ''}`} onClick={() => setTab('preview')}>Preview</button>
-              <span className="grow" />
-              {current?.files.length ? <span className="muted small">+ {current.files.length} other file(s) in the folder</span> : null}
+            <label className="field">
+              <span className="label">When should an agent use it?</span>
+              <input className="input" placeholder="e.g. Use when adding or changing tests" value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} />
+            </label>
+            <div className="field">
+              <div className="row">
+                <div className="segmented" role="tablist" aria-label="Instructions">
+                  <button role="tab" aria-selected={tab === 'edit'} onClick={() => setTab('edit')}>Instructions</button>
+                  <button role="tab" aria-selected={tab === 'preview'} onClick={() => setTab('preview')}>Preview</button>
+                </div>
+                <span className="grow" />
+                {current?.files.length ? <span className="meta">and {current.files.length} other file{current.files.length === 1 ? '' : 's'} in its folder</span> : null}
+              </div>
+              {tab === 'edit' ? (
+                <MarkdownEditor value={draft.body} onChange={(body) => setDraft((d) => (d ? { ...d, body } : d))} />
+              ) : (
+                <div className="md-preview" dangerouslySetInnerHTML={{ __html: renderMarkdown(draft.body) }} />
+              )}
             </div>
-            {tab === 'edit' ? (
-              <MarkdownEditor value={draft.body} onChange={(body) => setDraft((d) => (d ? { ...d, body } : d))} />
-            ) : (
-              <div className="md-preview" dangerouslySetInnerHTML={{ __html: renderMarkdown(draft.body) }} />
-            )}
-            <div className="row">
+            <div className="row wrap">
               <button className="btn primary" disabled={!nameOk || !draft.description.trim()} onClick={() => void save()}>
                 {draft.fromBuiltin ? 'Save my version' : 'Save'}
               </button>
-              {saved && <span className="ok small">Saved</span>}
-              {current && current.scope !== 'builtin' && <button className="btn ghost danger" onClick={() => void remove()}>Delete</button>}
+              <span className="ok small" role="status">{saved && 'Saved'}</span>
               <span className="grow" />
-              {current && hasClaude && trusted && <button className="btn" onClick={() => void test()}>Try in Claude</button>}
+              {current && hasClaude && trusted && <button className="btn" title="Opens a Claude pane with this skill loaded" onClick={() => void test()}>Try in Claude</button>}
+              {current && current.scope !== 'builtin' && (deleting ? (
+                <>
+                  <span className="small">{current.scope === 'global' ? 'Delete it from all your projects?' : 'Delete it from this project?'}</span>
+                  <button className="btn danger" onClick={() => void remove()}>Delete {current.name}</button>
+                  <button className="btn ghost" onClick={() => setDeleting(false)}>Keep</button>
+                </>
+              ) : (
+                <button className="btn ghost danger" onClick={() => setDeleting(true)}>Delete…</button>
+              ))}
             </div>
-            {usage.length > 0 && <p className="muted small">Enabled in: {usage.map((u) => u.name).join(', ')}</p>}
+            {usage.length > 0 && <p className="hint">On in {usage.map((u) => u.name).join(', ')}.</p>}
             {history.length > 0 && (
-              <section>
-                <h3 className="small muted">History</h3>
+              <section className="stack">
+                <h3>Earlier versions</h3>
                 <ol className="timeline">
                   {history.map((h, i) => (
-                    <li key={h.id} className="small">
-                      <span className="mono muted">{new Date(h.at).toLocaleString()}</span> {h.message}
+                    <li key={h.id}>
+                      <span className="meta">{new Date(h.at).toLocaleString()}</span> {h.message}
                       {i > 0 && (
-                        <button className="link" onClick={() => void connection.request('skills.restore', { name: current!.name, versionId: h.id }).then(() => setSelected({ ...selected! }))}>
-                          restore
+                        <button className="link" onClick={() => void connection.request('skills.restore', { name: current!.name, versionId: h.id }).then(() => setSelected({ ...selected! }), (e) => useApp.getState().setError(message(e)))}>
+                          Restore
                         </button>
                       )}
                     </li>
@@ -211,6 +239,8 @@ export function SkillsPage({ projectId }: { projectId: string }) {
     </div>
   );
 }
+
+const SCOPE_TEXT: Record<Skill['scope'], string> = { builtin: 'comes with CIC', global: 'all my projects', project: 'this project' };
 
 function MarkdownEditor({ value, onChange }: { value: string; onChange: (v: string) => void }) {
   const host = useRef<HTMLDivElement>(null);

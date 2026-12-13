@@ -103,6 +103,11 @@ export const Methods = {
     params: ProjectRef.extend({ id: z.string().min(1) }).strict(),
     result: SnippetDetail,
   },
+  /** Names and places of snippets known by id. Ids no longer in the index are left out. */
+  'snippets.summaries': {
+    params: ProjectRef.extend({ ids: z.array(z.string().min(1)).max(500) }).strict(),
+    result: z.array(SnippetSummary),
+  },
   'graph.get': {
     params: ProjectRef.strict(),
     result: UniverseGraph,

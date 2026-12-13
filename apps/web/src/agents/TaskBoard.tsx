@@ -1,21 +1,28 @@
 import { useMemo, useState, type FormEvent } from 'react';
-import type { Task, TaskStatus } from '@cic/protocol';
+import type { SnippetSummary, Task, TaskStatus } from '@cic/protocol';
 import { useApp } from '../store';
 import { useAgents } from './store';
 import { creatorName, useTeam } from '../team/store';
+import { displayName, useSnippets } from '../lib/universe';
+import { Icon, Ring, type RingState } from '../ui/Icon';
+import { Menu } from '../ui/Menu';
+import { TaskDialog } from './TaskDialog';
+
+export const TASK_RING: Record<TaskStatus, RingState> = {
+  queued: 'empty', working: 'started', verifying: 'nearly', approved: 'full', shipped: 'done', cancelled: 'off',
+};
 
 const COLUMNS: { status: TaskStatus; label: string; hint: string }[] = [
   { status: 'queued', label: 'Queued', hint: 'Waiting for an agent' },
   { status: 'working', label: 'Working', hint: 'An agent has it' },
-  { status: 'verifying', label: 'Verifying', hint: 'Agent says done; awaiting checks and review' },
+  { status: 'verifying', label: 'To review', hint: 'The agent says it is done' },
   { status: 'approved', label: 'Approved', hint: 'Ready to ship' },
-  { status: 'shipped', label: 'Shipped', hint: 'Merged / pushed' },
+  { status: 'shipped', label: 'Shipped', hint: 'Merged or in a pull request' },
 ];
 
-/** Kanban of the project's tasks, from the user and from agents. */
-export function TaskBoard({ projectId, onOpenSnippet }: { projectId: string; onOpenSnippet: (id: string) => void }) {
+/** The project's tasks, from people and from agents, by how close they are to shipped. */
+export function TaskBoard({ projectId }: { projectId: string }) {
   const tasks = useAgents((s) => s.tasks);
-  const panes = useAgents((s) => s.panes);
   const trusted = useApp((s) => s.projects.find((p) => p.id === projectId)?.trusted ?? false);
   const [showCancelled, setShowCancelled] = useState(false);
   const byStatus = useMemo(() => {
@@ -23,104 +30,127 @@ export function TaskBoard({ projectId, onOpenSnippet }: { projectId: string; onO
     for (const t of tasks) m.set(t.status, [...(m.get(t.status) ?? []), t]);
     return m;
   }, [tasks]);
+  const snippets = useSnippets(projectId, useMemo(() => [...new Set(tasks.flatMap((t) => t.snippetIds.slice(0, 6)))], [tasks]));
   const cancelled = byStatus.get('cancelled') ?? [];
 
   return (
     <div className="board">
-      <div className="board-head">
-        <h2>Tasks</h2>
+      <div className="page-head">
+        <h1>Tasks</h1>
         <NewTask />
         {cancelled.length > 0 && (
-          <button className="btn ghost small" onClick={() => setShowCancelled((v) => !v)}>
+          <button className="btn ghost small" aria-pressed={showCancelled} onClick={() => setShowCancelled((v) => !v)}>
             {showCancelled ? 'Hide' : 'Show'} {cancelled.length} cancelled
           </button>
         )}
       </div>
-      {!trusted && <p className="muted small pad-x">Tasks can be planned now; agents start once the project is trusted.</p>}
-      <div className="board-cols">
-        {[...COLUMNS, ...(showCancelled ? [{ status: 'cancelled' as const, label: 'Cancelled', hint: '' }] : [])].map((col) => (
-          <section key={col.status} className="board-col">
-            <header title={col.hint}>
-              {col.label} <span className="muted">{byStatus.get(col.status)?.length ?? 0}</span>
-            </header>
-            {(byStatus.get(col.status) ?? []).map((t) => (
-              <TaskCard key={t.id} task={t} panes={panes} onOpenSnippet={onOpenSnippet} />
-            ))}
-          </section>
-        ))}
-      </div>
+      {!trusted && <div className="notice"><Icon name="lock" />You can plan tasks now. Agents start once you trust the project.</div>}
+      {tasks.length === 0 ? (
+        <div className="empty">
+          <h2>Nothing planned yet</h2>
+          <p>A task is one change you want made. Give it to an agent, and it moves across this board until you approve and ship it.</p>
+          <p className="hint">You can also start one from the map: open a snippet and choose “Give to agent”.</p>
+        </div>
+      ) : (
+        <div className="board-cols">
+          {[...COLUMNS, ...(showCancelled ? [{ status: 'cancelled' as const, label: 'Cancelled', hint: '' }] : [])].map((col) => {
+            const list = byStatus.get(col.status) ?? [];
+            return (
+              <section key={col.status} className={`board-col ${list.length ? '' : 'none'}`} aria-label={col.label}>
+                <header title={col.hint}>
+                  <Ring state={TASK_RING[col.status]} size={14} />
+                  <h2>{col.label}</h2>
+                  {list.length > 0 && <span className="n">{list.length}</span>}
+                </header>
+                {list.length === 0 && <p className="meta">{col.hint}</p>}
+                {list.map((t) => <TaskCard key={t.id} task={t} snippets={snippets} />)}
+              </section>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }
 
-function TaskCard({ task, panes, onOpenSnippet }: { task: Task; panes: ReturnType<typeof useAgents.getState>['panes']; onOpenSnippet: (id: string) => void }) {
+function TaskCard({ task, snippets }: { task: Task; snippets: Map<string, SnippetSummary | null> }) {
+  const panes = useAgents((s) => s.panes);
+  const users = useTeam((s) => s.users);
+  const me = useTeam((s) => s.me);
   const pane = panes.find((p) => p.id === task.paneId);
   const running = panes.filter((p) => p.status === 'running' && p.agent !== 'shell');
-  const users = useTeam((s) => s.users);
   const createdByAgent = task.createdBy !== 'user' && !task.createdBy.startsWith('user:') ? panes.find((p) => p.id === task.createdBy) : null;
-  const createdByPerson = creatorName(task.createdBy, users);
+  const createdByPerson = me && task.createdBy === `user:${me.id}` ? null : creatorName(task.createdBy, users);
   const { assignTask, setTaskStatus } = useAgents.getState();
+  const more = task.snippetIds.length - 6;
+  const menu = [
+    ...(['verifying', 'working', 'cancelled'].includes(task.status) ? [{ label: 'Put back in the queue', onSelect: () => void setTaskStatus(task.id, 'queued') }] : []),
+    ...(task.status !== 'cancelled' && task.status !== 'shipped' ? [{ label: 'Cancel task', onSelect: () => void setTaskStatus(task.id, 'cancelled') }] : []),
+  ];
   return (
-    <article className="task-card" style={pane ? { borderLeftColor: pane.color } : undefined}>
-      <div className="task-title">
-        <span className="muted">T-{task.number}</span> {task.title}
-      </div>
-      {task.body && <p className="task-body small">{task.body.slice(0, 280)}{task.body.length > 280 ? '…' : ''}</p>}
+    <article className="task-card" aria-label={`T-${task.number} ${task.title}`}>
+      <h3 className="task-title"><span className="meta">T-{task.number}</span>{task.title}</h3>
+      {task.body && <p className="task-body" title={task.body}>{task.body}</p>}
       {task.snippetIds.length > 0 && (
         <div className="chips">
-          {task.snippetIds.slice(0, 6).map((id) => (
-            <button key={id} className="chip link-chip" onClick={() => onOpenSnippet(id)} title="Show in the universe">◉ {id.slice(0, 6)}</button>
-          ))}
-          {task.snippetIds.length > 6 && <span className="muted small">+{task.snippetIds.length - 6}</span>}
+          {task.snippetIds.slice(0, 6).map((id) => {
+            const s = snippets.get(id);
+            if (s === null) return <span key={id} className="chip muted" title="This snippet was removed or renamed">gone from the code</span>;
+            return (
+              <button key={id} className="chip" onClick={() => useApp.getState().showSnippet(id)} title={s ? `${s.file}: show on the map` : 'Show on the map'}>
+                <span className="clip">{s ? displayName(s) : '…'}</span>
+              </button>
+            );
+          })}
+          {more > 0 && <span className="meta">and {more} more</span>}
         </div>
       )}
-      {task.intent && <p className="small task-intent">Intent: {task.intent}</p>}
-      {task.summary && <p className="small task-summary">Summary: {task.summary}</p>}
-      <div className="task-foot small">
-        {pane ? (
-          <span className="pane-chip"><i style={{ background: pane.color }} />{pane.title}</span>
-        ) : (
-          <span className="muted">unassigned</span>
-        )}
-        {createdByAgent && <span className="muted">filed by {createdByAgent.title}</span>}
-        {createdByPerson && users.length > 1 && <span className="muted">by {createdByPerson}</span>}
+      {task.intent && task.status === 'working' && <p className="task-note"><span className="muted">Doing now:</span> {task.intent}</p>}
+      {task.summary && <p className="task-note"><span className="muted">Done:</span> {task.summary}</p>}
+      <div className="task-foot">
+        {pane && <span className="pane-chip"><i className="swatch" style={{ background: pane.color }} /><span className="clip">{pane.title}</span></span>}
+        {createdByAgent && <span className="meta">from {createdByAgent.title}</span>}
+        {createdByPerson && <span className="meta">from {createdByPerson}</span>}
         <span className="grow" />
+        <div className="row" style={{ gap: 2 }}>
         {task.status === 'queued' && running.length > 0 && (
-          <select className="input small" value="" onChange={(e) => e.target.value && void assignTask(task.id, e.target.value)} aria-label="Give to agent">
+          <select className="input" value="" onChange={(e) => e.target.value && void assignTask(task.id, e.target.value)} aria-label={`Give T-${task.number} to an agent`}>
             <option value="">Give to…</option>
             {running.map((p) => <option key={p.id} value={p.id}>{p.title}</option>)}
           </select>
         )}
-        {task.status === 'verifying' && <button className="btn small" onClick={() => void setTaskStatus(task.id, 'approved')}>Approve</button>}
-        {(task.status === 'verifying' || task.status === 'working') && (
-          <button className="btn ghost small" onClick={() => void setTaskStatus(task.id, 'queued')}>Requeue</button>
+        {task.status === 'verifying' && pane && (
+          <button className="btn small" onClick={() => useAgents.getState().openReview(pane.id)}>Review</button>
         )}
-        {task.status !== 'cancelled' && task.status !== 'shipped' && (
-          <button className="btn ghost small" onClick={() => void setTaskStatus(task.id, 'cancelled')} title="Cancel task">✕</button>
-        )}
+        {task.status === 'verifying' && !pane && <button className="btn small" onClick={() => void setTaskStatus(task.id, 'approved')}>Approve</button>}
+        {menu.length > 0 && <Menu name={`More for T-${task.number}`} className="btn ghost small icon-only" label={<Icon name="more" />} items={menu} />}
+        </div>
       </div>
     </article>
   );
 }
 
+/** Type a title and press Enter; the dialog is there for details and choosing an agent. */
 function NewTask() {
-  const [open, setOpen] = useState(false);
   const [title, setTitle] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [details, setDetails] = useState(false);
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (!title.trim()) return;
+    if (!title.trim() || busy) return;
+    setBusy(true);
     const t = await useAgents.getState().createTask({ title: title.trim() });
-    if (t) {
-      setTitle('');
-      setOpen(false);
-    }
+    setBusy(false);
+    if (t) setTitle('');
   }
-  if (!open) return <button className="btn small" onClick={() => setOpen(true)}>＋ New task</button>;
   return (
-    <form className="row" onSubmit={submit}>
-      <input className="input" autoFocus placeholder="Task title" value={title} onChange={(e) => setTitle(e.target.value)} />
-      <button className="btn primary small">Add</button>
-      <button type="button" className="btn ghost small" onClick={() => setOpen(false)}>Cancel</button>
+    <>
+    <form className="new-task" onSubmit={submit}>
+      <input className="input" placeholder="New task: what should change?" aria-label="New task" maxLength={200} value={title} onChange={(e) => setTitle(e.target.value)} />
+      <button className="btn" disabled={busy || !title.trim()}>Add</button>
+      <button type="button" className="btn ghost" onClick={() => setDetails(true)}>With details…</button>
     </form>
+    {details && <TaskDialog pane={null} title={title} onClose={() => { setDetails(false); setTitle(''); }} />}
+    </>
   );
 }
