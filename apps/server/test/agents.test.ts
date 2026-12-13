@@ -152,7 +152,7 @@ describe('agent panes', () => {
       new StdioClientTransport({
         command: process.execPath,
         args: [script],
-        env: { ...process.env, CIC_DAEMON_URL: `ws://127.0.0.1:${port}/ws`, CIC_AGENT_TOKEN: agentToken } as Record<string, string>,
+        env: { ...process.env, CIC_DAEMON_URL: `ws://127.0.0.1:${port}/ws`, CIC_AGENT_TOKEN_FILE: path.join(home, 'panes', paneId, 'token') } as Record<string, string>,
         stderr: 'pipe',
       }),
     );

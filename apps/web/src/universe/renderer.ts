@@ -2,6 +2,7 @@ import type Graph from 'graphology';
 import Sigma from 'sigma';
 import type { Adjacency, LinkRecord } from './adjacency';
 import { DIM, galaxyKey, linkAttrs, type BuiltUniverse, type EdgeAttrs, type NodeAttrs } from './model';
+import { placeLabels } from './space';
 import type { RendererCallbacks, TeamMark, UniverseViewport, ViewportBounds } from './viewport';
 
 /** Above this camera ratio (zoomed out), large universes collapse into galaxies. */
@@ -41,8 +42,9 @@ export class UniverseRenderer implements UniverseViewport {
   private owners: Map<string, string> = new Map();
   /** Teammates' selections (presence). */
   private marks: Map<string, TeamMark> = new Map();
-  /** Galaxies at least this big always show their label in the overview; the rest use collision avoidance. */
-  private readonly galaxyLabelMinSize: number;
+  /** Galaxies by size, largest first, and the ones whose name fits in the overview without covering a larger one's. */
+  private readonly galaxies: string[] = [];
+  private named = new Set<string>();
   private lod: boolean;
 
   constructor(container: HTMLElement, built: BuiltUniverse, private readonly cb: RendererCallbacks) {
@@ -51,12 +53,10 @@ export class UniverseRenderer implements UniverseViewport {
     this.adjacency = built.adjacency;
     this.dynamicLinks = built.dynamicLinks;
     this.lod = graph.order > LOD_MIN_NODES;
-    const galaxySizes: number[] = [];
-    graph.forEachNode((_k, a) => {
-      if (a.type === 'galaxy') galaxySizes.push(a.size);
+    graph.forEachNode((k, a) => {
+      if (a.type === 'galaxy') this.galaxies.push(k);
     });
-    galaxySizes.sort((a, b) => b - a);
-    this.galaxyLabelMinSize = galaxySizes[Math.min(9, galaxySizes.length - 1)] ?? 0;
+    this.galaxies.sort((a, b) => graph.getNodeAttribute(b, 'size') - graph.getNodeAttribute(a, 'size'));
     this.sigma = new Sigma<NodeAttrs, EdgeAttrs>(graph, container, {
       settings: {
         enableNodeDrag: true,
@@ -71,6 +71,8 @@ export class UniverseRenderer implements UniverseViewport {
       edgeReducer: (key, _data, attrs) => this.reduceEdge(key, attrs),
     });
     this.far = this.computeFar();
+    this.placeNames();
+    this.sigma.on('resize', () => this.placeNames());
 
     this.sigma.on('clickNode', ({ node, event }) => {
       const type = this.graph.getNodeAttribute(node, 'type');
@@ -103,12 +105,30 @@ export class UniverseRenderer implements UniverseViewport {
         this.far = far;
         this.sigma.refresh();
       }
+      this.placeNames();
       this.cb.onCamera();
     });
   }
 
   private computeFar(): boolean {
     return this.lod && this.sigma.getCamera().ratio > FAR_RATIO;
+  }
+
+  /** Pick the galaxy names to show for the current view, and redraw the ones that changed. */
+  private placeNames(): void {
+    if (!this.far) return;
+    const box = this.sigma.getContainer();
+    const candidates = this.galaxies.map((key, i) => {
+      const a = this.graph.getNodeAttributes(key);
+      const p = this.sigma.graphToViewport(a);
+      const width = a.label.length * 7 + 8;
+      // Names are drawn to the right of their galaxy.
+      return { x: p.x + this.sigma.scaleSize(a.size) + width / 2, y: p.y + 9, width, height: 18, priority: -i };
+    });
+    const next = new Set(placeLabels(candidates, box.clientWidth, box.clientHeight, 40).map((i) => this.galaxies[i]!));
+    const changed = this.galaxies.filter((k) => next.has(k) !== this.named.has(k));
+    this.named = next;
+    if (changed.length) this.sigma.refresh({ partialGraph: { nodes: changed }, skipIndexation: true });
   }
 
   get zoomedOut(): boolean {
@@ -129,7 +149,7 @@ export class UniverseRenderer implements UniverseViewport {
     if (attrs.type === 'galaxy') {
       if (!this.far) out.visibility = 'hidden';
       else {
-        out.labelVisibility = attrs.size >= this.galaxyLabelMinSize ? 'visible' : 'auto';
+        out.labelVisibility = this.named.has(key) ? 'visible' : 'hidden';
         out.opacity = 0.85;
       }
       return out;

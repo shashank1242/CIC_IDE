@@ -231,7 +231,7 @@ export function buildUniverse(snippets: UniverseSnippet[], edges: UniverseEdge[]
     if (best) for (const v of vs) community[v] = best[0];
   }
 
-  // Unlinked snippets join the galaxy that holds most of their file, else a galaxy per directory.
+  // Unlinked snippets join the galaxy that holds most of their file, else one for their directory.
   rebuild();
   const fileCommunity = new Map<string, Map<number, number>>();
   for (let v = 0; v < n; v++) {
@@ -242,8 +242,7 @@ export function buildUniverse(snippets: UniverseSnippet[], edges: UniverseEdge[]
     const m = fileCommunity.get(f)!;
     m.set(c, (m.get(c) ?? 0) + 1);
   }
-  const dirCommunity = new Map<string, number>();
-  let nextId = Math.max(-1, ...community) + 1;
+  const byDir = new Map<string, number[]>();
   for (let v = 0; v < n; v++) {
     if (linked(v) && community[v]! >= 0 && (members.get(community[v]!)?.length ?? 0) >= MIN_GALAXY_SIZE) continue;
     const s = sorted[v]!;
@@ -254,8 +253,19 @@ export function buildUniverse(snippets: UniverseSnippet[], edges: UniverseEdge[]
       continue;
     }
     const dir = dirOf(s.file);
-    if (!dirCommunity.has(dir)) dirCommunity.set(dir, nextId++);
-    community[v] = dirCommunity.get(dir)!;
+    byDir.set(dir, [...(byDir.get(dir) ?? []), v]);
+  }
+  // A directory with only a snippet or two joins the one above it, rather than cluttering the sky.
+  const parts = (d: string) => (d === '.' ? 0 : d.split('/').length);
+  let nextId = community.reduce((m, c) => Math.max(m, c), -1) + 1;
+  for (let depth = Math.max(0, ...[...byDir.keys()].map(parts)); depth >= 0; depth--) {
+    for (const [dir, vs] of [...byDir].filter(([d]) => parts(d) === depth)) {
+      if (vs.length < MIN_GALAXY_SIZE && depth > 0) byDir.set(dirOf(dir), [...(byDir.get(dirOf(dir)) ?? []), ...vs]);
+      else {
+        for (const v of vs) community[v] = nextId;
+        nextId++;
+      }
+    }
   }
   rebuild();
 
@@ -267,7 +277,8 @@ export function buildUniverse(snippets: UniverseSnippet[], edges: UniverseEdge[]
   // ---- layout: galaxies get angular sectors sized by member count
   const k = order.length;
   const total = n;
-  const minAngle = Math.min((2 * Math.PI) / Math.max(k, 1), 0.08);
+  // Small galaxies get a visible sliver, but together at most a fifth of the circle: the rest follows size.
+  const minAngle = Math.min(0.08, (0.2 * 2 * Math.PI) / Math.max(k, 1));
   const flexible = 2 * Math.PI - minAngle * k;
   const sector: { start: number; width: number }[] = [];
   let angle = -Math.PI / 2;

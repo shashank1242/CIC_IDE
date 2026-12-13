@@ -62,6 +62,26 @@ describe('buildUniverse', () => {
     expect(gal.far).not.toBe(gal.a);
   });
 
+  it('gives large galaxies most of the sky, however many tiny ones there are', () => {
+    const snippets: UniverseSnippet[] = [];
+    const edges: UniverseEdge[] = [];
+    for (let i = 0; i < 2000; i++) {
+      snippets.push(s(`big${i}`, 'core/a.ts', i * 10));
+      if (i) edges.push(e('big0', `big${i}`));
+    }
+    for (let i = 0; i < 300; i++) for (let j = 0; j < 3; j++) snippets.push(s(`tiny${i}_${j}`, `x/d${i}/f.ts`, j * 10));
+    const u = buildUniverse(snippets, edges);
+    const angles = u.nodes.filter((n) => n.id.startsWith('big') && n.depth === 2).map((n) => Math.atan2(n.y, n.x));
+    const covered = new Set(angles.map((a) => Math.floor(((a + Math.PI) / (2 * Math.PI)) * 36))).size;
+    expect(covered).toBeGreaterThan(15); // of 36 slices of the circle
+  });
+
+  it('gathers stray snippets of nearly empty folders into one galaxy', () => {
+    const strays = Array.from({ length: 40 }, (_, i) => s(`s${i}`, `lang/l${i}/index.ts`));
+    const u = buildUniverse([...strays, s('root', 'one.ts')], []);
+    expect(u.galaxies.map((g) => g.size)).toEqual([40, 1]);
+  });
+
   it('is deterministic and never stacks two nodes on one spot', () => {
     const snippets = Array.from({ length: 300 }, (_, i) => s(`n${i}`, `d${i % 7}/f${i % 13}.ts`, i));
     const edges = Array.from({ length: 600 }, (_, i) => e(`n${(i * 7) % 300}`, `n${(i * 13 + 1) % 300}`));

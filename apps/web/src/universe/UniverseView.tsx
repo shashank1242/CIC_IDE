@@ -104,7 +104,7 @@ export function UniverseView({ projectId, onShowList }: { projectId: string; onS
 
   // (Re)create the renderer whenever the data or view mode changes, keeping the camera.
   useEffect(() => {
-    if (!data || !built || !container.current || (mode === '3d' && !renderer3d)) return;
+    if (!data || data.nodes.length === 0 || !built || !container.current || (mode === '3d' && !renderer3d)) return;
     const g = built.graph;
     adjacency.current = built.adjacency;
     if (renderer.current) cameras.current[renderer.current.mode] = renderer.current.getCameraState();
@@ -282,7 +282,7 @@ export function UniverseView({ projectId, onShowList }: { projectId: string; onS
       {!data && !error && <div className="universe-loading muted">{indexing ? 'Mapping your universe…' : 'Loading…'}</div>}
       {error && <div className="universe-loading error">{error}</div>}
       {data && data.nodes.length === 0 && (
-        <div className="universe-loading muted">{indexing ? 'Mapping your universe…' : 'No code found in this project yet.'}</div>
+        <div className="universe-loading muted">{indexing || data.version !== version ? 'Mapping your universe…' : 'No code found in this project yet.'}</div>
       )}
 
       <div className="u-toolbar">

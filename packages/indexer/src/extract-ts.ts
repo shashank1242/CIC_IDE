@@ -38,6 +38,8 @@ function isTrivial(n: Node): boolean {
   if (TRIVIAL.test(n.type)) return true;
   // Python/Julia docstrings: a statement that is just a string literal
   if (n.type === 'expression_statement' && n.namedChildCount === 1 && /string/.test(n.namedChild(0)?.type ?? '')) return true;
+  // `export {}` only marks a file as a module
+  if (n.type === 'export_statement' && /^export\s*\{\s*\}\s*;?$/.test(n.text)) return true;
   return false;
 }
 

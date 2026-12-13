@@ -14,7 +14,7 @@ import { TOOLS, toParams } from './tools.js';
 
 const url = process.env.CIC_DAEMON_URL;
 const tokenFile = process.env.CIC_AGENT_TOKEN_FILE;
-const token = process.env.CIC_AGENT_TOKEN ?? (tokenFile ? fs.readFileSync(tokenFile, 'utf8').trim() : undefined);
+const token = tokenFile ? fs.readFileSync(tokenFile, 'utf8').trim() : '';
 if (!url || !token) {
   process.stderr.write('cic-mcp: CIC_DAEMON_URL and CIC_AGENT_TOKEN_FILE must be set (CIC starts this server for you).\n');
   process.exit(2);
