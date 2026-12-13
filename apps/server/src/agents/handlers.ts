@@ -97,8 +97,10 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
     if (!profile || profile.binary === null) {
       throw new RpcError('invalid_params', 'Tasks go to agent panes. This pane is a plain terminal, which would run the text as commands.');
     }
+    // On another task: its folder stays as it is.
+    const current = agents.activeTask(paneId) ? Promise.resolve(false) : panes.catchUp(project(task.projectId), paneId).catch(() => false);
     const updated = agents.updateTask(task.id, { paneId, status: 'working' });
-    void panes.deliver(paneId, taskPrompt(updated, indexStore.summaries(task.projectId, task.snippetIds), profile.cicTools)).then((delivered) => {
+    void current.then(() => panes.deliver(paneId, taskPrompt(updated, indexStore.summaries(task.projectId, task.snippetIds), profile.cicTools))).then((delivered) => {
       // The agent stopped before it ever saw the task: put it back on the board.
       const now = delivered || panes.closing ? null : agents.task(task.id);
       if (now?.paneId === paneId && now.status === 'working') taskChanged(agents.updateTask(task.id, { status: 'queued', paneId: null }));

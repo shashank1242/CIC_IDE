@@ -7,7 +7,7 @@ import type { Hub } from '../hub.js';
 import { RpcError } from '../errors.js';
 import { Deliveries, Screen, screenState, type DeliveryOptions } from './delivery.js';
 import type { PaneNotices } from './notices.js';
-import { addWorktree, isGitRepoWithCommit, removeWorktree, slug } from './git.js';
+import { addWorktree, catchUp, isGitRepoWithCommit, removeWorktree, slug } from './git.js';
 import { platformLaunch, resolveProfile, systemPrompt, type ProfileDef } from './profiles.js';
 import { serializeSkill } from '../skills/store.js';
 import type { AgentStore } from './store.js';
@@ -56,6 +56,8 @@ export interface PaneManagerDeps {
   notices: PaneNotices;
   /** An agent was started in a pane (first time or again). */
   onStarted?: (project: Project, pane: Pane) => void;
+  /** An agent's folder was brought up to the main checkout. */
+  onCaughtUp?: (project: Project, pane: Pane) => void;
   /** An agent stopped. */
   onExited?: (pane: Pane) => void;
   delivery?: Partial<DeliveryOptions>;
@@ -213,11 +215,32 @@ export class PaneManager {
     if (!resolved?.exe) throw new RpcError('not_found', `${resolved?.def.label ?? old.agent} is not installed any more.`);
     if (!fs.existsSync(old.cwd)) throw new RpcError('not_found', `The folder this agent worked in is gone: ${old.cwd}`);
     const resume = !opts.fresh && resolved.def.resume;
+    if (!this.deps.store.activeTask(paneId)) await this.catchUp(project, paneId);
+    if (this.live.has(paneId)) throw new RpcError('conflict', 'That agent is still running.');
     const sessionId = resume ? old.sessionId : resolved.def.ownSessionId ? crypto.randomUUID() : null;
     const live = this.spawn(project, old, resolved.def, resolved.exe, { cols: opts.cols ?? 100, rows: opts.rows ?? 30, sessionId, resume, extraSkills: [] });
     const pane = this.deps.store.setPaneRelaunched(paneId, sessionId, resume);
     this.adopt(live, project, pane);
     return pane;
+  }
+
+  /**
+   * Before new work: give an agent whose earlier work is all merged (or that did none) today's code. Agents keep their
+   * folder, so without this they would build on the code of their first day, and everything they ever
+   * did would count as part of the new change. False when its folder holds work that isn't merged.
+   */
+  async catchUp(project: Project, paneId: string): Promise<boolean> {
+    const pane = this.deps.store.requirePane(paneId);
+    if (!pane.isolated || !pane.branch || pane.role !== 'worker' || !fs.existsSync(pane.cwd)) return false;
+    const at = await catchUp(project.root, pane.cwd);
+    if (!at) return false;
+    if (at === pane.baseRef) return true;
+    const now = this.deps.store.setPaneBase(paneId, at);
+    const l = this.live.get(paneId);
+    if (l) l.pane = now;
+    this.publish(now);
+    if (l) this.deps.onCaughtUp?.(project, now);
+    return true;
   }
 
   /** Launch the CLI. The caller records the pane and then adopts the returned process. */
