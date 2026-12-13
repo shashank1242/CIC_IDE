@@ -58,6 +58,9 @@ beforeAll(async () => {
   fs.writeFileSync(path.join(repo, 'calc.py'), 'def add(a, b):\n    return a + b\n');
   fs.writeFileSync(path.join(repo, 'check.js'), "const t=require('fs').readFileSync('calc.py','utf8');if(t.includes('BUG')){console.log('1 failed');process.exit(1)}console.log('1 passed');\n");
   git(repo, 'init', '-q', '-b', 'main');
+  // CIC commits as whoever git says you are; a fresh machine (CI) has nobody set.
+  git(repo, 'config', 'user.name', 'CIC Test');
+  git(repo, 'config', 'user.email', 'test@example.invalid');
   git(repo, 'add', '.');
   git(repo, 'commit', '-q', '-m', 'init');
   git(repo, 'remote', 'add', 'origin', bare);
