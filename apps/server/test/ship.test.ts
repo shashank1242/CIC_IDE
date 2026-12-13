@@ -38,6 +38,23 @@ function call(method: string, params: unknown = {}): Promise<any> {
     ui.send(JSON.stringify({ t: 'req', id, method, params }));
   });
 }
+/** A fresh computer, where nobody has told git their name. */
+async function asNobody<T>(fn: () => Promise<T>): Promise<T> {
+  const before = { ...process.env };
+  const config = path.join(tmp, 'nobody.gitconfig');
+  fs.writeFileSync(config, '[user]\n\tuseConfigOnly = true\n');
+  for (const k of ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'EMAIL']) delete process.env[k];
+  Object.assign(process.env, { GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: '1' });
+  git(repo, 'config', '--remove-section', 'user');
+  try {
+    return await fn();
+  } finally {
+    git(repo, 'config', 'user.name', 'CIC Test');
+    git(repo, 'config', 'user.email', 'test@example.invalid');
+    for (const k of ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM']) delete process.env[k];
+    Object.assign(process.env, before);
+  }
+}
 async function until<T>(fn: () => T | undefined | null | false, ms = 20_000): Promise<T> {
   const end = Date.now() + ms;
   for (;;) {
@@ -154,6 +171,11 @@ describe('shipping a pane', () => {
     expect(status).toMatchObject({ branch, base: 'main', uncommitted: 1, ahead: 0, pushed: false, gate: { ok: false, checks: 'never_checked', approved: false } });
     expect(status.message).toContain('Document add (T-1)');
 
+    const nobody = await asNobody(() => call('ship.commit', { paneId, message: status.message }));
+    expect(nobody).toMatchObject({ ok: false, error: { code: 'invalid_params' } });
+    expect(nobody.error.message).toContain('git config --global user.name');
+    expect(git(cwd, 'diff', '--cached', '--name-only')).toBe('');
+
     const commit = await call('ship.commit', { paneId, message: status.message });
     expect(commit.result.files).toBe(1);
     expect(git(cwd, 'log', '-1', '--format=%s')).toContain('Document add (T-1)');
@@ -211,6 +233,10 @@ describe('shipping a pane', () => {
     expect(git(repo, 'status', '--porcelain').trim()).toBe('');
 
     git(repo, 'reset', '-q', '--hard', 'HEAD~1');
+    const nobody = await asNobody(() => call('ship.merge', { paneId: pane.id, base: 'main' }));
+    expect(nobody).toMatchObject({ ok: false, error: { code: 'invalid_params' } });
+    expect(nobody.error.message).toContain('git config --global user.name');
+
     const merged = await call('ship.merge', { paneId: pane.id, base: 'main' });
     if (!merged.ok) console.log('MERGE ERROR', JSON.stringify(merged.error));
     expect(merged.ok).toBe(true);

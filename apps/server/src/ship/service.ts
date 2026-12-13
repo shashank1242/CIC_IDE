@@ -72,6 +72,29 @@ function run(file: string, args: string[], cwd: string, input?: string): Promise
   });
 }
 
+/** Git refuses to commit or merge as nobody. Say so up front, before anything is touched. */
+async function requireIdentity(cwd: string): Promise<void> {
+  for (const who of ['GIT_AUTHOR_IDENT', 'GIT_COMMITTER_IDENT']) {
+    if ((await git(cwd, ['var', who])).code !== 0) {
+      throw new RpcError(
+        'invalid_params',
+        'Git does not know who you are yet, so it cannot commit. On the computer running CIC, run these two commands in a terminal, then try again: git config --global user.name "Your Name" and git config --global user.email "you@example.com"',
+      );
+    }
+  }
+}
+
+/** Merge into `dir`, or leave it as it was and say why not. */
+async function mergeInto(dir: string, work: string, message: string): Promise<void> {
+  // (merge has no stdin message option; execFile passes -m safely without a shell)
+  const m = await run('git', ['merge', '--no-ff', '-m', message, work], dir);
+  if (m.code === 0) return;
+  const clash = (await git(dir, ['ls-files', '--unmerged'])).stdout.trim() !== '';
+  await git(dir, ['merge', '--abort']);
+  const said = (clash ? m.stdout || m.stderr : m.stderr || m.stdout).trim().slice(0, 800);
+  throw new RpcError('conflict', `${clash ? 'Merge conflict' : 'Git could not merge'}, nothing was changed: ${said}`);
+}
+
 /** Commit, gate, push, PR, merge: getting an agent's verified work into the codebase. */
 export class ShipService {
   private readonly tokens: NonNullable<ShipDeps['tokens']>;
@@ -254,6 +277,7 @@ export class ShipService {
 
   async commit(paneId: string, message: string): Promise<{ commit: string; files: number }> {
     const pane = this.pane(paneId);
+    await requireIdentity(pane.cwd);
     const add = await git(pane.cwd, ['add', '-A']);
     if (add.code !== 0) throw new RpcError('internal', `git add failed: ${add.stderr.trim()}`);
     const staged = await git(pane.cwd, ['diff', '--cached', '--name-only']);
@@ -322,6 +346,7 @@ export class ShipService {
     const gate = await this.requireGate(pane, override);
     const project = this.d.projects.get(pane.projectId)!;
     const root = project.root;
+    await requireIdentity(root);
     // Merge this commit, not the branch: the branch could move while we look.
     const work = await this.checkedCommit(pane);
     const head = await git(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
@@ -332,14 +357,7 @@ export class ShipService {
     // When main hasn't moved since this work started, the merged code is the code that was checked.
     const upToDate = (await git(root, ['merge-base', '--is-ancestor', 'HEAD', work])).code === 0;
     if (!upToDate && !override) await this.mergeChecked(pane, work, root, base, message);
-    else {
-      // (merge has no stdin message option; execFile passes -m safely without a shell)
-      const m = await run('git', ['merge', '--no-ff', '-m', message, work], root);
-      if (m.code !== 0) {
-        await git(root, ['merge', '--abort']);
-        throw new RpcError('conflict', `Merge conflict, nothing was changed: ${(m.stdout || m.stderr).trim().slice(0, 800)}`);
-      }
-    }
+    else await mergeInto(root, work, message);
     const commit = (await git(root, ['rev-parse', 'HEAD'])).stdout.trim();
     this.log(pane, 'merge', by, gate, override);
     this.markShipped(pane, {});
@@ -353,8 +371,7 @@ export class ShipService {
     const dir = path.join(this.d.worktreesRoot, project.id, `merge-${crypto.randomUUID().slice(0, 8)}`);
     try {
       await addDetachedWorktree(root, dir, start);
-      const m = await run('git', ['merge', '--no-ff', '-m', message, work], dir);
-      if (m.code !== 0) throw new RpcError('conflict', `Merge conflict, nothing was changed: ${(m.stdout || m.stderr).trim().slice(0, 800)}`);
+      await mergeInto(dir, work, message);
       const merged = (await git(dir, ['rev-parse', 'HEAD'])).stdout.trim();
       const checks = await this.d.review.checkMerge(project, pane, dir, base);
       if (checks.status !== 'passed') {
