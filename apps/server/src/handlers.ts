@@ -11,6 +11,7 @@ import type { Handlers } from './rpc.js';
 import { RpcError } from './errors.js';
 import { saveAndReindex } from './edit.js';
 import type { GraphService } from './graph.js';
+import { person } from './team/handlers.js';
 
 export interface HandlerDeps {
   version: string;
@@ -22,6 +23,8 @@ export interface HandlerDeps {
   indexStore: IndexStore;
   clones: CloneManager;
   graph: GraphService;
+  /** Remember who did what. */
+  audit: (userId: string, action: string, detail: string) => void;
   /** Stop anything still running for a project being forgotten (agent panes). */
   onProjectRemoved?: (projectId: string) => void;
 }
@@ -67,9 +70,10 @@ export function createHandlers(
       index.open(p);
       return p;
     },
-    'projects.setTrusted': ({ id, trusted }) => {
+    'projects.setTrusted': ({ id, trusted }, scope) => {
       project(id);
       const p = projects.setTrusted(id, trusted);
+      deps.audit(person(scope).userId, trusted ? 'project.trust' : 'project.distrust', `${p.name} (${p.root})`);
       projectsChanged();
       return p;
     },

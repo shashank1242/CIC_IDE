@@ -11,6 +11,10 @@ const EXTENSIONS_BY_FAMILY: Record<string, string[]> = {
 };
 /** Families whose module paths use dots as separators (a.b.c). */
 const DOTTED_FAMILIES = new Set(['python', 'jvm', 'dotnet', 'haskell', 'elixir', 'lua', 'julia', 'ocaml']);
+/** Where monorepos keep their packages: `@scope/name` is usually the folder `packages/name`. */
+const PACKAGE_ROOTS = new Set(['packages', 'apps', 'libs', 'modules', 'plugins']);
+/** Files that mostly pass on what other files define. */
+const BARREL = /(^|\/)(index|__init__|mod)\.[^/]+$/;
 /** Names so generic that a global (non-local, non-imported) match is noise. */
 const MAX_GLOBAL_CANDIDATES = 3;
 const MAX_TIER_CANDIDATES = 5;
@@ -99,6 +103,7 @@ export class ImportResolver {
     }
     const direct = this.tryPath(segs.join('/'), family);
     if (direct.length) return direct;
+    if (family === 'ecmascript' && segs.length >= 2 && segs[0]!.startsWith('@')) return this.workspacePackage(segs[1]!, segs.slice(2), family);
 
     // Suffix matching against files and directories, shortest import tail first.
     for (let take = segs.length; take >= 1; take--) {
@@ -124,6 +129,20 @@ export class ImportResolver {
       }
       if (hits.length) return [...new Set(hits)].filter((h) => h !== from).slice(0, 50);
       if (take <= 2 && segs.length > 2) break; // don't match only the last segment of a long path
+    }
+    return [];
+  }
+
+  /** `@scope/name` or `@scope/name/sub/path` inside this repository. */
+  private workspacePackage(name: string, rest: string[], family: string): string[] {
+    for (const cand of this.byLast.get(name) ?? []) {
+      const key = cand.slice(2);
+      const parent = key.split('/').at(-2);
+      if (!cand.startsWith('d:') || !parent || !PACKAGE_ROOTS.has(parent)) continue;
+      for (const base of [`${key}/src`, key]) {
+        const hit = this.tryPath([base, ...(rest.length ? rest : ['index'])].join('/'), family);
+        if (hit.length) return hit;
+      }
     }
     return [];
   }
@@ -229,9 +248,17 @@ export function resolveProject(files: FileExtract[]): ResolveResult {
     fileImports.set(file.path, [...targets]);
   }
 
+  /** The files a file imports, and what those pass on when all they do is re-export. */
+  const importedFiles = (path: string): Set<string> => {
+    const out = new Set(fileImports.get(path) ?? []);
+    for (const f of out) if (BARREL.test(f)) for (const next of fileImports.get(f) ?? []) if (next !== path) out.add(next);
+    return out;
+  };
+
   // references
   for (const file of files) {
-    const imported = new Set(fileImports.get(file.path) ?? []);
+    const direct = new Set(fileImports.get(file.path) ?? []);
+    const imported = importedFiles(file.path);
     const fromTest = isTestPath(file.path);
     for (const ref of file.refs) {
       const me = byId.get(ref.snippetId);
@@ -244,18 +271,20 @@ export function resolveProject(files: FileExtract[]): ResolveResult {
       // module.func()); never a plain top-level function nearby (arr.push() is not push()).
       const isMember = (d: Located) => d.snippet.parentId !== null || d.snippet.receiver !== null;
       const nearby = (d: Located) => (ref.kind !== 'member' || isMember(d));
-      const tiers = [
-        cands.filter((d) => d.file === file && nearby(d)),
-        cands.filter((d) => imported.has(d.file.path)),
-        cands.filter((d) => d.dir === me.dir && nearby(d)),
-      ];
+      const defined = (d: Located) => ref.kind !== 'value' || !isMember(d);
+      const inFiles = (paths: Set<string>) => cands.filter((d) => paths.has(d.file.path) && defined(d));
+      const tiers = ref.imported
+        ? [inFiles(direct), inFiles(imported)]
+        : ref.kind === 'value'
+          ? [cands.filter((d) => d.file === file && defined(d))]
+          : [cands.filter((d) => d.file === file && nearby(d)), inFiles(direct), inFiles(imported), cands.filter((d) => d.dir === me.dir && nearby(d))];
       // obj.name() never resolves project-wide: `get`, `push`, `run` match far too much.
-      const globalOk = ref.kind !== 'member' && cands.length <= MAX_GLOBAL_CANDIDATES;
+      const globalOk = !ref.imported && ref.kind !== 'member' && ref.kind !== 'value' && cands.length <= MAX_GLOBAL_CANDIDATES;
       let chosen = tiers.find((t) => t.length > 0) ?? (globalOk ? cands : []);
       if (chosen.length > MAX_TIER_CANDIDATES) chosen = [];
       for (const target of chosen) {
         const kind: EdgeKind =
-          fromTest && !isTestPath(target.file.path) ? 'tests' : ref.kind === 'type' ? 'references' : 'calls';
+          fromTest && !isTestPath(target.file.path) ? 'tests' : ref.kind === 'type' || ref.kind === 'value' ? 'references' : 'calls';
         addEdge(me.snippet.id, target.snippet.id, kind, ref.count);
       }
     }

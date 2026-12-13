@@ -23,7 +23,7 @@ import type { IndexService } from '../indexing/service.js';
 import type { IndexStore } from '../indexing/store.js';
 import type { ProjectRegistry } from '../projects/registry.js';
 import { snippetsForRanges } from '../agents/activity.js';
-import { addDetachedWorktree, changedRanges, git, removeWorktree } from '../agents/git.js';
+import { addDetachedWorktree, git, patchRanges, removeWorktree, worktreeChanges } from '../agents/git.js';
 import type { PaneNotices } from '../agents/notices.js';
 import type { PaneManager } from '../agents/panes.js';
 import type { AgentStore } from '../agents/store.js';
@@ -32,7 +32,8 @@ import { WEAKENING, checkDefinitionChanges } from './integrity.js';
 import { WorktreeSetup } from './setup.js';
 import { ShadowHistory } from './shadow.js';
 import { reviewFeedbackPrompt, reviewerPrompt, verifierPrompt } from './skills.js';
-import { detectSmells } from './smells.js';
+import { sensitiveChanges } from './sensitive.js';
+import { detectSmells, parseUnifiedDiff } from './smells.js';
 import { renderTemplate } from '../skills/store.js';
 
 const PROSE_OR_CONFIG = /\.(md|mdx|rst|txt|json|ya?ml|toml|ini|cfg|lock)$/i;
@@ -73,12 +74,18 @@ const toReport = (r: ReportRow): Report => ({
   verdict: r.verdict, summary: r.summary, findings: JSON.parse(r.findings_json), signature: r.signature ?? null, createdAt: Number(r.created_at),
 });
 
+interface Inspection {
+  changes: FileChange[];
+  smells: Smell[];
+}
+
 /** Checks, verification state, smells, reports, history and verifier/reviewer agents. */
 export class ReviewService {
   readonly shadow: ShadowHistory;
   readonly settings: ChecksSettings;
   readonly setup: WorktreeSetup;
   private closed = false;
+  private readonly inspections = new Map<string, { key: string; result: Promise<Inspection> }>();
   private readonly running = new Map<string, { run: CheckRun; done: Promise<CheckRun> }>();
 
   constructor(private readonly d: ReviewDeps) {
@@ -91,6 +98,13 @@ export class ReviewService {
   async close(): Promise<void> {
     this.closed = true;
     await this.setup.close();
+  }
+
+  /** A pane is being deleted: stop what runs in its folder and drop what CIC kept about it. */
+  async forgetPane(pane: Pane): Promise<void> {
+    this.inspections.delete(pane.id);
+    await this.setup.forget(pane.cwd);
+    await this.shadow.removePane(pane.projectId, pane.id);
   }
 
   // ------------------------------------------------------------ worktree setup
@@ -269,23 +283,26 @@ export class ReviewService {
 
   // ------------------------------------------------------------ verification
 
-  async status(pane: Pane): Promise<{ state: VerificationState; evidence: string | null; smells: Smell[]; signature: string | null }> {
+  async status(pane: Pane): Promise<{ state: VerificationState; evidence: string | null; smells: Smell[]; signature: string | null; changes: FileChange[] }> {
     const project = this.project(pane.projectId);
-    const changes = pane.baseRef ? await changedRanges(pane.cwd, pane.baseRef) : [];
-    const smells = await this.smells(project, pane);
     const signature = await this.signature(pane);
-    if (pane.baseRef && changes.length === 0) return { state: 'no_changes', evidence: null, smells, signature };
+    const { changes, smells } = await this.inspect(project, pane, signature);
+    return { ...this.judge(pane, signature, changes, smells), smells, signature, changes };
+  }
+
+  private judge(pane: Pane, signature: string | null, changes: FileChange[], smells: Smell[]): { state: VerificationState; evidence: string | null } {
+    if (pane.baseRef && changes.length === 0) return { state: 'no_changes', evidence: null };
     const subject = this.subjectPane(pane);
     const run = this.runOn(subject.id, signature);
     if (run) {
       const altered = smells.some((s) => WEAKENING.has(s.rule));
-      return { state: run.status !== 'passed' ? 'failed' : altered ? 'checks_altered' : 'verified', evidence: evidenceLine(run.results), smells, signature };
+      return { state: run.status !== 'passed' ? 'failed' : altered ? 'checks_altered' : 'verified', evidence: evidenceLine(run.results) };
     }
     const last = this.d.db
       .prepare("SELECT * FROM check_runs WHERE pane_id = ? AND status != 'running' ORDER BY started_at DESC LIMIT 1")
       .get(subject.id) as RunRow | undefined;
-    if (!last) return { state: 'never_checked', evidence: null, smells, signature };
-    return { state: 'checked_then_edited', evidence: evidenceLine(toRun(last).results), smells, signature };
+    if (!last) return { state: 'never_checked', evidence: null };
+    return { state: 'checked_then_edited', evidence: evidenceLine(toRun(last).results) };
   }
 
   /**
@@ -309,118 +326,83 @@ export class ReviewService {
     return none('Not approved yet (approve the task, or get a passing verifier/reviewer report).');
   }
 
-  private async rawDiff(pane: Pane): Promise<string> {
-    if (!pane.baseRef) return '';
-    const tracked = await git(pane.cwd, ['-c', 'core.quotepath=off', 'diff', '--no-color', '--no-ext-diff', pane.baseRef, '--']);
-    const untracked = await git(pane.cwd, ['ls-files', '--others', '--exclude-standard', '-z']);
-    let out = tracked.stdout;
-    for (const f of untracked.stdout.split('\0').filter(Boolean).slice(0, 200)) {
-      const r = await git(pane.cwd, ['diff', '--no-color', '--no-index', '--', process.platform === 'win32' ? 'NUL' : '/dev/null', f]);
-      out += r.stdout;
+  /** What a pane's changes are and what stands out in them. Remembered until the code, the index or the checks change. */
+  private inspect(project: Project, pane: Pane, signature: string | null): Promise<Inspection> {
+    const checks = this.settings.get(project.id, project.root).checks;
+    const key = JSON.stringify([signature, pane.baseRef, this.d.index.status(project).stats?.indexedAt, checks]);
+    const known = this.inspections.get(pane.id);
+    if (signature && known?.key === key) return known.result;
+    const result = this.inspectNow(project, pane, checks);
+    if (signature) {
+      this.inspections.set(pane.id, { key, result });
+      result.catch(() => this.inspections.delete(pane.id));
     }
-    return out;
+    return result;
   }
 
-  private async smells(project: Project, pane: Pane): Promise<Smell[]> {
-    if (!pane.baseRef) return [];
+  private async inspectNow(project: Project, pane: Pane, checks: { name: string; command: string }[]): Promise<Inspection> {
     const base = pane.baseRef;
-    const { diff, tampered } = await this.inspect(project, pane, base);
-    return [...tampered, ...detectSmells(diff)].map((s) => ({
-      ...s,
-      snippetId: s.line ? (snippetsForRanges(this.d.indexStore.inFile(project.id, s.file), [[s.line - 1, s.line - 1]])[0] ?? null) : null,
-    }));
-  }
-
-  private async inspect(project: Project, pane: Pane, base: string) {
-    const [diff, names] = await Promise.all([this.rawDiff(pane), this.nameStatus(pane, base)]);
-    const tampered = await checkDefinitionChanges({
-      checks: this.settings.get(project.id, project.root).checks,
-      changes: [...names].map(([file, status]) => ({ file, status })),
-      before: async (file) => {
-        const r = await git(pane.cwd, ['show', `${base}:${file}`]);
-        return r.code === 0 ? r.stdout : null;
-      },
-      after: async (file) => {
-        try {
-          return fs.readFileSync(insideProject(pane.cwd, file), 'utf8');
-        } catch {
-          return null;
-        }
-      },
+    if (!base) return { changes: [], smells: [] };
+    const { patch, files } = await worktreeChanges(pane.cwd, base);
+    const before = async (file: string) => {
+      const r = await git(pane.cwd, ['show', `${base}:${file}`]);
+      return r.code === 0 ? r.stdout : null;
+    };
+    const after = async (file: string) => {
+      try {
+        return fs.readFileSync(insideProject(pane.cwd, file), 'utf8');
+      } catch {
+        return null;
+      }
+    };
+    // A renamed file is gone from its old place: a moved test setup is a changed one.
+    const moves = files.flatMap((f) => (f.from ? [{ file: f.from, status: 'deleted' as const }, { file: f.file, status: 'added' as const }] : [{ file: f.file, status: f.status }]));
+    const scripts = (text: string | null) => {
+      try {
+        return ((JSON.parse(text ?? '{}') as { scripts?: Record<string, string> }).scripts ?? {});
+      } catch {
+        return {};
+      }
+    };
+    const found = [
+      ...(await checkDefinitionChanges({ checks, changes: moves, before, after })),
+      ...(await sensitiveChanges(moves, async () => ({ before: scripts(await before('package.json')), after: scripts(await after('package.json')) }))),
+      ...detectSmells(patch),
+    ];
+    const inFile = new Map<string, ReturnType<IndexStore['inFile']>>();
+    const snippets = (file: string) => {
+      if (!inFile.has(file)) inFile.set(file, this.d.indexStore.inFile(project.id, file));
+      return inFile.get(file)!;
+    };
+    const smells: Smell[] = found.map((s) => ({ ...s, snippetId: s.line ? (snippetsForRanges(snippets(s.file), [[s.line - 1, s.line - 1]])[0] ?? null) : null }));
+    const ranges = new Map(patchRanges(patch).map((r) => [r.file, r.ranges]));
+    const counts = new Map(parseUnifiedDiff(patch).map((f) => [f.file, f]));
+    const changes = files.map(({ file, status }): FileChange => {
+      const snippetIds = snippetsForRanges(snippets(file), ranges.get(file) ?? []);
+      const fanIn = Math.max(0, ...snippetIds.map((id) => this.d.indexStore.fanIn(project.id, id)));
+      const additions = counts.get(file)?.added.length ?? 0;
+      const deletions = counts.get(file)?.removed.length ?? 0;
+      const smelly = smells.some((s) => s.file === file);
+      const attention: FileChange['attention'] =
+        smelly || fanIn >= 5 ? 'careful' : PROSE_OR_CONFIG.test(file) || (status !== 'added' && additions + deletions <= 3 && fanIn === 0) ? 'skim' : 'read';
+      return { file, status, additions, deletions, snippetIds, attention };
     });
-    return { diff, tampered };
-  }
-
-  /** Every changed file (new untracked ones included) and what happened to it. */
-  private async nameStatus(pane: Pane, base: string): Promise<Map<string, FileChange['status']>> {
-    const [tracked, untracked] = await Promise.all([
-      git(pane.cwd, ['-c', 'core.quotepath=off', 'diff', '--name-status', '--no-renames', base, '--']),
-      git(pane.cwd, ['ls-files', '--others', '--exclude-standard', '-z']),
-    ]);
-    const out = new Map<string, FileChange['status']>();
-    for (const l of tracked.stdout.split('\n')) {
-      const [s, f] = l.split('\t');
-      if (s && f) out.set(f.replace(/\r$/, ''), s.startsWith('A') ? 'added' : s.startsWith('D') ? 'deleted' : 'modified');
-    }
-    for (const f of untracked.stdout.split('\0').filter(Boolean)) out.set(f, 'added');
-    return out;
+    return { changes, smells };
   }
 
   async diff(pane: Pane, maxChars: number): Promise<{ diff: string; truncated: boolean; files: FileChange[] }> {
-    const diff = await this.rawDiff(pane);
-    const files = await this.changes(this.project(pane.projectId), pane);
-    return { diff: diff.slice(0, maxChars), truncated: diff.length > maxChars, files };
-  }
-
-  private async changes(project: Project, pane: Pane): Promise<FileChange[]> {
-    if (!pane.baseRef) return [];
-    const [numstat, status, ranges, smells] = await Promise.all([
-      git(pane.cwd, ['-c', 'core.quotepath=off', 'diff', '--numstat', pane.baseRef, '--']),
-      git(pane.cwd, ['-c', 'core.quotepath=off', 'diff', '--name-status', pane.baseRef, '--']),
-      changedRanges(pane.cwd, pane.baseRef),
-      this.smells(project, pane),
+    const project = this.project(pane.projectId);
+    const [diff, { changes }] = await Promise.all([
+      pane.baseRef ? worktreeChanges(pane.cwd, pane.baseRef).then((c) => c.patch) : '',
+      this.signature(pane).then((s) => this.inspect(project, pane, s)),
     ]);
-    const stats = new Map<string, { a: number; d: number }>();
-    for (const line of numstat.stdout.split('\n')) {
-      const [a, d, f] = line.split('\t');
-      if (f) stats.set(f, { a: Number(a) || 0, d: Number(d) || 0 });
-    }
-    const kinds = new Map<string, FileChange['status']>();
-    for (const line of status.stdout.split('\n')) {
-      const [s, ...rest] = line.split('\t');
-      if (!s || !rest.length) continue;
-      kinds.set(rest.at(-1)!, s.startsWith('A') ? 'added' : s.startsWith('D') ? 'deleted' : s.startsWith('R') ? 'renamed' : 'modified');
-    }
-    const links = this.d.graph.linkIndex(project.id, this.d.index.status(project).stats?.indexedAt ?? 0);
-    return ranges.map((c) => {
-      const snippetIds = c.ranges.length ? snippetsForRanges(this.d.indexStore.inFile(project.id, c.file), c.ranges) : [];
-      const fanIn = Math.max(0, ...snippetIds.map((id) => (links.inn.get(id) ?? []).filter((l) => l.kind !== 'contains').length));
-      const st = stats.get(c.file);
-      let additions = st?.a ?? 0;
-      if (!st && c.ranges.length === 0) {
-        try {
-          additions = fs.readFileSync(insideProject(pane.cwd, c.file), 'utf8').split('\n').length;
-        } catch {
-          additions = 0;
-        }
-      }
-      const deletions = st?.d ?? 0;
-      const smelly = smells.some((s) => s.file === c.file);
-      const attention: FileChange['attention'] =
-        smelly || fanIn >= 5 ? 'careful' : PROSE_OR_CONFIG.test(c.file) || (kinds.has(c.file) && additions + deletions <= 3 && fanIn === 0) ? 'skim' : 'read';
-      return { file: c.file, status: kinds.get(c.file) ?? (st ? 'modified' : 'added'), additions, deletions, snippetIds, attention };
-    });
+    return { diff: diff.slice(0, maxChars), truncated: diff.length > maxChars, files: changes };
   }
 
   async review(pane: Pane): Promise<Review> {
-    const project = this.project(pane.projectId);
-    const [status, changes, snapshots] = await Promise.all([
-      this.status(pane),
-      this.changes(project, pane),
-      this.shadow.list(project.id, pane.id, pane.cwd),
-    ]);
+    const [status, snapshots] = await Promise.all([this.status(pane), this.shadow.list(pane.projectId, pane.id, pane.cwd)]);
     const reports = (this.d.db.prepare('SELECT * FROM reports WHERE pane_id = ? ORDER BY created_at DESC').all(pane.id) as unknown as ReportRow[]).map(toReport);
-    return { paneId: pane.id, branch: pane.branch, baseRef: pane.baseRef, ...status, changes, lastRun: this.lastRun(pane.id), reports, snapshots };
+    return { paneId: pane.id, branch: pane.branch, baseRef: pane.baseRef, ...status, lastRun: this.lastRun(pane.id), reports, snapshots };
   }
 
   async fileVersions(pane: Pane, file: string): Promise<{ file: string; before: string | null; after: string | null }> {

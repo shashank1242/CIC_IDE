@@ -87,12 +87,12 @@ describe('saveSnippet', () => {
 
 describe('GraphService', () => {
   it('builds the universe, caches by version and merges pinned positions', async () => {
-    const { project, store, status, find } = await setup({
+    const { project, store, index, status, find } = await setup({
       'src/main.ts': "import { run } from './lib';\nexport function main() { run(); }\n",
       'src/lib.ts': 'export function run() { helper(); }\nfunction helper() {}\nexport function unused() {}\n',
     });
-    const graph = new GraphService(store);
-    const g = graph.get(project.id, status.stats!.indexedAt);
+    const graph = new GraphService(store, index.workers);
+    const g = await graph.get(project.id, status.stats!.indexedAt);
     const byName = Object.fromEntries(g.nodes.map((n) => [n.name, n]));
     expect(byName.main).toMatchObject({ entry: true, depth: 1, pinned: false });
     expect(byName.helper!.depth).toBeGreaterThan(byName.run!.depth);
@@ -101,9 +101,9 @@ describe('GraphService', () => {
     expect(g.galaxies.length).toBeGreaterThan(0);
 
     store.pin(project.id, [{ id: find('helper').id, x: 5, y: -7 }]);
-    const pinned = graph.get(project.id, status.stats!.indexedAt).nodes.find((n) => n.name === 'helper')!;
+    const pinned = (await graph.get(project.id, status.stats!.indexedAt)).nodes.find((n) => n.name === 'helper')!;
     expect(pinned).toMatchObject({ x: 5, y: -7, pinned: true });
     expect(store.unpin(project.id, null)).toBe(1);
-    expect(graph.get(project.id, status.stats!.indexedAt).nodes.find((n) => n.name === 'helper')!.pinned).toBe(false);
+    expect((await graph.get(project.id, status.stats!.indexedAt)).nodes.find((n) => n.name === 'helper')!.pinned).toBe(false);
   });
 });

@@ -84,7 +84,7 @@ export const Report = z.object({
 export type Report = z.infer<typeof Report>;
 
 export const Smell = z.object({
-  rule: z.enum(['tests_with_code', 'deleted_assertions', 'skipped_tests', 'new_suppressions', 'lowered_thresholds', 'deleted_tests', 'checks_changed']),
+  rule: z.enum(['tests_with_code', 'deleted_assertions', 'skipped_tests', 'new_suppressions', 'lowered_thresholds', 'deleted_tests', 'checks_changed', 'sensitive_file', 'possible_secret', 'hidden_characters']),
   message: z.string(),
   file: z.string(),
   line: z.number().nullable(),

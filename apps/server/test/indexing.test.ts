@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { resolveProject } from '@cic/indexer';
 import { openDb, type Db } from '../src/db.js';
 import { Hub } from '../src/hub.js';
 import { classify } from '../src/indexing/classify.js';
@@ -160,6 +161,28 @@ describe('IndexService', () => {
     expect(store.search(project.id, {}).items.map((x) => x.name)).toEqual(['f']);
     expect(store.extractorVersion(project.id)).toBeGreaterThan(1);
   });
+
+  it('gives the same links in background workers, after edits and deletions too', async () => {
+    const file = (i: number, calls: number) => `import { f${calls} } from './m${calls}';\nexport function f${i}() { return f${calls}(); }\n`;
+    const N = 60; // enough files to use the workers
+    for (let i = 0; i < N; i++) write(`src/m${i}.ts`, file(i, (i + 1) % N));
+    const { project, store, service } = setup();
+    const links = () => store.allEdges(project.id).map((e) => `${e.from}|${e.to}|${e.kind}|${e.weight}`).sort();
+    const fromScratch = () => resolveProject(store.allExtracts(project.id)).edges.map((e) => `${e.from}|${e.to}|${e.kind}|${e.weight}`).sort();
+
+    await service.index(project);
+    expect(links().length).toBeGreaterThanOrEqual(N);
+    expect(links()).toEqual(fromScratch());
+
+    write('src/m3.ts', file(3, 40)); // points somewhere else
+    fs.rmSync(path.join(root, 'src/m10.ts'));
+    await service.reindexFiles(project, ['src/m3.ts', 'src/m10.ts']);
+    expect(links()).toEqual(fromScratch());
+    const id = (name: string) => store.search(project.id, { query: name }).items.find((s) => s.name === name)!.id;
+    expect(store.get(project.id, id('f3'))!.outgoing.map((l) => l.snippet.name)).toContain('f40');
+    expect(store.fanIn(project.id, id('f40'))).toBe(store.get(project.id, id('f40'))!.incoming.filter((l) => l.kind !== 'contains').length);
+    await service.close();
+  }, 60_000);
 
   it('deletes the index when the project is removed', async () => {
     write('a.py', 'def f():\n    pass\n');

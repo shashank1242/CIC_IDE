@@ -64,7 +64,8 @@ export function createReviewHandlers(deps: { projects: ProjectRegistry; agents: 
       const me = caller(scope);
       const target = paneId ? agents.requirePane(paneId) : review.codePane(me);
       if (target.projectId !== me.projectId) throw new RpcError('not_found', 'Unknown pane');
-      return review.status(target);
+      const { state, evidence, smells } = await review.status(target);
+      return { state, evidence, smells };
     },
     'agent.diff': async ({ taskId, maxChars }, scope) => {
       const me = caller(scope);

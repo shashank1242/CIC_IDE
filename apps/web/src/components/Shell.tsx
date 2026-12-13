@@ -1,17 +1,19 @@
-import { useState } from 'react';
+import { Suspense, lazy, useState } from 'react';
 import { useApp, type Page } from '../store';
-import { UniverseView } from '../universe/UniverseView';
-import { AgentDock } from '../agents/AgentDock';
 import { TaskBoard } from '../agents/TaskBoard';
-import { ReportsPage } from '../review/ReportsPage';
-import { SettingsPage } from '../review/SettingsPage';
-import { SkillsPage } from '../skills/SkillsPage';
 import { ErrorBanner } from './ErrorBanner';
 import { IndexExplorer } from './IndexExplorer';
 import { TrustBanner } from './Trust';
-import { TeamPage } from '../team/TeamPage';
 import { PresenceBar } from '../team/PresenceBar';
 import { BranchMenu } from './BranchMenu';
+
+// Loaded when first shown, so signing in over a slow connection doesn't wait for the graph and terminal code.
+const UniverseView = lazy(() => import('../universe/UniverseView').then((m) => ({ default: m.UniverseView })));
+const AgentDock = lazy(() => import('../agents/AgentDock').then((m) => ({ default: m.AgentDock })));
+const ReportsPage = lazy(() => import('../review/ReportsPage').then((m) => ({ default: m.ReportsPage })));
+const SettingsPage = lazy(() => import('../review/SettingsPage').then((m) => ({ default: m.SettingsPage })));
+const SkillsPage = lazy(() => import('../skills/SkillsPage').then((m) => ({ default: m.SkillsPage })));
+const TeamPage = lazy(() => import('../team/TeamPage').then((m) => ({ default: m.TeamPage })));
 
 const PAGES: { id: Page; label: string }[] = [
   { id: 'universe', label: 'Universe' },
@@ -62,6 +64,7 @@ export function Shell() {
       {project && <TrustBanner project={project} />}
       <main className="workspace">
         <section className="stage">
+          <Suspense fallback={<div className="center muted">Loading…</div>}>
           {page === 'universe' && project ? (
             view === 'graph' ? (
               <UniverseView key={project.id} projectId={project.id} onShowList={() => setView('list')} />
@@ -81,8 +84,11 @@ export function Shell() {
           ) : (
             <Placeholder page={page} />
           )}
+          </Suspense>
         </section>
-        <aside className="dock">{project && <AgentDock project={project} />}</aside>
+        <aside className="dock">
+          <Suspense fallback={null}>{project && <AgentDock project={project} />}</Suspense>
+        </aside>
       </main>
       <footer className="statusbar">
         <span className={`dot ${status}`} /> daemon {status}

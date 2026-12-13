@@ -9,7 +9,7 @@ import type { Adjacency } from './adjacency';
 import { LENSES, applyFindings, applyLens, buildGraph, categorical, galaxyName, type EdgeAttrs, type Lens, type NodeAttrs } from './model';
 import { RefactorDialog, type RefactorProposal } from './RefactorDialog';
 import { UniverseRenderer } from './renderer';
-import { UniverseRenderer3D } from './renderer3d';
+import type { UniverseRenderer3D } from './renderer3d';
 import type { UniverseViewport, ViewMode } from './viewport';
 import { setSnippetDrag, useAgents } from '../agents/store';
 import { useTeam } from '../team/store';
@@ -45,6 +45,18 @@ export function UniverseView({ projectId, onShowList }: { projectId: string; onS
   const [tick, setTick] = useState(0);
   const [mode, setMode] = useState<ViewMode>(readMode);
   const [viewError, setViewError] = useState<string | null>(null);
+  /** The 3D renderer is large, so it is only fetched when someone switches to 3D. */
+  const [renderer3d, setRenderer3d] = useState<{ create: typeof UniverseRenderer3D } | null>(null);
+  useEffect(() => {
+    if (mode !== '3d' || renderer3d) return;
+    import('./renderer3d').then(
+      (m) => setRenderer3d({ create: m.UniverseRenderer3D }),
+      (e) => {
+        setViewError(`3D view unavailable: ${message(e)}`);
+        setMode('2d');
+      },
+    );
+  }, [mode, renderer3d]);
   const container = useRef<HTMLDivElement>(null);
   const renderer = useRef<UniverseViewport | null>(null);
   /** Last camera per mode, so switching 2D <-> 3D or reloading data keeps your place. */
@@ -92,7 +104,7 @@ export function UniverseView({ projectId, onShowList }: { projectId: string; onS
 
   // (Re)create the renderer whenever the data or view mode changes, keeping the camera.
   useEffect(() => {
-    if (!data || !built || !container.current) return;
+    if (!data || !built || !container.current || (mode === '3d' && !renderer3d)) return;
     const g = built.graph;
     adjacency.current = built.adjacency;
     if (renderer.current) cameras.current[renderer.current.mode] = renderer.current.getCameraState();
@@ -123,7 +135,7 @@ export function UniverseView({ projectId, onShowList }: { projectId: string; onS
     };
     let r: UniverseViewport;
     try {
-      r = mode === '3d' ? new UniverseRenderer3D(container.current, built, data, callbacks) : new UniverseRenderer(container.current, built, callbacks);
+      r = mode === '3d' ? new renderer3d!.create(container.current, built, data, callbacks) : new UniverseRenderer(container.current, built, callbacks);
       if (mode === '3d') setViewError(null);
     } catch (e) {
       // Most likely no WebGL for three.js (e.g. GPU blocklisted): fall back to 2D rather than a blank screen.
@@ -149,7 +161,7 @@ export function UniverseView({ projectId, onShowList }: { projectId: string; onS
     } else if (sel) setSelected(null);
     setTick((t) => t + 1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [built, mode]);
+  }, [built, mode, renderer3d]);
 
   const switchMode = useCallback((m: ViewMode) => {
     setMode(m);

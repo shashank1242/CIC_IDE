@@ -121,10 +121,26 @@ export class IndexStore {
     return rows.map((r) => JSON.parse(r.extract_json) as FileExtract);
   }
 
-  replaceEdges(projectId: string, edges: Edge[]): void {
-    this.db.prepare('DELETE FROM edges WHERE project_id = ?').run(projectId);
-    const insert = this.db.prepare('INSERT INTO edges (project_id, src, dst, kind, weight) VALUES (?, ?, ?, ?, ?)');
-    for (const e of edges) insert.run(projectId, e.from, e.to, e.kind, e.weight);
+  /** The database file, for background threads that open it themselves. */
+  file(): string {
+    const row = this.db.prepare('PRAGMA database_list').all().find((r) => r.name === 'main') as { file: string };
+    return row.file;
+  }
+
+  putEdges(projectId: string, edges: Edge[]): void {
+    const put = this.db.prepare('INSERT OR REPLACE INTO edges (project_id, src, dst, kind, weight) VALUES (?, ?, ?, ?, ?)');
+    for (const e of edges) put.run(projectId, e.from, e.to, e.kind, e.weight);
+  }
+
+  deleteEdges(projectId: string, edges: Edge[]): void {
+    const del = this.db.prepare('DELETE FROM edges WHERE project_id = ? AND src = ? AND dst = ? AND kind = ?');
+    for (const e of edges) del.run(projectId, e.from, e.to, e.kind);
+  }
+
+  /** How many other snippets link to this one (not counting the class or file it sits in). */
+  fanIn(projectId: string, id: string): number {
+    const r = this.db.prepare("SELECT COUNT(*) AS n FROM edges WHERE project_id = ? AND dst = ? AND kind != 'contains'").get(projectId, id) as { n: number };
+    return Number(r.n);
   }
 
   saveStats(projectId: string, stats: IndexStats, extractorVersion: number): void {

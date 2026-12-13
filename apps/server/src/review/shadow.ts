@@ -3,6 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Snapshot } from '@cic/protocol';
 import { ALWAYS_SKIP_DIRS } from '../indexing/discover.js';
+import { git } from '../agents/git.js';
+
+/** Never snapshot dependency or build caches, even in projects without a .gitignore. Project skills are code, though: they steer agents. */
+const EXCLUDE = `${[...ALWAYS_SKIP_DIRS].filter((d) => d !== '.cic').map((d) => `${d}/`).join('\n')}\n/.cic/*\n!/.cic/skills/\n`;
 
 /**
  * Shadow history: a hidden git directory per project (in CIC's home, never in
@@ -72,26 +76,29 @@ export class ShadowHistory {
 
   /** Create the shadow repo once, even when several callers race to it. */
   private ensure(projectId: string): Promise<void> {
-    const dir = this.gitDir(projectId);
-    if (fs.existsSync(path.join(dir, 'HEAD')) && !this.creating.has(projectId)) return Promise.resolve();
     let p = this.creating.get(projectId);
     if (!p) {
-      p = this.create(projectId).finally(() => this.creating.delete(projectId));
+      p = this.create(projectId);
       this.creating.set(projectId, p);
+      p.catch(() => this.creating.delete(projectId)); // try again next time
     }
     return p;
   }
 
   private async create(projectId: string): Promise<void> {
     const dir = this.gitDir(projectId);
-    if (fs.existsSync(path.join(dir, 'HEAD'))) return;
-    fs.mkdirSync(dir, { recursive: true });
-    await new Promise<void>((resolve, reject) =>
-      execFile('git', ['init', '--bare', '-q', '--template=', dir], { windowsHide: true }, (err) => (err ? reject(err) : resolve())),
-    );
-    // Never snapshot dependency or build caches, even in projects without a .gitignore.
+    if (!fs.existsSync(path.join(dir, 'HEAD'))) {
+      fs.mkdirSync(dir, { recursive: true });
+      await new Promise<void>((resolve, reject) =>
+        execFile('git', ['init', '--bare', '-q', '--template=', dir], { windowsHide: true }, (err) => (err ? reject(err) : resolve())),
+      );
+    }
     fs.mkdirSync(path.join(dir, 'info'), { recursive: true });
-    fs.writeFileSync(path.join(dir, 'info', 'exclude'), [...ALWAYS_SKIP_DIRS].map((d) => `${d}/`).join('\n') + '\n');
+    fs.writeFileSync(this.excludeFile(projectId), EXCLUDE);
+  }
+
+  private excludeFile(projectId: string): string {
+    return path.join(this.gitDir(projectId), 'info', 'exclude');
   }
 
   /** Content signature of the working tree right now (stages into the pane's private index). */
@@ -99,12 +106,23 @@ export class ShadowHistory {
     return this.serial(paneId, () => this.treeNow(projectId, paneId, workTree));
   }
 
-  private async treeNow(projectId: string, paneId: string, workTree: string): Promise<string | null> {
+  private async treeNow(projectId: string, paneId: string, workTree: string, retry = true): Promise<string | null> {
     await this.ensure(projectId);
-    const add = await this.run(projectId, workTree, paneId, ['add', '-A', '--', '.']);
+    const [add, ignored] = await Promise.all([
+      this.run(projectId, workTree, paneId, ['add', '-A', '--', '.']),
+      // Files the project's git tracks although ignore rules cover them: they ship too, so they count.
+      git(workTree, ['ls-files', '--cached', '--ignored', '--exclude-standard', `--exclude-from=${this.excludeFile(projectId)}`, '-z']),
+    ]);
     if (add.code !== 0) return null;
+    if (ignored.code === 0 && ignored.stdout) {
+      const r = await this.run(projectId, workTree, paneId, ['update-index', '--add', '--remove', '-z', '--stdin'], ignored.stdout);
+      if (r.code !== 0) return null;
+    }
     const tree = await this.run(projectId, workTree, paneId, ['write-tree']);
-    return tree.code === 0 ? tree.stdout.trim() : null;
+    if (tree.code === 0) return tree.stdout.trim();
+    // Housekeeping may have dropped what an old index points at: start it again.
+    fs.rmSync(path.join(this.gitDir(projectId), `index-${paneId}`), { force: true });
+    return retry ? this.treeNow(projectId, paneId, workTree, false) : null;
   }
 
   private async head(projectId: string, workTree: string, paneId: string): Promise<{ commit: string; tree: string } | null> {
@@ -184,9 +202,19 @@ export class ShadowHistory {
     });
   }
 
-  removePane(projectId: string, paneId: string): void {
+  removePane(projectId: string, paneId: string): Promise<void> {
     const dir = this.gitDir(projectId);
-    fs.rmSync(path.join(dir, `index-${paneId}`), { force: true });
-    fs.rmSync(path.join(dir, 'refs', 'heads', paneId), { force: true });
+    return this.serial(paneId, async () => {
+      if (!fs.existsSync(path.join(dir, 'HEAD'))) return;
+      await this.run(projectId, dir, paneId, ['update-ref', '-d', `refs/heads/${paneId}`]);
+      fs.rmSync(path.join(dir, `index-${paneId}`), { force: true });
+    });
+  }
+
+  /** Pack the snapshots git has piled up as loose files (it decides whether that's worth it). */
+  async tidy(projectId: string, signal: AbortSignal): Promise<void> {
+    const dir = this.gitDir(projectId);
+    if (!fs.existsSync(path.join(dir, 'HEAD'))) return;
+    await git(dir, ['-c', 'gc.autoDetach=false', 'gc', '--auto', '--quiet'], 10 * 60_000, { signal });
   }
 }

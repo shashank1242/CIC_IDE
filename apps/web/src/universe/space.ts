@@ -58,11 +58,6 @@ export function shellLayout(nodes: readonly ShellInput[], ringGap: number, darkD
   return out;
 }
 
-/** Radius of the 2D layout (rings plus the dark-matter ring). */
-export function layoutExtent(maxDepth: number, ringGap: number): number {
-  return (maxDepth + 1.2) * ringGap;
-}
-
 /**
  * Screen-space pick: the visible point under (px, py). Points are in CSS pixels
  * with `radius` their drawn radius; `w` is the clip-space w (distance), used to

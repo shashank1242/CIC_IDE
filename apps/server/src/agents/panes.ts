@@ -179,11 +179,14 @@ export class PaneManager {
     const stateDir = path.join(this.deps.cicHome, 'panes', id);
     fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
     const pluginDir = this.writeSkillsPlugin(stateDir, project, opts.extraSkills);
+    // Through a private file, not a setting: some CLIs take settings on their command line, which every user of the machine can read.
+    const tokenFile = path.join(stateDir, 'token');
+    fs.writeFileSync(tokenFile, token, { mode: 0o600 });
     const launch = platformLaunch(
       def.launch(exe, {
         mcpCommand: process.execPath,
         mcpArgs: [this.deps.mcpScript],
-        mcpEnv: { CIC_DAEMON_URL: this.deps.daemonUrl(), CIC_AGENT_TOKEN: token },
+        mcpEnv: { CIC_DAEMON_URL: this.deps.daemonUrl(), CIC_AGENT_TOKEN_FILE: tokenFile },
         stateDir,
         systemPrompt: SYSTEM_PROMPT,
         pluginDir,
@@ -193,7 +196,7 @@ export class PaneManager {
     );
     // Never hand the daemon's own session token to an agent.
     const env: Record<string, string> = {};
-    for (const [k, v] of Object.entries(process.env)) if (v !== undefined && k !== 'CIC_TOKEN') env[k] = v;
+    for (const [k, v] of Object.entries(process.env)) if (v !== undefined && k.toUpperCase() !== 'CIC_TOKEN') env[k] = v;
     env.TERM = 'xterm-256color';
     env.COLORTERM = 'truecolor';
     env.CIC_PANE_ID = id;
@@ -377,6 +380,11 @@ export class PaneManager {
   /** The daemon is shutting down. */
   get closing(): boolean {
     return this.shutDown;
+  }
+
+  /** When a running pane last printed something. */
+  lastOutputAt(paneId: string): number {
+    return this.live.get(paneId)?.lastOutputAt ?? 0;
   }
 
   livePanes(): Pane[] {

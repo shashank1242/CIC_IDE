@@ -6,6 +6,8 @@ import type { PaneManager } from './panes.js';
 import type { AgentStore } from './store.js';
 
 const POLL_MS = 4000;
+/** An agent that printed nothing since the last look has hardly changed files: look this much less often (someone may edit its folder by hand). */
+const QUIET_POLLS = 5;
 
 /**
  * Snippets a set of changed line ranges falls into. Uses the main checkout's
@@ -31,6 +33,7 @@ export class ActivityTracker {
   /** The poll in progress (shutdown waits for it: it reads the database). */
   private inFlight: Promise<void> | null = null;
   private stopped = false;
+  private readonly looked = new Map<string, { at: number; skipped: number }>();
 
   constructor(
     private readonly panes: PaneManager,
@@ -91,11 +94,19 @@ export class ActivityTracker {
 
   forget(paneId: string): void {
     this.last.delete(paneId);
+    this.looked.delete(paneId);
   }
 
   private async tick() {
     for (const pane of this.panes.livePanes()) {
       if (this.stopped) return;
+      const seen = this.looked.get(pane.id);
+      // Output right after the last look may belong to a change it missed, so look once more after it goes quiet.
+      if (seen && this.panes.lastOutputAt(pane.id) < seen.at - POLL_MS && seen.skipped < QUIET_POLLS - 1) {
+        seen.skipped++;
+        continue;
+      }
+      this.looked.set(pane.id, { at: Date.now(), skipped: 0 });
       await this.refresh(pane.id).catch(() => undefined);
       if (this.stopped) return;
       const current = this.agents.pane(pane.id);

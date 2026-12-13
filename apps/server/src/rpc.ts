@@ -14,7 +14,7 @@ import { RpcError } from './errors.js';
 
 /** A person: the owner (holds the daemon token) or a member (invite / GitHub). */
 /** `conn` names one browser tab's connection (absent for HTTP calls). */
-export type UserScope = { kind: 'user'; userId: string; role: Role; name: string; conn?: string };
+export type UserScope = { kind: 'user'; userId: string; role: Role; name: string; conn?: string; sessionId?: string };
 /** Who is calling: a person's browser session, or one agent pane (scoped to its project). */
 export type Scope = UserScope | { kind: 'agent'; paneId: string; projectId: string };
 

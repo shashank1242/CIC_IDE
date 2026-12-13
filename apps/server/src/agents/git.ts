@@ -1,5 +1,7 @@
 import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 export interface GitResult {
@@ -9,12 +11,12 @@ export interface GitResult {
 }
 
 /** Run git without a shell. Only call this for trusted projects (git runs repo hooks). */
-export function git(cwd: string, args: string[], timeoutMs = 60_000): Promise<GitResult> {
+export function git(cwd: string, args: string[], timeoutMs = 60_000, opts: { env?: NodeJS.ProcessEnv; signal?: AbortSignal } = {}): Promise<GitResult> {
   return new Promise((resolve) => {
     execFile(
       'git',
       args,
-      { cwd, timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } },
+      { cwd, timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...opts.env }, ...(opts.signal ? { signal: opts.signal } : {}) },
       (err, stdout, stderr) => {
         const code = err ? (typeof (err as { code?: unknown }).code === 'number' ? ((err as { code: number }).code) : 1) : 0;
         resolve({ code, stdout: String(stdout), stderr: String(stderr) });
@@ -83,43 +85,138 @@ export interface ChangedRange {
   ranges: [number, number][];
 }
 
-/** Lines changed in a worktree compared with its base commit (committed + uncommitted + untracked). */
-export async function changedRanges(cwd: string, baseRef: string): Promise<ChangedRange[]> {
+/** Changed lines per file in a `--unified=0` (or any) patch. */
+export function patchRanges(patch: string): ChangedRange[] {
   const out = new Map<string, ChangedRange>();
-  const diff = await git(cwd, ['-c', 'core.quotepath=off', 'diff', '--unified=0', '--no-color', '--no-ext-diff', baseRef, '--']);
-  if (diff.code === 0) {
-    let file: string | null = null;
-    let before = '';
-    let header = false;
-    for (const line of diff.stdout.split('\n')) {
-      if (line.startsWith('diff --git ')) {
-        header = true;
-        file = null;
-      } else if (header && line.startsWith('--- ')) {
-        before = line.slice(4).trim().replace(/^a\//, '');
-      } else if (header && line.startsWith('+++ ')) {
-        header = false;
-        const p = line.slice(4).trim();
-        if (p === '/dev/null') {
-          out.set(before, { file: before, ranges: [[0, Number.MAX_SAFE_INTEGER]] });
-          continue;
-        }
-        file = p.replace(/^b\//, '');
-        if (!out.has(file)) out.set(file, { file, ranges: [] });
-      } else if (line.startsWith('@@') && file) {
-        const m = /\+(\d+)(?:,(\d+))?/.exec(line);
-        if (!m) continue;
-        const start = Number(m[1]);
-        const count = m[2] === undefined ? 1 : Number(m[2]);
-        // count 0 = pure deletion: mark the line where text was removed
-        const s0 = Math.max(0, start - 1);
-        out.get(file)!.ranges.push([s0, count === 0 ? s0 : s0 + count - 1]);
+  let file: string | null = null;
+  let before = '';
+  let header = false;
+  let line = 0;
+  let open: [number, number] | null = null;
+  /** Lines were removed here and (so far) nothing was put in their place. */
+  let removed = false;
+  const mark = (at: number) => {
+    if (!file) return;
+    if (open && at <= open[1] + 1) open[1] = Math.max(open[1], at);
+    else out.get(file)!.ranges.push((open = [at, at]));
+  };
+  const flush = () => {
+    if (removed) mark(Math.max(0, line - 1));
+    removed = false;
+  };
+  for (const l of patch.split('\n')) {
+    if (l.startsWith('diff --git ')) {
+      flush();
+      header = true;
+      file = null;
+    } else if (header && l.startsWith('--- ')) {
+      before = l.slice(4).trim().replace(/^a\//, '');
+    } else if (header && l.startsWith('+++ ')) {
+      header = false;
+      const p = l.slice(4).trim();
+      if (p === '/dev/null') {
+        out.set(before, { file: before, ranges: [[0, Number.MAX_SAFE_INTEGER]] });
+        continue;
+      }
+      file = p.replace(/^b\//, '');
+      if (!out.has(file)) out.set(file, { file, ranges: [] });
+    } else if (l.startsWith('@@') && file) {
+      flush();
+      const m = /\+(\d+)(?:,(\d+))?/.exec(l);
+      if (!m) continue;
+      // "+5,0": text was removed after line 5, so mark that line.
+      line = m[2] === '0' ? Number(m[1]) : Number(m[1]) - 1;
+      open = null;
+    } else if (file && !header) {
+      if (l.startsWith('+')) {
+        removed = false;
+        mark(line++);
+      } else if (l.startsWith('-')) removed = true;
+      else if (l.startsWith(' ')) {
+        flush();
+        line++;
       }
     }
   }
-  const untracked = await git(cwd, ['ls-files', '--others', '--exclude-standard', '-z']);
+  flush();
+  return [...out.values()];
+}
+
+/** Lines changed in a worktree compared with its base commit (committed + uncommitted + untracked). Cheap enough to poll. */
+export async function changedRanges(cwd: string, baseRef: string): Promise<ChangedRange[]> {
+  const [diff, untracked] = await Promise.all([
+    git(cwd, ['-c', 'core.quotepath=off', 'diff', '--unified=0', '--no-color', '--no-ext-diff', baseRef, '--']),
+    git(cwd, ['ls-files', '--others', '--exclude-standard', '-z']),
+  ]);
+  const out = new Map(diff.code === 0 ? patchRanges(diff.stdout).map((r) => [r.file, r]) : []);
   if (untracked.code === 0) {
     for (const f of untracked.stdout.split('\0').filter(Boolean)) out.set(f, { file: f, ranges: [] });
   }
   return [...out.values()];
+}
+
+/** Use a private index for a worktree, so nothing changes in the agent's own git state. */
+async function withIndex<T>(cwd: string, fn: (run: (args: string[], timeoutMs?: number) => Promise<GitResult>, file: string) => Promise<T>): Promise<T> {
+  const file = path.join(os.tmpdir(), `cic-index-${crypto.randomUUID()}`);
+  try {
+    return await fn((args, timeoutMs) => git(cwd, args, timeoutMs, { env: { GIT_INDEX_FILE: file } }), file);
+  } finally {
+    fs.rmSync(file, { force: true });
+    fs.rmSync(`${file}.lock`, { force: true });
+  }
+}
+
+export interface WorktreeChanges {
+  /** Unified diff against the base, new files included. */
+  patch: string;
+  files: { file: string; status: 'added' | 'modified' | 'deleted' | 'renamed'; from?: string }[];
+}
+
+/** Everything that differs between a worktree and its base, including what the agent's git was told to overlook. */
+export function worktreeChanges(cwd: string, baseRef: string): Promise<WorktreeChanges> {
+  return withIndex(cwd, async (run, index) => {
+    const own = (await git(cwd, ['rev-parse', '--git-path', 'index'])).stdout.trim();
+    try {
+      fs.copyFileSync(path.resolve(cwd, own), index); // keeps git's record of unchanged files: much faster
+    } catch {
+      await run(['read-tree', 'HEAD']);
+    }
+    // `update-index --assume-unchanged` / `--skip-worktree` hide a file from every diff.
+    const flagged = (await run(['ls-files', '-v', '-z'])).stdout.split('\0').filter((l) => /^([a-z]|S) /.test(l)).map((l) => l.slice(2)).filter((f) => fs.existsSync(path.join(cwd, f)));
+    for (let i = 0; i < flagged.length; i += 200) {
+      const some = flagged.slice(i, i + 200);
+      await run(['update-index', '--no-assume-unchanged', '--', ...some]);
+      await run(['update-index', '--no-skip-worktree', '--', ...some]);
+    }
+    await run(['add', '--intent-to-add', '--', '.']);
+    const [patch, names] = await Promise.all([
+      run(['-c', 'core.quotepath=off', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', baseRef, '--']),
+      run(['diff', '--name-status', '-z', baseRef, '--']),
+    ]);
+    const files: WorktreeChanges['files'] = [];
+    const parts = names.stdout.split('\0');
+    for (let i = 0; i + 1 < parts.length; ) {
+      const s = parts[i++]!;
+      const first = parts[i++]!;
+      if (s.startsWith('R')) files.push({ file: parts[i++]!, status: 'renamed', from: first });
+      else if (s.startsWith('C')) files.push({ file: parts[i++]!, status: 'added' });
+      else files.push({ file: first, status: s === 'A' ? 'added' : s === 'D' ? 'deleted' : 'modified' });
+    }
+    return { patch: patch.stdout, files };
+  });
+}
+
+/**
+ * Files in a worktree that differ from a commit, compared by content: the agent's own index
+ * (and anything it was told to skip) plays no part.
+ */
+export function differsFromCommit(cwd: string, commit: string): Promise<string[]> {
+  return withIndex(cwd, async (run) => {
+    const read = await run(['read-tree', commit]);
+    if (read.code !== 0) throw new Error(read.stderr.trim() || `Cannot read ${commit}`);
+    await run(['add', '--intent-to-add', '--', '.']);
+    const diff = await run(['diff', '--name-only', '--no-ext-diff', '-z', commit, '--'], 180_000);
+    if (diff.code !== 0) throw new Error(diff.stderr.trim() || 'Cannot compare the files with the commit');
+    return diff.stdout.split('\0').filter(Boolean);
+  });
 }

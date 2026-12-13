@@ -21,7 +21,7 @@ export interface DeviceFlowStart {
 
 export type PollResult =
   | { status: 'pending'; interval: number }
-  | { status: 'done'; login: string; name: string | null }
+  | { status: 'done'; login: string; id: string; name: string | null }
   | { status: 'denied' | 'expired' | 'error'; message: string };
 
 interface Flow {
@@ -128,8 +128,8 @@ export class GitHubDeviceFlow {
       signal: AbortSignal.timeout(15_000),
     });
     if (!res.ok) return { status: 'error', message: `GitHub did not return your account (HTTP ${res.status}).` };
-    const u = (await res.json()) as { login?: unknown; name?: unknown };
-    if (typeof u.login !== 'string') return { status: 'error', message: 'GitHub did not return a login.' };
-    return { status: 'done', login: u.login, name: typeof u.name === 'string' ? u.name : null };
+    const u = (await res.json()) as { login?: unknown; id?: unknown; name?: unknown };
+    if (typeof u.login !== 'string' || typeof u.id !== 'number') return { status: 'error', message: 'GitHub did not say which account this is.' };
+    return { status: 'done', login: u.login, id: String(u.id), name: typeof u.name === 'string' ? u.name : null };
   }
 }

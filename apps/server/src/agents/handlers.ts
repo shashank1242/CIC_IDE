@@ -172,12 +172,12 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
     'messages.list': ({ projectId }) => agents.listMessages(project(projectId).id),
 
     // ------------------------------------------------------------ agent tools
-    'agent.overview': (_p, scope) => {
+    'agent.overview': async (_p, scope) => {
       const { paneId, projectId } = agentScope(scope);
       const p = project(projectId);
       const pane = agents.requirePane(paneId);
       const status = deps.index.status(p);
-      const u = graph.get(projectId, version(p));
+      const u = await graph.get(projectId, version(p));
       const entries = u.nodes
         .filter((n) => n.entry && n.kind !== 'block')
         .sort((a, b) => b.degOut - a.degOut)

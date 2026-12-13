@@ -160,6 +160,13 @@ export async function extractWithTreeSitter(
     const nameNodes = new Set<string>();
     const refs: { name: string; kind: ExtractedRef['kind']; index: number }[] = [];
     const imports: { source: string; index: number }[] = [];
+    // Names used as values: most identifiers in a file, so decide late and cheaply which ones matter.
+    const values: { name: string; index: number }[] = [];
+    const locals: { name: string; index: number }[] = [];
+    /** Positions that are declarations or labels, not uses. */
+    const notValues = new Set<number>();
+    /** Name in this file -> name where it is defined. */
+    const importedNames = new Map<string, string>();
 
     for (const match of query.matches(root)) {
       let def: QueryCapture | undefined;
@@ -168,6 +175,8 @@ export async function extractWithTreeSitter(
       let trait: QueryCapture | undefined;
       let importNode: QueryCapture | undefined;
       let importSrc: QueryCapture | undefined;
+      let importName: string | undefined;
+      let importAlias: string | undefined;
       for (const c of match.captures) {
         if (c.name.startsWith('def.') || c.name === 'scope') def = c;
         else if (c.name === 'name') name = c;
@@ -177,8 +186,19 @@ export async function extractWithTreeSitter(
         else if (c.name === 'import.source') importSrc = c;
         else if (c.name === 'ref.call' || c.name === 'ref.member' || c.name === 'ref.type') {
           refs.push({ name: c.node.text, kind: c.name.slice(4) as ExtractedRef['kind'], index: c.node.startIndex });
+          notValues.add(c.node.startIndex);
+        } else if (c.name === 'ref.value') values.push({ name: c.node.text, index: c.node.startIndex });
+        else if (c.name === 'local') {
+          locals.push({ name: c.node.text, index: c.node.startIndex });
+          notValues.add(c.node.startIndex);
+        } else if (c.name === 'skip') notValues.add(c.node.startIndex);
+        else if (c.name === 'import.name' || c.name === 'import.alias') {
+          if (c.name === 'import.name') importName = c.node.text;
+          else importAlias = c.node.text;
+          notValues.add(c.node.startIndex);
         }
       }
+      if (importName) importedNames.set(importAlias ?? importName, importName);
       if (def && name) {
         const kind = (def.name === 'scope' ? 'scope' : def.name.slice(4)) as DefKind;
         if (!(kind in KIND_PRIORITY)) continue;
@@ -402,14 +422,35 @@ export async function extractWithTreeSitter(
       return best;
     };
     const refMap = new Map<string, ExtractedRef>();
+    const addRef = (owner: ExtractedSnippet, name: string, kind: ExtractedRef['kind'], imported: boolean) => {
+      const key = `${owner.id}\0${name}\0${kind}\0${imported}`;
+      const existing = refMap.get(key);
+      if (existing) existing.count += 1;
+      else refMap.set(key, { snippetId: owner.id, name, kind, count: 1, ...(imported ? { imported: true as const } : {}) });
+    };
+    const declared = new Map<string, Set<string>>();
+    for (const l of locals) {
+      const owner = innermost(l.index);
+      if (!owner) continue;
+      if (!declared.has(owner.id)) declared.set(owner.id, new Set());
+      declared.get(owner.id)!.add(l.name);
+    }
     for (const r of refs) {
       if (nameNodes.has(`${r.index}:${r.index + r.name.length}`)) continue; // a definition's own name
       const owner = innermost(r.index);
       if (!owner) continue;
-      const key = `${owner.id}\0${r.name}\0${r.kind}`;
-      const existing = refMap.get(key);
-      if (existing) existing.count += 1;
-      else refMap.set(key, { snippetId: owner.id, name: r.name, kind: r.kind, count: 1 });
+      // `import { a as b }`: b() is a call of a, over there.
+      const original = r.kind === 'member' || declared.get(owner.id)?.has(r.name) ? undefined : importedNames.get(r.name);
+      if (original !== undefined && original !== r.name) addRef(owner, original, r.kind, true);
+      else addRef(owner, r.name, r.kind, false);
+    }
+    const topLevel = new Set(all.filter((s) => !s.parentId && !s.receiver && s.kind !== 'block' && s.kind !== 'section').map((s) => s.name));
+    for (const v of values) {
+      const original = importedNames.get(v.name);
+      if ((original === undefined && !topLevel.has(v.name)) || notValues.has(v.index) || nameNodes.has(`${v.index}:${v.index + v.name.length}`)) continue;
+      const owner = innermost(v.index);
+      if (!owner || declared.get(owner.id)?.has(v.name)) continue;
+      addRef(owner, original ?? v.name, 'value', original !== undefined);
     }
     const outImports: ExtractedImport[] = [];
     const seenImports = new Set<string>();

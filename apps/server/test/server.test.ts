@@ -16,13 +16,18 @@ beforeAll(async () => {
   home = fs.mkdtempSync(path.join(os.tmpdir(), 'cic-home-'));
   work = fs.mkdtempSync(path.join(os.tmpdir(), 'cic-work-'));
   process.env.CIC_LOG_LEVEL = 'silent';
+  const web = path.join(work, 'web');
+  fs.mkdirSync(path.join(web, 'assets'), { recursive: true });
+  fs.writeFileSync(path.join(web, 'index.html'), '<!doctype html><title>CIC</title>');
+  fs.writeFileSync(path.join(web, 'assets', 'a-1.js'), 'plain');
+  fs.writeFileSync(path.join(web, 'assets', 'a-1.js.br'), 'compressed');
   server = await createServer({
     cicHome: home,
     workspaceRoot: path.join(home, 'workspaces'),
     host: '127.0.0.1',
     port: 0,
     extraAllowedPorts: [],
-    webDist: null,
+    webDist: web,
     token: TOKEN,
   });
   port = await server.listen();
@@ -165,5 +170,23 @@ describe('WebSocket', () => {
     const ws = await connect({ authorization: `Bearer ${TOKEN}` });
     expect((await rpc(ws, '1', 'projects.list')).ok).toBe(true);
     ws.close();
+  });
+});
+
+describe('serving the web app', () => {
+  it('sends compressed files that browsers may keep, and a page they may not', async () => {
+    const js = await request('GET', '/assets/a-1.js', { 'accept-encoding': 'gzip, br' });
+    expect(js).toMatchObject({ status: 200, body: 'compressed' });
+    expect(js.headers).toMatchObject({ 'content-encoding': 'br', 'cache-control': 'public, max-age=31536000, immutable', 'x-content-type-options': 'nosniff' });
+    expect(js.headers['content-type']).toContain('javascript');
+    expect((await request('GET', '/assets/a-1.js')).body).toBe('plain');
+    const page = await request('GET', '/');
+    expect(page.headers['cache-control']).toBe('no-cache');
+    expect(page.headers['content-security-policy']).toContain("script-src 'self'");
+  });
+  it('says so when a file of an older version is gone, but serves the page for app addresses', async () => {
+    expect((await request('GET', '/assets/old.js')).status).toBe(404);
+    expect((await request('GET', '/some/page')).body).toContain('<title>CIC</title>');
+    expect((await request('GET', '/../home/cic.db')).body).not.toContain('SQLite');
   });
 });

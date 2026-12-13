@@ -53,9 +53,11 @@ export interface ExtractedSnippet extends Range {
 export interface ExtractedRef {
   snippetId: string;
   name: string;
-  /** call: bare call; member: obj.name() (resolved only locally); type: type use */
-  kind: 'call' | 'member' | 'type';
+  /** call: bare call; member: obj.name() (resolved only locally); type: type use; value: a constant or function passed around */
+  kind: 'call' | 'member' | 'type' | 'value';
   count: number;
+  /** The name comes from an import: it can only be defined in an imported file. */
+  imported?: true;
 }
 
 export interface ExtractedImport {
@@ -78,7 +80,7 @@ export interface FileExtract {
  * Bump whenever extraction output changes (queries, chunking, ids): cached
  * per-file results from an older version are then re-extracted.
  */
-export const EXTRACTOR_VERSION = 3;
+export const EXTRACTOR_VERSION = 4;
 
 export type EdgeKind = 'calls' | 'references' | 'imports' | 'tests' | 'contains';
 

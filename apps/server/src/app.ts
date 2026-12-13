@@ -101,7 +101,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
     const bearer = RequestGuard.bearer(headers);
     if (bearer && tokenMatches(token, bearer)) return { kind: 'user', userId: owner.id, role: 'owner', name: team.get(owner.id)?.name ?? owner.name };
     const s = team.resolveSession(RequestGuard.sessionSecret(headers));
-    return s ? { kind: 'user', userId: s.user.id, role: s.user.role, name: s.user.name } : null;
+    return s ? { kind: 'user', userId: s.user.id, role: s.user.role, name: s.user.name, sessionId: s.sessionId } : null;
   };
   const remoteKey = (req: { socket: { remoteAddress?: string | undefined } }, kind: string) => `${kind}:${req.socket.remoteAddress ?? '?'}`;
   const isSecure = (req: { protocol?: string; headers: IncomingMessage['headers'] }) => req.protocol === 'https' || guard.isSecureHost(req.headers.host);
@@ -113,7 +113,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
   const indexStore = new IndexStore(db);
   const index = new IndexService(indexStore, hub, app.log);
   const clones = new CloneManager(config.workspaceRoot, projects, hub, config.allowLocalRemotes ?? false);
-  const graph = new GraphService(indexStore);
+  const graph = new GraphService(indexStore, index.workers);
   const agents = new AgentStore(db);
   let boundPort = config.port;
   const skills = new SkillStore(db, config.cicHome);
@@ -166,7 +166,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
   hub.onConnClosed((conn) => coedit.leave(conn));
   const handlers = {
     ...createHandlers({
-      version: VERSION, startedAt, cicHome: config.cicHome, projects, hub, index, indexStore, clones, graph,
+      version: VERSION, startedAt, audit: (userId, action, detail) => team.audit(userId, action, detail), cicHome: config.cicHome, projects, hub, index, indexStore, clones, graph,
       onProjectRemoved: (id) => {
         for (const pane of agents.listPanes(id)) panes.close(pane.id);
       },
@@ -175,10 +175,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
       projects, hub, panes, agents, index, indexStore, graph, activity, live, notices,
       signature: (pane) => review.signature(pane),
       onTaskComplete: (task) => review.onTaskComplete(task),
-      onDiscard: async (pane) => {
-        await review.setup.forget(pane.cwd);
-        review.shadow.removePane(pane.projectId, pane.id);
-      },
+      onDiscard: (pane) => review.forgetPane(pane),
     }),
     ...createReviewHandlers({ projects, agents, review }),
     ...createSkillHandlers({ projects, skills, panes, hub }),
@@ -189,7 +186,9 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
         db, hub, projects, agents, review, worktreesRoot: panes.worktreesRoot,
         ...(config.githubApi ? { githubApi: config.githubApi } : {}),
         ...(config.tokenStore ? { tokens: config.tokenStore } : {}),
+        audit: (userId, action, detail) => team.audit(userId, action, detail),
       }),
+      (userId, action, detail) => team.audit(userId, action, detail),
     ),
   };
 
@@ -257,7 +256,8 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
 
   // Sign out this browser (ends this session only).
   app.delete('/api/session', async (req, reply) => {
-    team.endSession(RequestGuard.sessionSecret(req.headers));
+    const ended = team.endSession(RequestGuard.sessionSecret(req.headers));
+    if (ended) hub.closeSession(ended);
     reply.header('set-cookie', clearedSessionCookie(req.headers.host));
     return reply.code(204).send();
   });
@@ -306,9 +306,9 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
       return reply.code(502).send({ status: 'error', message: `Could not reach GitHub: ${err instanceof Error ? err.message : String(err)}` });
     }
     if (r.status !== 'done') return r;
-    const user = team.githubUser(r.login, r.name);
+    const user = team.githubUser(r.login, r.id, r.name);
     if (!user) {
-      team.audit(null, 'signin.refused', `GitHub ${r.login} is not on the allowlist`);
+      team.audit(null, 'signin.refused', `GitHub ${r.login} (account ${r.id}) is not allowed`);
       return { status: 'not_allowed', message: `GitHub account ${r.login} is not allowed on this CIC. Ask the owner to add it.` };
     }
     throttle.succeed(remoteKey(req, 'github'));
@@ -319,9 +319,16 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
   });
 
   if (config.webDist && fs.existsSync(path.join(config.webDist, 'index.html'))) {
-    await app.register(fastifyStatic, { root: config.webDist, prefix: '/' });
+    await app.register(fastifyStatic, {
+      root: config.webDist,
+      prefix: '/',
+      preCompressed: true,
+      cacheControl: false,
+      // Built files carry a hash of their content in their name; the page that names them must always be fresh.
+      setHeaders: (res, file) => void res.header('cache-control', /[\\/]assets[\\/]/.test(file) ? 'public, max-age=31536000, immutable' : 'no-cache'),
+    });
     app.setNotFoundHandler((req, reply) => {
-      if (req.method === 'GET' && !req.url.startsWith('/api/')) return reply.sendFile('index.html');
+      if (req.method === 'GET' && !req.url.startsWith('/api/') && !req.url.startsWith('/assets/')) return reply.sendFile('index.html');
       return reply.code(404).send({ error: 'not_found' });
     });
   }
@@ -359,6 +366,8 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
   }
   app.server.on('upgrade', onUpgrade);
 
+  const closing = new AbortController();
+  let tidying: Promise<void> = Promise.resolve();
   const alive = new WeakMap<WebSocket, boolean>();
   const heartbeat = setInterval(() => {
     for (const ws of wss.clients) {
@@ -380,7 +389,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
       // Each tab gets its own connection id (co-editing rooms are per tab).
       scope = { ...scope, conn: crypto.randomBytes(9).toString('hex') };
       const wasOnline = hub.isOnline(scope.userId);
-      hub.add(ws, scope.userId, scope.conn);
+      hub.add(ws, scope.userId, scope.conn, scope.sessionId);
       if (!wasOnline) hub.broadcast(Topics.usersChanged, team.list());
     }
     ws.on('message', (data, isBinary) => {
@@ -415,6 +424,11 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
       // Only now is it certain that no other CIC is running these panes.
       agents.markAllExited();
       activity.start();
+      team.tidy();
+      // One project at a time, in the background: snapshots pile up as loose files.
+      tidying = (async () => {
+        for (const p of projects.list()) if (!closing.signal.aborted) await review.shadow.tidy(p.id, closing.signal).catch((err) => app.log.warn({ err }, 'could not tidy snapshots'));
+      })();
       await sharing.restore();
       // Port 0 (tests) binds a random port: trust that one.
       guard = new RequestGuard(allowedPorts(port), publicOrigins);
@@ -423,6 +437,8 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
     team,
     coedit,
     async close() {
+      closing.abort();
+      await tidying;
       clones.closeAll();
       await activity.stop();
       panes.closeAll();

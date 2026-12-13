@@ -7,10 +7,11 @@ import type { Hub } from '../hub.js';
 import type { ProjectRegistry } from '../projects/registry.js';
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { addDetachedWorktree, git, removeWorktree } from '../agents/git.js';
+import { addDetachedWorktree, differsFromCommit, git, removeWorktree } from '../agents/git.js';
 import { which } from '../agents/profiles.js';
 import type { AgentStore } from '../agents/store.js';
 import { WEAKENING } from '../review/integrity.js';
+import { NEEDS_PERSON } from '../review/sensitive.js';
 import type { ReviewService } from '../review/service.js';
 import { evidenceLine } from '../review/checks.js';
 import { parseRepoUrl } from '../repos/url.js';
@@ -30,6 +31,14 @@ export interface ShipDeps {
   githubApi?: string;
   /** Token store (tests inject an in-memory one instead of the OS keychain). */
   tokens?: { get(): string | null; set(token: string): void; delete(): void };
+  /** Remember who did what. */
+  audit?: (userId: string, action: string, detail: string) => void;
+}
+
+/** The person shipping. */
+export interface By {
+  userId: string;
+  name: string;
 }
 
 const keychain = {
@@ -146,7 +155,12 @@ export class ShipService {
               : 'There are no changes to ship.',
       );
     }
-    if (approval.reason && !(state === 'checks_altered' && reasons.length)) reasons.push(approval.reason);
+    const risky = approval.person ? [] : smells.filter((s) => NEEDS_PERSON.has(s.rule));
+    if (risky.length) {
+      const what = risky.slice(0, 3).map((s) => `${s.file}: ${s.message}`).join('; ');
+      reasons.push(`Only a person can approve this change (${what}${risky.length > 3 ? `; and ${risky.length - 3} more` : ''}).`);
+    }
+    if (approval.reason && !(reasons.length && (state === 'checks_altered' || risky.length))) reasons.push(approval.reason);
     return { checks: state, approved: Boolean(approvedBy), approvedBy, ok: reasons.length === 0, reasons };
   }
 
@@ -154,6 +168,26 @@ export class ShipService {
     const gate = await this.gate(pane);
     if (!gate.ok && !override) throw new RpcError('forbidden', `Ship gate: ${gate.reasons.join(' ')} Fix this, or ship with an override reason.`);
     return gate;
+  }
+
+  /**
+   * The commit that would ship, after making sure it holds exactly the files that were
+   * checked and reviewed. `git status` can't be asked: it skips files it was told to skip.
+   */
+  private async checkedCommit(pane: Pane): Promise<string> {
+    const commit = (await git(pane.cwd, ['rev-parse', 'HEAD'])).stdout.trim();
+    const differing = await differsFromCommit(pane.cwd, commit);
+    if (differing.length) {
+      throw new RpcError('invalid_params', `Commit the changes first. These files are not the same as in the last commit, so it isn't what was checked: ${differing.slice(0, 5).join(', ')}${differing.length > 5 ? ', …' : ''}`);
+    }
+    return commit;
+  }
+
+  private log(pane: Pane, action: string, by: By | undefined, gate: ShipGate, override: string | undefined): void {
+    if (!by) return;
+    const title = this.task(pane)?.title ?? pane.title;
+    if (override && !gate.ok) this.d.audit?.(by.userId, 'ship.override', `${action} “${title}”: ${override} (${gate.reasons.join(' ')})`);
+    else this.d.audit?.(by.userId, `ship.${action}`, title);
   }
 
   private async baseBranch(root: string): Promise<string | null> {
@@ -232,17 +266,18 @@ export class ShipService {
     return { commit: head.stdout.trim(), files };
   }
 
-  async push(paneId: string, override?: string): Promise<{ branch: string; output: string }> {
+  async push(paneId: string, override?: string, by?: By): Promise<{ branch: string; output: string }> {
     const pane = this.pane(paneId);
-    await this.requireGate(pane, override);
-    const dirty = await git(pane.cwd, ['status', '--porcelain']);
-    if (dirty.stdout.trim()) throw new RpcError('invalid_params', 'Commit the changes before pushing.');
-    const r = await git(pane.cwd, ['push', '-u', 'origin', `HEAD:refs/heads/${pane.branch}`], 180_000);
+    const gate = await this.requireGate(pane, override);
+    const commit = await this.checkedCommit(pane);
+    const r = await git(pane.cwd, ['push', 'origin', `${commit}:refs/heads/${pane.branch}`], 180_000);
     if (r.code !== 0) throw new RpcError('internal', `git push failed: ${(r.stderr || r.stdout).trim().slice(0, 800)}`);
+    await git(pane.cwd, ['branch', `--set-upstream-to=origin/${pane.branch}`]);
+    this.log(pane, 'push', by, gate, override);
     return { branch: pane.branch!, output: (r.stderr || r.stdout).trim().slice(0, 2000) };
   }
 
-  async pr(paneId: string, opts: { base: string; title: string; body: string; override?: string; draft?: boolean; by?: string }): Promise<{ url: string }> {
+  async pr(paneId: string, opts: { base: string; title: string; body: string; override?: string; draft?: boolean; by?: By }): Promise<{ url: string }> {
     const pane = this.pane(paneId);
     const gate = await this.requireGate(pane, opts.override);
     const project = this.d.projects.get(pane.projectId)!;
@@ -250,7 +285,9 @@ export class ShipService {
     if (!remote?.github) throw new RpcError('invalid_params', 'Pull requests need a github.com "origin" remote.');
     const upstream = await git(pane.cwd, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']);
     if (upstream.code !== 0) throw new RpcError('invalid_params', 'Push the branch first.');
-    const body = opts.override && !gate.ok ? `${opts.body}\n\n> Shipped past the CIC gate${opts.by ? ` by ${opts.by}` : ''}: ${opts.override}\n> (${gate.reasons.join(' ')})` : opts.body;
+    const commit = await this.checkedCommit(pane);
+    if ((await git(pane.cwd, ['rev-parse', '@{u}'])).stdout.trim() !== commit) throw new RpcError('invalid_params', 'The pushed branch is not the version that was checked. Push again first.');
+    const body = opts.override && !gate.ok ? `${opts.body}\n\n> Shipped past the CIC gate${opts.by ? ` by ${opts.by.name}` : ''}: ${opts.override}\n> (${gate.reasons.join(' ')})` : opts.body;
     const provider = await this.provider();
     if (!provider.ready) throw new RpcError('invalid_params', provider.detail);
     let url: string;
@@ -275,46 +312,48 @@ export class ShipService {
       }
       url = json.html_url;
     }
+    this.log(pane, 'pr', opts.by, gate, opts.override);
     this.markShipped(pane, { prUrl: url });
     return { url };
   }
 
-  async merge(paneId: string, base: string, override?: string, by?: string): Promise<{ commit: string }> {
+  async merge(paneId: string, base: string, override?: string, by?: By): Promise<{ commit: string }> {
     const pane = this.pane(paneId);
-    await this.requireGate(pane, override);
+    const gate = await this.requireGate(pane, override);
     const project = this.d.projects.get(pane.projectId)!;
     const root = project.root;
-    const dirtyPane = await git(pane.cwd, ['status', '--porcelain']);
-    if (dirtyPane.stdout.trim()) throw new RpcError('invalid_params', 'Commit the changes before merging.');
+    // Merge this commit, not the branch: the branch could move while we look.
+    const work = await this.checkedCommit(pane);
     const head = await git(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
     if (head.stdout.trim() !== base) throw new RpcError('conflict', `The main checkout is on "${head.stdout.trim()}", not "${base}". Switch it to ${base} first.`);
     const dirtyRoot = await git(root, ['status', '--porcelain', '--untracked-files=no']);
     if (dirtyRoot.stdout.trim()) throw new RpcError('conflict', 'The main checkout has uncommitted changes. Commit or stash them first.');
-    const message = `Merge ${pane.branch}${override ? `\n\nShipped past the CIC gate${by ? ` by ${by}` : ''}: ${override}` : ''}`;
+    const message = `Merge ${pane.branch}${override ? `\n\nShipped past the CIC gate${by ? ` by ${by.name}` : ''}: ${override}` : ''}`;
     // When main hasn't moved since this work started, the merged code is the code that was checked.
-    const upToDate = (await git(root, ['merge-base', '--is-ancestor', 'HEAD', pane.branch!])).code === 0;
-    if (!upToDate && !override) await this.mergeChecked(pane, root, base, message);
+    const upToDate = (await git(root, ['merge-base', '--is-ancestor', 'HEAD', work])).code === 0;
+    if (!upToDate && !override) await this.mergeChecked(pane, work, root, base, message);
     else {
       // (merge has no stdin message option; execFile passes -m safely without a shell)
-      const m = await run('git', ['merge', '--no-ff', '-m', message, pane.branch!], root);
+      const m = await run('git', ['merge', '--no-ff', '-m', message, work], root);
       if (m.code !== 0) {
         await git(root, ['merge', '--abort']);
         throw new RpcError('conflict', `Merge conflict, nothing was changed: ${(m.stdout || m.stderr).trim().slice(0, 800)}`);
       }
     }
     const commit = (await git(root, ['rev-parse', 'HEAD'])).stdout.trim();
+    this.log(pane, 'merge', by, gate, override);
     this.markShipped(pane, {});
     return { commit };
   }
 
   /** Merge in a throwaway worktree, run the checks there, and only then move the main checkout to the result. */
-  private async mergeChecked(pane: Pane, root: string, base: string, message: string): Promise<void> {
+  private async mergeChecked(pane: Pane, work: string, root: string, base: string, message: string): Promise<void> {
     const project = this.d.projects.get(pane.projectId)!;
     const start = (await git(root, ['rev-parse', 'HEAD'])).stdout.trim();
     const dir = path.join(this.d.worktreesRoot, project.id, `merge-${crypto.randomUUID().slice(0, 8)}`);
     try {
       await addDetachedWorktree(root, dir, start);
-      const m = await run('git', ['merge', '--no-ff', '-m', message, pane.branch!], dir);
+      const m = await run('git', ['merge', '--no-ff', '-m', message, work], dir);
       if (m.code !== 0) throw new RpcError('conflict', `Merge conflict, nothing was changed: ${(m.stdout || m.stderr).trim().slice(0, 800)}`);
       const merged = (await git(dir, ['rev-parse', 'HEAD'])).stdout.trim();
       const checks = await this.d.review.checkMerge(project, pane, dir, base);

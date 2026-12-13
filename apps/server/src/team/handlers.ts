@@ -113,6 +113,11 @@ export function createTeamHandlers({ team, live, hub, sharing, agents, coedit }:
     'team.github': () => team.github(),
     'team.setGithub': (v, scope) => {
       const saved = team.setGithub(v);
+      for (const u of team.removedFromGithub()) {
+        hub.closeUser(u.id, 'Your GitHub account was taken off the list for this CIC.');
+        live.userLeft(u.id);
+      }
+      usersChanged();
       team.audit(person(scope).userId, 'github.settings', `client ${saved.clientId ? 'set' : 'cleared'}; ${saved.allowed.length} allowed login(s)`);
       return saved;
     },

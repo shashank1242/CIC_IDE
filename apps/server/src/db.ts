@@ -199,6 +199,11 @@ const MIGRATIONS: string[] = [
    ALTER TABLE panes ADD COLUMN review_signature TEXT;
    ALTER TABLE panes ADD COLUMN session_id TEXT;
    ALTER TABLE panes ADD COLUMN launches INTEGER NOT NULL DEFAULT 1;`,
+  // Everything lists and searches show, without reading every snippet's code from disk.
+  `CREATE INDEX snippets_summary ON snippets(project_id, file, start_line, id, lang, kind, name, qualified_name, parent_id, end_line);
+   DROP INDEX snippets_by_file;`,
+  // GitHub names can be given up and taken by someone else; the account number can't.
+  `ALTER TABLE users ADD COLUMN github_id TEXT;`,
 ];
 
 export type Db = DatabaseSync;
@@ -217,7 +222,7 @@ export function openDb(cicHome: string): Db {
   fs.mkdirSync(cicHome, { recursive: true, mode: 0o700 });
   restrictToOwner(cicHome);
   const db = new DatabaseSync(path.join(cicHome, 'cic.db'));
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -65536; PRAGMA temp_store = MEMORY; PRAGMA wal_autocheckpoint = 16000; PRAGMA journal_size_limit = 67108864;');
   migrate(db);
   return db;
 }

@@ -92,6 +92,12 @@ function ramp(t: number): string {
 
 export const DIM = '#2a2f45';
 
+/** Styles, data and prose are used by name from outside the code, so "nothing links to it" says nothing there. */
+const NOT_CODE = new Set(['css', 'scss', 'json', 'yaml', 'toml', 'html', 'ini', 'markdown', 'rst', 'asciidoc', 'tex']);
+export function isDeadCode(n: GraphNode): boolean {
+  return n.dark && !NOT_CODE.has(n.lang) && n.kind !== 'block' && n.kind !== 'section';
+}
+
 export function hotspotScore(n: GraphNode): number {
   return Math.log2(1 + n.degIn) * Math.log2(2 + n.loc);
 }
@@ -109,7 +115,7 @@ export function nodeColor(n: GraphNode, lens: Lens, maxDepth: number, maxHot: nu
     case 'hotspots':
       return ramp(maxHot > 0 ? hotspotScore(n) / maxHot : 0);
     case 'dead':
-      return n.dark ? '#ff6b7a' : DIM;
+      return isDeadCode(n) ? '#ff6b7a' : DIM;
     case 'cycles':
       return n.cycle ? '#ffb454' : DIM;
     case 'findings':

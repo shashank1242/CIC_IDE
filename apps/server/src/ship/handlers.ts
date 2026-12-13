@@ -1,19 +1,30 @@
 import type { Handlers } from '../rpc.js';
 import { person } from '../team/handlers.js';
-import type { ShipService } from './service.js';
+import type { Scope } from '../rpc.js';
+import type { By, ShipService } from './service.js';
 
 type ShipHandlers = Pick<Handlers, Extract<keyof Handlers, `ship.${string}` | `git.${string}`>>;
 
-export function createShipHandlers(ship: ShipService): ShipHandlers {
+export function createShipHandlers(ship: ShipService, audit: (userId: string, action: string, detail: string) => void): ShipHandlers {
+  const by = (scope: Scope): By => {
+    const { userId, name } = person(scope);
+    return { userId, name };
+  };
   return {
     'ship.status': ({ paneId }) => ship.status(paneId),
     'ship.commit': ({ paneId, message }) => ship.commit(paneId, message),
-    'ship.push': ({ paneId, override }) => ship.push(paneId, override),
-    'ship.pr': ({ paneId, ...opts }, scope) => ship.pr(paneId, { ...opts, by: person(scope).name }),
-    'ship.merge': ({ paneId, base, override }, scope) => ship.merge(paneId, base, override, person(scope).name),
+    'ship.push': ({ paneId, override }, scope) => ship.push(paneId, override, by(scope)),
+    'ship.pr': ({ paneId, ...opts }, scope) => ship.pr(paneId, { ...opts, by: by(scope) }),
+    'ship.merge': ({ paneId, base, override }, scope) => ship.merge(paneId, base, override, by(scope)),
     'git.provider': () => ship.provider(),
     'git.setProvider': ({ kind }) => ship.setProvider(kind),
-    'git.setToken': ({ token }) => ship.setToken(token),
-    'git.deleteToken': () => ship.deleteToken(),
+    'git.setToken': ({ token }, scope) => {
+      audit(person(scope).userId, 'github.token', 'stored');
+      return ship.setToken(token);
+    },
+    'git.deleteToken': (_p, scope) => {
+      audit(person(scope).userId, 'github.token', 'removed');
+      return ship.deleteToken();
+    },
   };
 }

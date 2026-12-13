@@ -53,21 +53,23 @@ npm run typecheck
 6. **Ship** from the review: commit, then the gate (checks verified on this exact code, plus an approval), then push and open a PR (gh, or a GitHub token in the OS keychain), or merge locally. If the base branch has moved on, a local merge first runs the checks on the two combined, and leaves the branch alone if they fail.
 
    An approval covers one exact version of the code: any later change needs approving again. When a change also touches the tests or how they run (a deleted or skipped test, a different test command or configuration), only a person can approve it, not a verifier agent.
+
+   The same goes for changes that reach past the code itself: build-server workflows, git hooks, install scripts, instructions that steer AI agents (`CLAUDE.md`, `AGENTS.md`, project skills), anything that looks like a credential, and invisible characters that make text read differently from what it does. Before pushing or merging, CIC also compares the commit with the files that were checked, byte for byte, without relying on what the agent's git says is unchanged.
 7. **Skills** (Skills tab) are SKILL.md instructions, at built-in, global or project level. Claude panes load them natively; other agents read them through `cic_skills`.
 
 ## Security model
 
 - The daemon binds to **127.0.0.1 only**. Agent panes give shell access, so never expose the daemon to a network. To reach it from another machine, tunnel over SSH (see below).
 - A random 256-bit token is generated each time the daemon starts; whoever has it is the **owner**. It is shown in CIC's own terminal and never written to disk, because agents run as your user and could read it. Opening the printed link (or `Authorization: Bearer <token>`) signs the owner in.
-- Every person gets their own session: a random secret in an HttpOnly cookie, of which CIC stores only a hash. Sessions survive daemon restarts, end after 30 days unused, on **Sign out**, or when the owner removes the person. Invite codes are likewise single-use, expire, and are stored only as hashes.
+- Every person gets their own session: a random secret in an HttpOnly cookie, of which CIC stores only a hash. Sessions survive daemon restarts, end after 30 days unused, on **Sign out** (in every tab of that browser), or when the owner removes the person. Invite codes are likewise single-use, expire, and are stored only as hashes.
 - Owner-only: inviting and removing people, GitHub sign-in settings, network sharing, trusting projects and the GitHub PR token. Everything else, including typing into agent terminals, is open to members, so **a member effectively has a shell on the owner's machine**.
-- Sign-in attempts are throttled per address (exponential back-off), and every sign-in, invite, removal, takeover and sharing change goes to the audit log on the Team page.
+- Sign-in attempts are throttled per address (exponential back-off), and every sign-in, invite, removal, takeover, sharing change, trusted project, shipped change and gate override goes to the audit log on the Team page.
 - **What this can't stop:** agents run under your own user account, so one that set out to cheat could still tamper with CIC's files or database. The rules above catch careless agents and honest mistakes. For agents you don't trust, run CIC and its agents in a separate user account or a container.
 - Requests are refused when the `Host` header doesn't name loopback on CIC's own port (protection against DNS rebinding), or when the `Origin` header comes from another site.
 - New projects start **untrusted**. Nothing inside them is executed until you trust the project.
 - The session cookie is HttpOnly, SameSite=Strict (Secure over HTTPS), and named per port, so a local daemon and a tunnelled one don't clash.
 - Every response carries a strict Content-Security-Policy (only CIC's own scripts, no eval, no framing) and `Referrer-Policy: no-referrer`. The UI displays code from repositories you may not have written, and a script injected into it would reach the agent shells, so this is a second line of defence.
-- On Linux/macOS, `CIC_HOME` is kept at mode 0700 and `daemon.json` at 0600, so other users of a shared machine can't read CIC's data or agent tokens.
+- On Linux/macOS, `CIC_HOME` is kept at mode 0700 and `daemon.json` at 0600, so other users of a shared machine can't read CIC's data or agent tokens. Agents get their access token through a private file, never on a command line.
 
 ## Remote use over SSH
 
@@ -89,12 +91,12 @@ Open the **Team** tab (or **Team & sharing** on the start screen).
    - **SSH.** Teammates with an account on the machine tunnel in, exactly as in "Remote use over SSH" above.
 2. **Let people in**, in either of two ways:
    - **Invite.** Create an invite link (single use, valid 1 hour to 7 days), choose the address they'll use, and send it. They pick a display name and they're in.
-   - **GitHub sign-in.** Create a GitHub OAuth App once with *Enable Device Flow* ticked (any homepage and callback URL; no client secret is needed). Paste its Client ID on the Team page and list the GitHub usernames you allow. Teammates click **Sign in with GitHub** and enter the code GitHub shows. CIC reads their username once and keeps no GitHub token.
+   - **GitHub sign-in.** Create a GitHub OAuth App once with *Enable Device Flow* ticked (any homepage and callback URL; no client secret is needed). Paste its Client ID on the Team page and list the GitHub usernames you allow. Teammates click **Sign in with GitHub** and enter the code GitHub shows. CIC reads their username and account number once and keeps no GitHub token. The account number matters because GitHub lets someone else take a username its owner gave up. Taking a name off the list signs that person out right away.
 3. **Work together:**
    - **Seeing each other.** Everyone online appears as an avatar in the top bar; click one to follow that person to what they're looking at. A teammate's selected snippet carries their name in the universe (2D and 3D).
    - **Editing together.** Everyone who opens the same snippet edits one shared copy: keystrokes appear live, each person's cursor shows with their name, and Ctrl+Z undoes only your own changes. Anyone can save, and saving writes the shared text into the file. When nobody has unsaved edits, the snippet follows the file as agents or other editors change it. If the file changes while there are unsaved edits, saving is blocked until someone discards them, so a newer file is never overwritten by accident. Discard asks first when others are editing. Unsaved shared edits live in the daemon: if everyone drops off they are kept for a minute, and if CIC restarts the Inspector offers to restore yours.
    - **Agent panes.** Anyone can type into any agent pane, but only one person at a time. Typing takes a free pane; everyone else watches read-only, with "In use by …". The pane frees up when its holder clicks Release, switches to another pane, disconnects, or stops typing for 2 minutes. The owner can take over a pane, and the takeover is logged. Tasks can't be handed to a pane someone else is typing in, and review feedback waits until the pane is free.
-   - **Credit.** Tasks, panes and approvals record who did them. Ship commits name the approver, and a gate override on a merge or PR names who overrode it.
+   - **Credit.** Tasks, panes and approvals record who did them. Ship commits name the approver, and a gate override names who overrode it and is kept in the audit log. Two people can't have the same display name.
 
 ## Configuration (environment variables)
 
@@ -116,6 +118,10 @@ packages/protocol  shared zod schemas for the wire protocol
 packages/indexer   code -> snippets + links (tree-sitter grammars, fallback chunker, resolver)
 packages/mcp       cic-mcp: the MCP server agent panes use (graph, tasks, claims, messages)
 ```
+
+## Security
+
+See [SECURITY.md](SECURITY.md) for what CIC protects against, what it doesn't, and how to report a problem privately.
 
 ## License
 

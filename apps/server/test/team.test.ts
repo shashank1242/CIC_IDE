@@ -41,7 +41,7 @@ function startFakeGitHub(): Promise<void> {
         if (ghState.polls === 2) return res.end(JSON.stringify({ error: 'slow_down', interval: 0 }));
         return res.end(JSON.stringify({ access_token: 'gho_test', token_type: 'bearer' }));
       }
-      if (req.url === '/user' && req.headers.authorization === 'Bearer gho_test') return res.end(JSON.stringify({ login: ghState.login, name: 'The Octocat' }));
+      if (req.url === '/user' && req.headers.authorization === 'Bearer gho_test') return res.end(JSON.stringify({ login: ghState.login, id: 583231, name: 'The Octocat' }));
       res.statusCode = 404;
       res.end('{}');
     });
@@ -213,13 +213,15 @@ describe('people and sessions', () => {
     expect(await call(owner, 'team.revokeUser', { userId: (await call(owner, 'team.me')).result.id })).toMatchObject({ ok: false });
   });
 
-  it('signing out ends only that session', async () => {
+  it('signing out ends only that session, in every tab of that browser', async () => {
     const { cookie, ws } = await join('Erin');
+    const secondTab = await connect({ cookie });
+    const closed = [ws, secondTab].map((s) => new Promise<number>((r) => s.once('close', (code) => r(code))));
     expect((await request('DELETE', '/api/session', { cookie })).status).toBe(204);
+    expect(await Promise.all(closed)).toEqual([4401, 4401]);
     expect((await request('GET', '/api/session', { cookie })).status).toBe(401);
-    ws.close();
+    expect((await call(owner, 'team.me')).ok).toBe(true);
   });
-
 });
 
 describe('GitHub sign-in (device flow, against a fake GitHub)', () => {

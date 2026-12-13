@@ -50,3 +50,23 @@
 ((call_expression
    function: (import)
    arguments: (arguments . (string (string_fragment) @import.source)))) @import
+
+; ---- names used as values (constants, functions passed around): kept only when the name is
+; defined at the top level of this file or imported, and not declared inside the user
+(identifier) @ref.value
+(shorthand_property_identifier) @ref.value
+(import_specifier name: (identifier) @import.name !alias)
+(import_specifier name: (identifier) @import.name alias: (identifier) @import.alias)
+(import_clause (identifier) @import.name)
+(export_specifier name: (identifier) @skip)
+(variable_declarator name: (identifier) @local)
+(function_declaration name: (identifier) @local)
+(shorthand_property_identifier_pattern) @local
+(pair_pattern value: (identifier) @local)
+(array_pattern (identifier) @local)
+(rest_pattern (identifier) @local)
+(arrow_function parameter: (identifier) @local)
+(catch_clause parameter: (identifier) @local)
+(for_in_statement left: (identifier) @local)
+(required_parameter pattern: (identifier) @local)
+(optional_parameter pattern: (identifier) @local)

@@ -2,19 +2,21 @@
 /**
  * cic-mcp: stdio MCP server started by each agent pane. It forwards tool calls
  * to the CIC daemon over its WebSocket, authenticated with the pane's own token
- * (CIC_AGENT_TOKEN), which only allows `agent.*` methods for that pane.
+ * (from CIC_AGENT_TOKEN_FILE), which only allows `agent.*` methods for that pane.
  *
  * stdout carries the MCP protocol: log to stderr only.
  */
+import fs from 'node:fs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import WebSocket from 'ws';
 import { TOOLS, toParams } from './tools.js';
 
 const url = process.env.CIC_DAEMON_URL;
-const token = process.env.CIC_AGENT_TOKEN;
+const tokenFile = process.env.CIC_AGENT_TOKEN_FILE;
+const token = process.env.CIC_AGENT_TOKEN ?? (tokenFile ? fs.readFileSync(tokenFile, 'utf8').trim() : undefined);
 if (!url || !token) {
-  process.stderr.write('cic-mcp: CIC_DAEMON_URL and CIC_AGENT_TOKEN must be set (CIC starts this server for you).\n');
+  process.stderr.write('cic-mcp: CIC_DAEMON_URL and CIC_AGENT_TOKEN_FILE must be set (CIC starts this server for you).\n');
   process.exit(2);
 }
 

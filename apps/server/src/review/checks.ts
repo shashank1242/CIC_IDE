@@ -146,11 +146,15 @@ const EXTS = 'ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|cs|rb|php|c|cc|cpp|h|hpp|sw
 const ABSOLUTE = new RegExp(`((?:[A-Za-z]:[\\\\/]|/)[^\\n:"'<>|?*]*?\\.(?:${EXTS}))(?::|", line |\\()(\\d+)`, 'g');
 const LOCATION = /(?:^|[\s("'`])((?:[A-Za-z]:)?[\w./\\@-]+\.(?:ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|cs|rb|php|c|cc|cpp|h|hpp|swift|scala|ex|exs|lua|zig|vue|svelte))(?::|", line |\()(\d+)/g;
 
+/** A place mentioned in output is near the start of its line; scanning huge lines (minified code, progress bars) is slow. */
+const MAX_LINE = 2000;
+
 /** file:line mentions in check output, relative to the working tree. */
 export function parseLocations(output: string, cwd: string): { file: string; line: number }[] {
   const seen = new Set<string>();
   const out: { file: string; line: number }[] = [];
   const base = path.resolve(cwd);
+  output = output.split('\n').map((l) => l.slice(0, MAX_LINE)).join('\n');
   const matches = [...output.matchAll(ABSOLUTE), ...output.matchAll(LOCATION)].sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
   for (const m of matches) {
     let file = m[1]!.replace(/\\/g, '/');

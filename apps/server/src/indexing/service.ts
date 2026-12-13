@@ -1,12 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { watch, type FSWatcher } from 'chokidar';
-import { EXTRACTOR_VERSION, detectLanguage, extractFile, resolveProject } from '@cic/indexer';
+import { EXTRACTOR_VERSION } from '@cic/indexer';
 import { Topics, type IndexStats, type IndexStatus, type Project } from '@cic/protocol';
 import type { Hub } from '../hub.js';
-import { classify } from './classify.js';
 import { ALWAYS_SKIP_DIRS, IgnoreMatcher, MAX_FILE_BYTES, discoverFiles } from './discover.js';
+import { prepareFile, type Prepared } from './prepare.js';
 import type { IndexStore } from './store.js';
+import { IndexWorkers } from './workers.js';
 
 export interface IndexLogger {
   warn(obj: unknown, msg?: string): void;
@@ -15,7 +16,11 @@ export interface IndexLogger {
 
 const PROGRESS_INTERVAL_MS = 150;
 const WATCH_DEBOUNCE_MS = 300;
-const TX_BATCH = 200;
+const TX_BATCH = 50;
+/** Links written per transaction: small enough that terminals don't notice. */
+const LINK_BATCH = 2000;
+/** Below this many files, parsing them here is quicker than waking the workers. */
+const WORKER_FILES = 40;
 
 const yieldToLoop = () => new Promise<void>((r) => setImmediate(r));
 
@@ -49,6 +54,8 @@ export class IndexService {
     private readonly store: IndexStore,
     private readonly hub: Hub,
     private readonly log: IndexLogger,
+    /** Background threads, shared with the universe layout. */
+    readonly workers: IndexWorkers = new IndexWorkers(),
   ) {}
 
   private state(project: Project): ProjectState {
@@ -126,6 +133,7 @@ export class IndexService {
       pending.push(s.queue);
     }
     await Promise.allSettled(pending);
+    await this.workers.close();
   }
 
   /** Resolves once all queued work for a project is done (tests). */
@@ -162,27 +170,31 @@ export class IndexService {
       let lastPublish = Date.now();
       // Did any stored extract change? If not, the links are still valid and linking is skipped.
       let changed = force;
-      for (let i = 0; i < files.length; i += TX_BATCH) {
-        const batch = files.slice(i, i + TX_BATCH);
-        const results: ((() => void) | null)[] = [];
-        for (const f of batch) {
-          const prev = existing.get(f.path);
-          if (!force && prev && prev.size === f.size && prev.mtime_ms === f.mtimeMs) {
-            results.push(null); // unchanged since last pass
-            continue;
+      const stale = files.filter((f) => {
+        const prev = existing.get(f.path);
+        return force || !prev || prev.size !== f.size || prev.mtime_ms !== f.mtimeMs;
+      });
+      const inWorkers = stale.length > WORKER_FILES;
+      s.status.done = files.length - stale.length;
+      for (let i = 0; i < stale.length; i += TX_BATCH) {
+        const batch = stale.slice(i, i + TX_BATCH);
+        const input = (f: (typeof batch)[number]) => ({ root: project.root, rel: f.path, prevHash: existing.get(f.path)?.hash ?? null, force });
+        const results: Prepared[] = [];
+        if (inWorkers) results.push(...(await Promise.all(batch.map((f) => this.workers.run('prepare', input(f))))));
+        else {
+          for (const f of batch) {
+            results.push(await prepareFile(input(f)));
+            await yieldToLoop();
           }
-          results.push(await this.prepare(project, f.path, f.size, f.mtimeMs, prev?.hash ?? null, force));
-          await yieldToLoop();
         }
-        this.store.transaction(() => {
-          for (const r of results) if (r) r();
-        });
-        if (results.some((r) => r && !isTouchOnly(r))) changed = true;
-        s.status.done = Math.min(files.length, i + batch.length);
+        this.store.transaction(() => results.forEach((r, j) => this.apply(project.id, batch[j]!.path, batch[j]!.size, batch[j]!.mtimeMs, r)));
+        if (results.some((r) => r.op !== 'touch')) changed = true;
+        s.status.done += batch.length;
         if (Date.now() - lastPublish > PROGRESS_INTERVAL_MS) {
           lastPublish = Date.now();
           this.publish(s);
         }
+        await yieldToLoop();
       }
 
       const present = new Set(files.map((f) => f.path));
@@ -214,37 +226,18 @@ export class IndexService {
     return { ...s.status };
   }
 
-  /**
-   * Read, classify and extract one file. Returns the database write to apply
-   * inside the batch transaction (or null when nothing changed).
-   */
-  private async prepare(
-    project: Project,
-    rel: string,
-    size: number,
-    mtimeMs: number,
-    prevHash: string | null,
-    force: boolean,
-  ): Promise<(() => void) | null> {
-    let buf: Buffer;
-    try {
-      buf = await fs.promises.readFile(path.join(project.root, rel));
-    } catch {
-      return () => this.store.deleteFile(project.id, rel);
-    }
-    if (buf.length > MAX_FILE_BYTES) return () => this.store.putSkipped(project.id, rel, size, mtimeMs, 'too_large');
-    const c = classify(rel, buf);
-    if (!c.ok) return () => this.store.putSkipped(project.id, rel, size, mtimeMs, c.reason);
-    if (!force && prevHash === c.hash) return touchOnly(() => this.store.touchFile(project.id, rel, size, mtimeMs));
-    const spec = detectLanguage(rel, c.text.slice(0, 2048));
-    if (!spec) return () => this.store.putSkipped(project.id, rel, size, mtimeMs, 'unsupported', c.hash);
-    try {
-      const extract = await extractFile(rel, c.text, spec);
-      if (!extract) return () => this.store.putSkipped(project.id, rel, size, mtimeMs, 'unsupported', c.hash);
-      return () => this.store.putIndexed(project.id, size, mtimeMs, c.hash, extract, c.text);
-    } catch (err) {
-      this.log.warn({ err, file: rel }, 'extraction failed');
-      return () => this.store.putSkipped(project.id, rel, size, mtimeMs, 'parse_error', c.hash);
+  /** Store what `prepareFile` found (inside a transaction). */
+  private apply(projectId: string, rel: string, size: number, mtimeMs: number, r: Prepared): void {
+    switch (r.op) {
+      case 'gone':
+        return this.store.deleteFile(projectId, rel);
+      case 'touch':
+        return this.store.touchFile(projectId, rel, size, mtimeMs);
+      case 'skip':
+        if (r.reason === 'parse_error') this.log.warn({ file: rel }, 'extraction failed');
+        return this.store.putSkipped(projectId, rel, size, mtimeMs, r.reason, r.hash);
+      case 'index':
+        return this.store.putIndexed(projectId, size, mtimeMs, r.hash, r.extract, r.text);
     }
   }
 
@@ -252,9 +245,17 @@ export class IndexService {
   private async link(project: Project, s: ProjectState, started: number) {
     s.status = { ...s.status, phase: 'link' };
     this.publish(s);
-    await yieldToLoop();
-    const { edges } = resolveProject(this.store.allExtracts(project.id));
-    this.store.transaction(() => this.store.replaceEdges(project.id, edges));
+    const { put, remove } = await this.workers.run('link', { dbFile: this.store.file(), projectId: project.id });
+    const inBatches = async <T>(items: T[], write: (batch: T[]) => void) => {
+      for (let i = 0; i < items.length; i += LINK_BATCH) {
+        if (this.states.get(project.id) !== s) return; // the project was removed meanwhile
+        this.store.transaction(() => write(items.slice(i, i + LINK_BATCH)));
+        await yieldToLoop();
+      }
+    };
+    await inBatches(remove, (b) => this.store.deleteEdges(project.id, b));
+    await inBatches(put, (b) => this.store.putEdges(project.id, b));
+    if (this.states.get(project.id) !== s) return;
     const counts = this.store.counts(project.id);
     const languages = this.store.languageBreakdown(project.id);
     const stats: IndexStats = {
@@ -326,28 +327,28 @@ export class IndexService {
     try {
       const existing = this.store.fileRows(project.id);
       const writes: (() => void)[] = [];
+      let changed = false;
       for (const rel of paths) {
-        const abs = path.join(project.root, rel);
-        const st = safeStat(abs);
+        const st = lstatSafe(path.join(project.root, rel));
         if (!st) {
           // Deleted file, or deleted directory: drop everything beneath it.
-          for (const p of existing.keys()) if (p === rel || p.startsWith(`${rel}/`)) writes.push(() => this.store.deleteFile(project.id, p));
+          for (const p of existing.keys()) {
+            if (p !== rel && !p.startsWith(`${rel}/`)) continue;
+            writes.push(() => this.store.deleteFile(project.id, p));
+            changed = true;
+          }
           continue;
         }
         if (!st.isFile() || s.matcher.ignores(rel, false)) continue;
-        if (st.size > MAX_FILE_BYTES) {
-          writes.push(() => this.store.putSkipped(project.id, rel, st.size, st.mtimeMs, 'too_large'));
-          continue;
-        }
-        const w = await this.prepare(project, rel, st.size, st.mtimeMs, existing.get(rel)?.hash ?? null, false);
-        if (w) writes.push(w);
+        const r: Prepared = st.size > MAX_FILE_BYTES
+          ? { op: 'skip', reason: 'too_large', hash: null }
+          : await prepareFile({ root: project.root, rel, prevHash: existing.get(rel)?.hash ?? null, force: false });
+        writes.push(() => this.apply(project.id, rel, st.size, st.mtimeMs, r));
+        if (r.op !== 'touch') changed = true;
       }
       if (writes.length === 0) return;
-      if (writes.every(isTouchOnly)) {
-        this.store.transaction(() => writes.forEach((w) => w()));
-        return; // contents unchanged (e.g. only the mtime moved)
-      }
       this.store.transaction(() => writes.forEach((w) => w()));
+      if (!changed) return; // contents unchanged (e.g. only the mtime moved)
       s.status = { ...s.status, state: 'indexing', total: paths.length, done: paths.length };
       await this.link(project, s, started);
     } catch (err) {
@@ -356,13 +357,13 @@ export class IndexService {
   }
 }
 
-type Write = (() => void) & { touchOnly?: true };
-/** Marks a write that only refreshes size/mtime: the file's content (and so the links) did not change. */
-function touchOnly(fn: () => void): Write {
-  return Object.assign(fn, { touchOnly: true as const });
-}
-function isTouchOnly(w: Write): boolean {
-  return w.touchOnly === true;
+/** Like discovery, never follow a symlink: it could point outside the project. */
+function lstatSafe(p: string): fs.Stats | null {
+  try {
+    return fs.lstatSync(p);
+  } catch {
+    return null;
+  }
 }
 
 function safeStat(p: string): fs.Stats | null {

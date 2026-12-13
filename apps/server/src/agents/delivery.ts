@@ -61,6 +61,17 @@ export class Screen {
   }
 }
 
+/**
+ * Text as an agent may receive it. It can come from other agents or a repository, so
+ * nothing in it may act as a key press, and nothing may be there that people can't see.
+ */
+export function plainText(text: string): string {
+  return text
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '')
+    .replace(/[\u200b\u2060\u202a-\u202e\u2066-\u2069\ufeff]|[\u{e0000}-\u{e007f}]/gu, '');
+}
+
 /** The live terminal a delivery types into. */
 export interface DeliveryTarget {
   pane: Pane;
@@ -121,7 +132,7 @@ export class Deliveries {
   send(paneId: string, text: string): Promise<boolean> {
     if (!this.target(paneId)) return Promise.resolve(false);
     return new Promise((done) => {
-      const item = { text: text.replace(/\x1b/g, '').replace(/\r\n/g, '\n'), done };
+      const item = { text: plainText(text), done };
       const q = this.queues.get(paneId);
       if (q) q.items.push(item);
       else {

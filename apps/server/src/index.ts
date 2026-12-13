@@ -7,6 +7,8 @@ import { cicAnswers, runningDaemon, signInMessage } from './remote.js';
 
 async function main() {
   const config = loadConfig();
+  // Read once; nothing CIC starts (git hooks, checks, agents) should inherit the sign-in token.
+  delete process.env.CIC_TOKEN;
   if (config.remote) {
     // Nobody can answer a credential window on a headless machine: let git fail fast
     // with a clear message instead (this also applies to agents' git in the panes).

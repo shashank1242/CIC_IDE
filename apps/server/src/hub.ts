@@ -4,14 +4,17 @@ import type { EventMessage } from '@cic/protocol';
 /** All signed-in browser connections (and whose they are), for pushing events. */
 export class Hub {
   private readonly sockets = new Map<WebSocket, string>();
+  /** Sign-in session behind each socket, so signing out closes every tab of it. */
+  private readonly sessions = new WeakMap<WebSocket, string>();
   /** Connection id -> socket, for events meant for some tabs only (co-editing rooms). */
   private readonly conns = new Map<string, WebSocket>();
   private readonly leftListeners = new Set<(userId: string) => void>();
   private readonly connClosedListeners = new Set<(conn: string) => void>();
 
   /** Register a browser connection of a user (`conn` names this one tab). */
-  add(ws: WebSocket, userId = 'owner', conn?: string): void {
+  add(ws: WebSocket, userId = 'owner', conn?: string, sessionId?: string): void {
     this.sockets.set(ws, userId);
+    if (sessionId) this.sessions.set(ws, sessionId);
     if (conn) this.conns.set(conn, ws);
     ws.once('close', () => {
       this.sockets.delete(ws);
@@ -62,6 +65,11 @@ export class Hub {
   /** Cut off a user (revoked): their sockets close with 4401 so the UI returns to sign-in. */
   closeUser(userId: string, reason: string): void {
     for (const [ws, u] of this.sockets) if (u === userId) ws.close(4401, reason.slice(0, 120));
+  }
+
+  /** Signed out: close the other tabs that used the same session. */
+  closeSession(sessionId: string): void {
+    for (const ws of this.sockets.keys()) if (this.sessions.get(ws) === sessionId) ws.close(4401, 'Signed out');
   }
 
   closeAll(): void {

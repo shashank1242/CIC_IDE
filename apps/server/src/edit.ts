@@ -10,7 +10,20 @@ import type { IndexService } from './indexing/service.js';
 export function insideProject(root: string, rel: string): string {
   const abs = path.resolve(root, rel);
   const base = path.resolve(root) + path.sep;
-  if (!abs.startsWith(base)) throw new RpcError('forbidden', 'Path escapes the project');
+  const escapes = () => new RpcError('forbidden', 'Path escapes the project');
+  if (!abs.startsWith(base)) throw escapes();
+  // A linked folder inside the project can still lead out of it: follow what exists of the path.
+  let existing = abs;
+  while (!fs.existsSync(existing) && existing.length > base.length) existing = path.dirname(existing);
+  let real: string;
+  let realRoot: string;
+  try {
+    real = fs.realpathSync.native(existing);
+    realRoot = fs.realpathSync.native(root);
+  } catch {
+    return abs; // the project folder itself is missing: the caller reports that
+  }
+  if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw escapes();
   return abs;
 }
 
