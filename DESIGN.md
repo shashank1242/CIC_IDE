@@ -22,6 +22,15 @@ People work in CIC for hours, talking to agents and judging what they did. The i
 - What a card shows with a dot, a colour or a line is also in its name or description.
 - Touch, zoom up to 400% and high contrast have their rules in `styles/access.css`.
 
+## The picture of the code
+
+The project is shown as its code, not as symbols for it: rows as indented and as long as the lines they stand for, poured into columns by file, files by folder, folders in areas sized by how much code they hold (dampened, so small parts can still be seen).
+
+- **Brightness is meaning**: how much other code relies on a piece, measured within this project. Tests and leaves are dim by themselves.
+- **Colour is only for change**, on exactly the changed lines: lime while an agent is at it, amber for changed and not proven, green for "the checks passed on exactly this code", red for failed. Never green on a guess.
+- **Links only on request**, for one piece at a time. Drawn all at once they are a tangle that says nothing.
+- Names are few: areas, folders, and files where a column is wide enough to read one.
+
 ## Motion
 
 Things move when they go somewhere, and at no other time.
@@ -42,6 +51,7 @@ Two curves: `SETTLE` for arriving, `TRAVEL` for being on the way (`universe/flig
 | Page layouts, the universe | `apps/web/src/styles/pages.css` |
 | Where terminals go, and the lines between them | `universe/layout.ts` (pure, tested) |
 | What a card shows of a terminal | `gist` in `universe/level.ts` |
+| Where code goes in the picture, and how it is drawn | `universe/codeLayout.ts` (pure, tested), `universe/CodeMap.tsx`; the rows come from `apps/server/src/picture.ts` |
 | Icons, logo, ring | `ui/Icon.tsx` (16px grid, 1.4px rounded stroke). No emoji or text symbols as icons |
 | Dialogs, menus | `ui/Dialog.tsx`, `ui/Menu.tsx`, built on the browser's own `<dialog>` and popover |
 | Touch, small and zoomed-in windows, high contrast | `apps/web/src/styles/access.css` |
