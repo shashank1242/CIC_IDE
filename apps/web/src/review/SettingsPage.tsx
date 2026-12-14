@@ -6,6 +6,7 @@ import { setLetters, useLetters } from '../lib/keys';
 import { setMotion, useMotion } from '../lib/motion';
 import { signOut } from '../lib/session';
 import { Icon } from '../ui/Icon';
+import { incompleteCheck } from './checkRows';
 
 const SOURCE_TEXT: Record<ChecksConfig['source'], string> = {
   repo: 'These come from cic.config.json in the repository. Edit that file to change them.',
@@ -24,12 +25,13 @@ export function SettingsPage({ projectId }: { projectId: string }) {
   const [autoRun, setAutoRun] = useState(true);
   const [autoVerifier, setAutoVerifier] = useState<string>('');
   const [saved, setSaved] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
 
   useEffect(() => {
     connection.request('checks.config', { projectId }).then(
       (c) => {
         setCfg(c);
-        setRows(c.checks.length ? c.checks : [{ name: 'test', command: '' }]);
+        setRows(c.checks.length ? c.checks : [{ name: '', command: '' }]);
         setSetup(c.setup ?? '');
         setTimeoutSec(c.timeoutSec);
         setAutoRun(c.autoRun);
@@ -41,6 +43,10 @@ export function SettingsPage({ projectId }: { projectId: string }) {
 
   async function save(e: FormEvent) {
     e.preventDefault();
+    // Checks from cic.config.json can't be fixed here, so they don't block the other settings.
+    const incomplete = cfg?.source === 'repo' ? null : incompleteCheck(rows);
+    setProblem(incomplete);
+    if (incomplete) return setSaved(false);
     try {
       const next = await connection.request('checks.setConfig', {
         projectId,
@@ -112,6 +118,7 @@ export function SettingsPage({ projectId }: { projectId: string }) {
           <div className="save-bar">
             <button className="btn primary">Save</button>
             <span className="ok small" role="status">{saved && 'Saved'}</span>
+            {problem && <span className="error small" role="alert">{problem}</span>}
           </div>
         </form>
         <GitHubSettings />
