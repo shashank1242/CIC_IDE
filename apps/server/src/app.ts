@@ -138,6 +138,11 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
       void review.prepare(project, pane).catch((err) => app.log.warn({ err, pane: pane.id }, 'worktree setup failed'));
       void handoffs.pump(project.id);
     },
+    // Another lockfile may have arrived with the newer code.
+    onCaughtUp: (project, pane) => {
+      void review.prepare(project, pane).catch((err) => app.log.warn({ err, pane: pane.id }, 'worktree setup failed'));
+      void activity.refresh(pane.id).catch(() => undefined);
+    },
     onExited: (pane) => void handoffs.pump(pane.projectId),
     ...(config.delivery ? { delivery: config.delivery } : {}),
   });

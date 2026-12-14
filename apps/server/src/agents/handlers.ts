@@ -97,8 +97,10 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
     if (!profile || profile.binary === null) {
       throw new RpcError('invalid_params', 'Tasks go to agent panes. This pane is a plain terminal, which would run the text as commands.');
     }
+    // On another task: its folder stays as it is.
+    const current = agents.activeTask(paneId) ? Promise.resolve(false) : panes.catchUp(project(task.projectId), paneId).catch(() => false);
     const updated = agents.updateTask(task.id, { paneId, status: 'working' });
-    void panes.deliver(paneId, taskPrompt(updated, indexStore.summaries(task.projectId, task.snippetIds), profile.cicTools)).then((delivered) => {
+    void current.then(() => panes.deliver(paneId, taskPrompt(updated, indexStore.summaries(task.projectId, task.snippetIds), profile.cicTools))).then((delivered) => {
       // The agent stopped before it ever saw the task: put it back on the board.
       const now = delivered || panes.closing ? null : agents.task(task.id);
       if (now?.paneId === paneId && now.status === 'working') taskChanged(agents.updateTask(task.id, { status: 'queued', paneId: null }));
@@ -280,7 +282,10 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
     },
     'agent.claim': ({ snippetIds }, scope) => {
       const { paneId, projectId } = agentScope(scope);
-      const claimed = agents.claim(projectId, paneId, snippetIds);
+      agents.claim(projectId, paneId, snippetIds);
+      // Counts the ones it already had (cic_intent claims too): "0 claimed" would read as a refusal.
+      const held = new Set(agents.claimsOf(paneId));
+      const claimed = new Set(snippetIds.filter((id) => held.has(id))).size;
       const contention = agents.contention(projectId, paneId, snippetIds).map((c) => ({
         ...c,
         agent: agents.pane(c.paneId)?.title ?? 'unknown',

@@ -6,6 +6,7 @@ import type { Hub } from '../hub.js';
 import type { PartsService } from '../parts.js';
 import type { ProjectRegistry } from '../projects/registry.js';
 import type { ActivityTracker } from './activity.js';
+import { unmergedWork } from './git.js';
 import type { PaneManager } from './panes.js';
 import { duty, listProfiles, resolveProfile } from './profiles.js';
 import type { AgentStore } from './store.js';
@@ -336,7 +337,9 @@ export class Handoffs {
       this.taskChanged(this.d.agents.updateTask(h.taskId, { paneId: to.id, status: 'working' }));
     }
     this.set(h.id, { state: 'sending', reason: null, toPane: to.id });
-    const text = await this.letter(h, to);
+    const another = this.d.agents.listTasks(h.projectId).some((t) => t.paneId === to.id && t.id !== h.taskId && t.status === 'working');
+    const current = h.kind === 'work' && !another && (await this.d.panes.catchUp(this.project(h.projectId), to.id));
+    const text = await this.letter(h, to, current && to.spoken);
     const send = () =>
       void this.d.panes.deliver(to.id, text).then((sent) => {
         if (this.closed || !this.find(h.id)) return;
@@ -377,7 +380,7 @@ export class Handoffs {
   }
 
   /** What the receiver reads. */
-  private async letter(h: Handoff, to: Pane): Promise<string> {
+  private async letter(h: Handoff, to: Pane, caughtUp: boolean): Promise<string> {
     const tools = resolveProfile(to.agent)?.def.cicTools ?? false;
     const task = h.taskId ? this.d.agents.task(h.taskId) : null;
     const from = this.nameOf(h.fromPart);
@@ -386,8 +389,9 @@ export class Handoffs {
     else if (h.kind === 'context') out.push(`[CIC] Shared with you by ${from}${h.title ? `: ${h.title}` : ''}. There is nothing to do yet; keep it in mind.`);
     else out.push(`[CIC] Back from ${from}: ${h.title}`);
     if (h.context) out.push(h.context);
-    const facts = h.kind === 'result' ? null : this.facts(h);
+    const facts = h.kind === 'result' ? null : await this.facts(h);
     if (facts) out.push(facts);
+    if (caughtUp) out.push('Your copy of the code was brought up to the latest version, which includes what you finished before. Files may differ from what you read earlier.');
     const about = partSnippet(h.toPart);
     const snippets = h.kind === 'result' ? [] : [...new Set([...h.snippetIds, ...(about ? [about] : [])])];
     if (snippets.length) {
@@ -407,11 +411,15 @@ export class Handoffs {
   }
 
   /** What CIC itself has on record about the sender's work, so nothing depends on the agent remembering to say it. */
-  private facts(h: Handoff): string | null {
+  private async facts(h: Handoff): Promise<string | null> {
     const pane = h.fromPane ? this.d.agents.pane(h.fromPane) : null;
     if (!pane) return null;
     const task = this.d.agents.listTasks(h.projectId).filter((t) => t.paneId === pane.id && t.id !== h.taskId && t.status !== 'cancelled').at(-1);
-    const changed = this.d.activity.activity(h.projectId).find((a) => a.paneId === pane.id)?.changedFiles ?? [];
+    let changed = this.d.activity.activity(h.projectId).find((a) => a.paneId === pane.id)?.changedFiles ?? [];
+    if (changed.length && pane.isolated) {
+      const { files, commits } = await unmergedWork(this.project(h.projectId).root, pane.cwd);
+      if (files + commits === 0) changed = [];
+    }
     const lines: string[] = [];
     if (task) lines.push(`- It ${task.status === 'working' ? 'is working' : 'worked'} on T-${task.number} "${task.title}"${task.summary ?? task.intent ? `: ${task.summary ?? task.intent}` : '.'}`);
     if (changed.length) {

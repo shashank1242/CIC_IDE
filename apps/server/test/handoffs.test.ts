@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Handoff, Pane } from '@cic/protocol';
-import { until, world, type World } from './harness.js';
+import { git, until, world, type World } from './harness.js';
 
 /** Agents of a project's parts, played by a stand-in for the `claude` CLI. */
 describe('handing work between parts', () => {
@@ -11,8 +11,8 @@ describe('handing work between parts', () => {
   const oldPath = process.env.PATH;
   const entries = (): { kind: string; value: any; cwd: string }[] => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
   const prompts = () => entries().filter((e) => e.kind === 'prompt').map((e) => e.value as string);
-  /** "Delivered" means typed and sent; the agent reads and logs it a moment later. */
-  const told = (text: string) => until(() => prompts().find((p) => p.includes(text)));
+  /** The last thing an agent was told, once it holds `text`: "delivered" means typed, and the agent reads it a moment later. */
+  const told = (text: string): Promise<string> => until(() => { const p = prompts().at(-1); return p?.includes(text) ? p : null; });
   const pid = () => ({ projectId: w.projectId });
   const panes = (): Promise<Pane[]> => w.ok('panes.list', pid());
   const at = async (part: string) => (await panes()).find((p) => p.part === part && p.status === 'running');
@@ -61,9 +61,10 @@ describe('handing work between parts', () => {
     await reaches(h.id, 'delivered');
     const pane = (await at('server'))!;
     expect(pane).toMatchObject({ title: 'server', agent: 'claude', role: 'worker', spoken: true });
-    expect(await told('Add a health check')).toMatch(/^\[CIC task T-\d+\] Add a health check/);
+    expect(await told('health check')).toMatch(/^\[CIC task T-\d+\] Add a health check/);
     // What it looks after is part of its instructions from the start.
     expect(entries()[0]!.value.join(' ')).toContain('You look after server in this project');
+    expect(prompts()).toHaveLength(1);
     const [a, b] = await Promise.all([w.ok('parts.wake', { ...pid(), part: 'server' }), w.ok('parts.wake', { ...pid(), part: 'server' })]);
     expect([a.paneId, b.paneId]).toEqual([pane.id, pane.id]);
   }, 30_000);
@@ -159,6 +160,49 @@ describe('handing work between parts', () => {
     expect(prompts().filter((p) => p.includes('Once more'))).toHaveLength(1);
     expect((await at('docs'))!.id).toBe(before.id);
   }, 30_000);
+
+  it('starts an agent whose earlier work is merged from the latest code, and leaves unmerged work alone', async () => {
+    await stopAll();
+    const first = await send({ toPart: 'web/ui.py', work: 'Change the button' });
+    await reaches(first.id, 'delivered');
+    const pane = (await at('web/ui.py'))!;
+    const done = async (h: Handoff) => asAgent(pane, 'agent.task_complete', { id: (await handoff(h.id)).taskId, summary: 'Done.' });
+    fs.writeFileSync(path.join(pane.cwd, 'web/ui.py'), 'def ui():\n    return 2\n');
+    await done(first);
+    // Not merged: the next job builds on it, and the record of where the work began stays.
+    const second = await send({ toPart: 'web/ui.py', work: 'And its colour' });
+    await reaches(second.id, 'delivered');
+    expect((await at('web/ui.py'))!.baseRef).toBe(pane.baseRef);
+    expect(await told('And its colour')).not.toContain('latest version');
+    await done(second);
+
+    git(pane.cwd, 'commit', '-qam', 'Change the button');
+    git(w.repo, 'merge', '-q', '--no-ff', '-m', 'Merge it', pane.branch!);
+    fs.writeFileSync(path.join(w.repo, 'docs/a.py'), 'A = 2\n');
+    git(w.repo, 'commit', '-qam', 'Someone else');
+    const head = git(w.repo, 'rev-parse', 'HEAD').trim();
+
+    // What is merged is no longer reported as work the others don't have.
+    const note = (await asAgent(pane, 'agent.handoff', { to: 'docs', context: 'The button is 2 now.', work: false })) as Handoff;
+    await reaches(note.id, 'delivered');
+    expect(await told('The button is 2 now.')).not.toContain('not merged yet');
+
+    const third = await send({ toPart: 'web/ui.py', work: 'Now the label' });
+    await reaches(third.id, 'delivered');
+    expect((await at('web/ui.py'))!.baseRef).toBe(head);
+    expect(fs.readFileSync(path.join(pane.cwd, 'docs/a.py'), 'utf8')).toContain('A = 2');
+    expect(await told('Now the label')).toContain('brought up to the latest version');
+    expect((await w.ok('review.get', { paneId: pane.id })).changes).toEqual([]);
+    await done(third);
+
+    // The same when it was asleep meanwhile.
+    await stopAll();
+    fs.writeFileSync(path.join(w.repo, 'docs/a.py'), 'A = 3\n');
+    git(w.repo, 'commit', '-qam', 'Someone else again');
+    await w.ok('parts.wake', { ...pid(), part: 'web/ui.py' });
+    expect((await at('web/ui.py'))!.baseRef).toBe(git(w.repo, 'rev-parse', 'HEAD').trim());
+    expect(fs.readFileSync(path.join(pane.cwd, 'docs/a.py'), 'utf8')).toContain('A = 3');
+  }, 40_000);
 
   it('stops work from being passed on forever', async () => {
     await stopAll();
