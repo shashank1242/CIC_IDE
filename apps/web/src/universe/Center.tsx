@@ -7,7 +7,7 @@ import { TerminalView } from '../agents/TerminalView';
 import { Icon } from '../ui/Icon';
 import { Menu, type MenuItem } from '../ui/Menu';
 import { Inspector } from './Inspector';
-import { KIND_ICON, Picture, StateMark, count, sizeOf, waitingWord } from './PartCard';
+import { KIND_ICON, Picture, StateMark, count, waitingWord } from './PartCard';
 import { TRAVEL_MS } from './flight';
 import type { AgentState } from './level';
 
@@ -25,10 +25,12 @@ interface Props {
   onGrab(e: React.PointerEvent): void;
   /** Its code, for while it sleeps. */
   code?: ReactNode;
+  /** What went on here, for while it sleeps. */
+  thread?: ReactNode;
 }
 
 /** The terminal you are at. */
-export function Center({ project, level, sessions, session, state, screen, arriving, full, onFull, onHandOff, onGrab, code }: Props) {
+export function Center({ project, level, sessions, session, state, screen, arriving, full, onFull, onHandOff, onGrab, code, thread }: Props) {
   const { part } = level;
   const profiles = useAgents((s) => s.profiles);
   const [starting, setStarting] = useState(false);
@@ -116,7 +118,7 @@ export function Center({ project, level, sessions, session, state, screen, arriv
           <Doing pane={session} />
         </>
       ) : (
-        <Asleep project={project} level={level} session={session} agent={usual ? usual.label : null} onWake={() => void wake(part.id)} code={code} />
+        <Asleep project={project} level={level} session={session} agent={usual ? usual.label : null} onWake={() => void wake(part.id)} code={code} thread={thread} />
       )}
       {starting && <StartDialog part={part.id} where={part.kind === 'origin' ? 'the Origin' : part.label} onClose={() => setStarting(false)} />}
       {dialog}
@@ -153,12 +155,11 @@ function Doing({ pane }: { pane: Pane }) {
 }
 
 /** A terminal whose agent isn't running: what it looks after, and one line to put it to work. */
-function Asleep({ project, level, session, agent, onWake, code }: { project: Project; level: PartLevel; session: Pane | undefined; agent: string | null; onWake: () => void; code?: ReactNode }) {
+function Asleep({ project, level, session, agent, onWake, code, thread }: { project: Project; level: PartLevel; session: Pane | undefined; agent: string | null; onWake: () => void; code?: ReactNode; thread?: ReactNode }) {
   const { part } = level;
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const origin = part.kind === 'origin';
-  const last = useAgents((s) => (session ? s.tasks.filter((t) => t.paneId === session.id).at(-1) : undefined));
   const name = origin ? project.name : part.label;
 
   async function submit(e: FormEvent) {
@@ -175,17 +176,10 @@ function Asleep({ project, level, session, agent, onWake, code }: { project: Pro
   }
 
   return (
-    <div className={`asleep ${code ? 'shows-code' : ''}`}>
-      {code}
-      <div className="asleep-words">
-        <h2>{origin ? 'The Origin' : name} is asleep</h2>
-        <p>
-          {origin
-            ? 'This is the project’s main agent. Tell it what you want: it does the work itself, or hands pieces to the terminals around it.'
-            : `Its agent looks after ${part.kind === 'snippet' ? 'this snippet' : part.kind === 'file' ? 'this file' : part.kind === 'group' ? 'these files' : 'this folder'} and works in its own copy of the code.`}
-          {' '}{sizeOf(part)}.
-        </p>
-        {session?.spoken && <p className="muted">It picks up where it stopped{last ? `, after “${last.title}”` : ''}.</p>}
+    <div className="asleep">
+      <div className={`asleep-view ${code ? 'shows-code' : ''}`}>
+        {thread}
+        {code}
       </div>
       {!project.trusted ? (
         <p className="notice"><Icon name="lock" />Agents can run commands, so they only start in a project you trust. Use “Review and trust” above.</p>

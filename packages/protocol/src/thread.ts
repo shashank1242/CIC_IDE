@@ -141,7 +141,7 @@ export function cut(text: string, max: number): string {
   // A dot inside a name ("a.ts", "e.g. this") doesn't end a sentence: what follows must look like a new one.
   let end = 0;
   for (const m of t.slice(0, max + 2).matchAll(/[.!?][)"”’]?(?= [\p{Lu}\p{N}"“`(])/gu)) if (m.index + m[0].length <= max) end = m.index + m[0].length;
-  if (end >= max * 0.4) return t.slice(0, end);
+  if (end >= max * 0.2) return t.slice(0, end);
   const room = t.slice(0, max);
   const space = room.lastIndexOf(' ');
   return space > 0 ? `${room.slice(0, space).replace(/[\s,;:.–—-]+$/, '')}…` : '';

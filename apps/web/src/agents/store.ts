@@ -35,6 +35,8 @@ interface AgentsState {
   createPane(opts: { agent: string; part: string; title?: string; isolate?: boolean }): Promise<Pane | null>;
   /** Start a part's agent, or continue where it stopped. */
   wake(part: string): Promise<void>;
+  /** Have the agent that stopped in the middle of a task go on with it. */
+  pickUp(taskId: string): Promise<void>;
   /** Hand work or knowledge to a part. `from` null: it comes from you. */
   handOff(h: { from: string | null; to: string; work: string; note?: string; snippetIds?: string[]; ask?: boolean; taskId?: string }): Promise<Handoff | null>;
   handoffAct(what: 'handoffs.now' | 'handoffs.cancel', id: string): Promise<void>;
@@ -141,6 +143,9 @@ export const useAgents = create<AgentsState>((set, get) => ({
     } catch (err) {
       fail(err);
     }
+  },
+  async pickUp(taskId) {
+    await connection.request('tasks.pickUp', { id: taskId }, 180_000).catch(fail);
   },
   async handOff({ from, to, work, note = '', snippetIds, ask, taskId }) {
     const projectId = get().projectId;

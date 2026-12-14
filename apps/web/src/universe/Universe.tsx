@@ -12,9 +12,10 @@ import { HandoffDialog, HandoffLog, partName } from './HandoffDialog';
 import { CodeLegend, CodeMap, CodeThumb, type Picked } from './CodeMap';
 import { PartCard, StateMark } from './PartCard';
 import { usePicture, useProofs, useWork } from './picture';
-import { tipOf, useAbout, useStrands, within } from './thread';
+import { tipOf, useAbout, useStrands, within } from './strands';
 import { isNews, useVisit, watchVisit } from '../lib/away';
 import { useNow } from '../lib/clock';
+import { Thread } from './Thread';
 import { Trail } from './Trail';
 import { fly, receive, survey, travel, type Seen } from './flight';
 import { PENDING, loadLevel, mainSession, sessionsHere, standsFor, stateOf, useLevel, useNeedsYou } from './level';
@@ -374,7 +375,8 @@ export function Universe({ project, onList }: { project: Project; onList(): void
               onFull={setFull}
               onHandOff={() => setHanding({ from: level.part.id, to: null })}
               onGrab={(e) => grab(level.part.id, e)}
-              code={picture && picture.files.length > 0 ? <CodeMap projectId={project.id} part={level.part} picture={picture} regions={level.children} work={work} picked={picked} onPick={setPicked} onGo={go} /> : undefined}
+              thread={<Thread project={project} level={level} strands={within(level.part, strands)} about={about} />}
+              code={level.part.kind === 'snippet' || picture?.files.length === 0 ? undefined : !picture ? <div className="code-map" /> : <CodeMap projectId={project.id} part={level.part} picture={picture} regions={level.children} work={work} picked={picked} onPick={setPicked} onGo={go} />}
             />
           </Guard>
         </section>}

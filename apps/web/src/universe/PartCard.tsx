@@ -2,7 +2,7 @@ import { memo, type ReactNode } from 'react';
 import { ago, standWord, type About, type Handoff, type Pane, type PaneScreen, type Part, type Strand } from '@cic/protocol';
 import { Fit } from '../ui/Fit';
 import { CardTip } from './CardWords';
-import { wordsOf } from './thread';
+import { wordsOf } from './strands';
 import { Icon, type IconName } from '../ui/Icon';
 import { STATE_WORD, gist, type AgentState } from './level';
 

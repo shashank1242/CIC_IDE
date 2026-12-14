@@ -80,7 +80,10 @@ function drawWords(g: CanvasRenderingContext2D, picture: Picture, plan: Poured &
     g.beginPath();
     g.rect(x, y - 12, w, 16);
     g.clip();
-    g.fillText(text, x, y);
+    // A name that doesn't fit says so.
+    let shown = text;
+    while (shown.length > 1 && g.measureText(shown === text ? text : `${shown}…`).width > w) shown = shown.slice(0, -1);
+    g.fillText(shown === text ? text : `${shown}…`, x, y);
     g.restore();
   };
   g.globalAlpha = dim;
