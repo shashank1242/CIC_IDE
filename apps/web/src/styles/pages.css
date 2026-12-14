@@ -324,10 +324,12 @@ details.pane-notice summary { cursor: pointer; }
 /* --------------------------------------------------------------- review */
 .reports { display: grid; grid-template-columns: 236px minmax(0, 1fr); height: 100%; min-height: 0; }
 .reports-side { border-right: 1px solid var(--line); background: var(--panel); padding: 12px 8px; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
-.reports-side > h2, .project-checks { padding: 0 8px; }
+.reports-side > h2, .waiting-count, .project-checks { padding: 0 8px; }
+.waiting-count { font-size: var(--t-2); color: var(--text-2); }
 .reports-side ul { list-style: none; padding: 0; display: grid; gap: 2px; }
 .review-item { width: 100%; display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 1px 8px; align-items: center; text-align: left; background: none; border: none; border-radius: var(--r-2); padding: 8px; }
-.review-item > .meta { grid-column: 2; }
+.review-item > :is(.meta, .tag) { grid-column: 2; }
+.review-item > .tag { justify-self: start; margin-top: 3px; }
 .review-item:hover { background: var(--raised); }
 .review-item[aria-current='true'] { background: var(--hover); }
 .project-checks { display: grid; gap: 8px; justify-items: start; margin-top: 12px; padding-top: 14px; border-top: 1px solid var(--line); }
@@ -461,7 +463,7 @@ details.more > div { display: grid; gap: 10px; justify-items: start; padding-top
   .reports-side { padding: 8px; }
   .reports-side > h2, .project-checks, .skills-side > .hint { display: none; }
   .reports-side ul { display: flex; gap: 4px; overflow-x: auto; }
-  .reports-side .review-item { width: 190px; }
+  .reports-side .review-item { width: 210px; }
   .skill-fields, .smells li, .findings li { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 1320px) { .find :is(.word, .kbd) { display: none; } .btn.find { width: 32px; padding: 0; } }

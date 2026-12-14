@@ -24,6 +24,7 @@ export function SettingsPage({ projectId }: { projectId: string }) {
   const [timeoutSec, setTimeoutSec] = useState(600);
   const [autoRun, setAutoRun] = useState(true);
   const [autoVerifier, setAutoVerifier] = useState<string>('');
+  const [verifierApproves, setVerifierApproves] = useState(true);
   const [saved, setSaved] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
 
@@ -36,6 +37,7 @@ export function SettingsPage({ projectId }: { projectId: string }) {
         setTimeoutSec(c.timeoutSec);
         setAutoRun(c.autoRun);
         setAutoVerifier(c.autoVerifier ?? '');
+        setVerifierApproves(c.verifierApproves);
       },
       (e) => useApp.getState().setError(message(e)),
     );
@@ -55,6 +57,7 @@ export function SettingsPage({ projectId }: { projectId: string }) {
         timeoutSec,
         autoRun,
         autoVerifier: autoVerifier || null,
+        verifierApproves,
       });
       setCfg(next);
       setSaved(true);
@@ -114,6 +117,11 @@ export function SettingsPage({ projectId }: { projectId: string }) {
               </select>
             </label>
             <p className="hint">This uses your AI subscription each time it runs.</p>
+            <label className="check">
+              <input type="checkbox" checked={verifierApproves} onChange={(e) => setVerifierApproves(e.target.checked)} />
+              A verifier's pass counts as approval
+            </label>
+            <p className="hint">When this is off, work ships only after a person approves it, whatever a verifier or reviewer agent says. Changes to the tests, or to anything sensitive, always need a person.</p>
           </section>
           <div className="save-bar">
             <button className="btn primary">Save</button>

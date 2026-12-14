@@ -336,7 +336,8 @@ export class ReviewService {
 
   /**
    * Who vouches for this exact code, if anyone: the person who approved it, or agent
-   * reviews of it that all pass. Nothing said about another version of the code counts.
+   * reviews of it that all pass, unless the project only lets people approve. Nothing
+   * said about another version of the code counts.
    */
   approval(pane: Pane, task: Task | null, signature: string | null): { by: string | null; person: boolean; reason: string | null } {
     const none = (reason: string) => ({ by: null, person: false, reason });
@@ -348,9 +349,15 @@ export class ReviewService {
     const current = reports.filter((r) => signature !== null && r.signature === signature);
     const latest = [...new Set(current.map((r) => r.kind))].map((k) => current.find((r) => r.kind === k)!);
     const against = latest.find((r) => r.verdict !== 'pass');
-    if (against) return none(`The ${against.kind} agent did not pass this code.`);
-    if (latest.length) return { by: `${latest[0]!.kind} report`, person: false, reason: null };
+    const { verifierApproves } = this.settings.get(pane.projectId, this.project(pane.projectId).root);
+    if (against) return none(`The ${against.kind} agent did not pass this code.${verifierApproves ? '' : ' In this project only a person can approve work.'}`);
+    if (latest.length && verifierApproves) return { by: `${latest[0]!.kind} report`, person: false, reason: null };
     if (approvedOnce) return none('The code changed after it was approved. Look at it again and approve it.');
+    if (!verifierApproves) {
+      return none(latest.length
+        ? `The ${latest[0]!.kind} agent passed this code, but in this project only a person can approve work. Nobody has yet.`
+        : 'Not approved yet. In this project only a person can approve work.');
+    }
     if (reports.some((r) => r.verdict === 'pass')) return none('The code changed after it was reviewed. Review it again, or approve it.');
     return none('Not approved yet (approve the task, or get a passing verifier/reviewer report).');
   }

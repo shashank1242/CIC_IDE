@@ -29,12 +29,12 @@ export function createReviewHandlers(deps: { projects: ProjectRegistry; agents: 
       const p = project(projectId);
       return review.settings.get(p.id, p.root);
     },
-    'checks.setConfig': ({ projectId, checks, setup, timeoutSec, autoRun, autoVerifier }) => {
+    'checks.setConfig': ({ projectId, checks, setup, timeoutSec, autoRun, autoVerifier, verifierApproves }) => {
       const p = project(projectId);
       if (autoVerifier && !resolveProfile(autoVerifier)?.def.cicTools) {
         throw new RpcError('invalid_params', 'The automatic verifier must be an agent with CIC tools (claude or codex).');
       }
-      review.settings.set(p.id, { checks, ...(setup === undefined ? {} : { setup: setup?.trim() || null }), timeoutSec, autoRun, autoVerifier });
+      review.settings.set(p.id, { checks, ...(setup === undefined ? {} : { setup: setup?.trim() || null }), timeoutSec, autoRun, autoVerifier, verifierApproves: verifierApproves ?? review.settings.get(p.id, p.root).verifierApproves });
       return review.settings.get(p.id, p.root);
     },
     'checks.run': ({ projectId, paneId }) => {

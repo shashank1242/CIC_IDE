@@ -190,7 +190,25 @@ export class ShipService {
       reasons.push(`Only a person can approve this change (${what}${risky.length > 3 ? `; and ${risky.length - 3} more` : ''}).`);
     }
     if (approval.reason && !(reasons.length && (state === 'checks_altered' || risky.length))) reasons.push(approval.reason);
-    return { checks: state, approved: Boolean(approvedBy), approvedBy, ok: reasons.length === 0, reasons };
+    const needsApproval = !approval.person && (!approvedBy || state === 'checks_altered' || risky.length > 0);
+    return { checks: state, approved: Boolean(approvedBy), approvedBy, needsApproval, ok: reasons.length === 0, reasons };
+  }
+
+  /** Panes whose finished work still needs approving, as the code is now. One whose folder is gone doesn't hide the others. */
+  async waiting(projectId: string): Promise<string[]> {
+    const out: string[] = [];
+    for (const pane of this.d.agents.listPanes(projectId)) {
+      const status = pane.role === 'worker' ? this.task(pane)?.status : undefined;
+      // Work in the project folder itself doesn't ship from here, and that folder keeps changing: approving it once is enough.
+      if (status !== 'verifying' && !(status === 'approved' && pane.isolated)) continue;
+      try {
+        const gate = await this.gate(pane);
+        if (gate.needsApproval && gate.checks !== 'no_changes') out.push(pane.id);
+      } catch {
+        // Its folder is gone, say. The others still show.
+      }
+    }
+    return out;
   }
 
   private async requireGate(pane: Pane, override: string | undefined): Promise<ShipGate> {

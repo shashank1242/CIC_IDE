@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { CheckRun, Finding, Pane, Review, Task, VerificationState } from '@cic/protocol';
+import type { CheckRun, Finding, Pane, Review, VerificationState } from '@cic/protocol';
 import { connection, message, useApp } from '../store';
 import { useAgents } from '../agents/store';
 import { TASK_RING } from '../agents/TaskBoard';
@@ -7,6 +7,7 @@ import { Icon, Ring, type RingState } from '../ui/Icon';
 import { Menu } from '../ui/Menu';
 import { DiffView } from './DiffView';
 import { ShipPanel } from './ShipPanel';
+import { taskOf, waitingFirst } from './waiting';
 
 const STATE_LABEL: Record<VerificationState, { text: string; cls: string; ring: RingState; hint: string }> = {
   verified: { text: 'Checks passed', cls: 'ok', ring: 'full', hint: 'On exactly this code.' },
@@ -28,9 +29,9 @@ export function ReportsPage({ projectId }: { projectId: string }) {
   const reports = useAgents((s) => s.reports);
   const workers = useMemo(() => panes.filter((p) => p.role === 'worker').reverse(), [panes]);
   const reviewing = useAgents((s) => s.reviewing);
-  const taskOf = (id: string) => tasks.filter((x) => x.paneId === id).at(-1);
+  const waiting = useWaiting(projectId);
   // What was asked for, else work waiting for a review, else the newest.
-  const paneId = (workers.find((p) => p.id === reviewing) ?? workers.find((p) => taskOf(p.id)?.status === 'verifying') ?? workers[0])?.id ?? null;
+  const paneId = (workers.find((p) => p.id === reviewing) ?? workers.find((p) => taskOf(tasks, p.id)?.status === 'verifying') ?? workers[0])?.id ?? null;
   // Keep showing the same work when another task changes state underneath.
   useEffect(() => {
     if (paneId && paneId !== reviewing) useAgents.setState({ reviewing: paneId });
@@ -50,9 +51,10 @@ export function ReportsPage({ projectId }: { projectId: string }) {
     <div className="reports">
       <aside className="reports-side">
         <h2>Work to review</h2>
+        {waiting && <p className="waiting-count">{waiting.length > 0 ? `${waiting.length} waiting for your approval` : 'Nothing is waiting for your approval'}</p>}
         <ul>
-          {workers.map((p) => {
-            const t = taskOf(p.id);
+          {waitingFirst(workers, waiting ?? []).map((p) => {
+            const t = taskOf(tasks, p.id);
             const latest = reports.find((x) => x.paneId === p.id);
             return (
               <li key={p.id}>
@@ -61,6 +63,7 @@ export function ReportsPage({ projectId }: { projectId: string }) {
                   <span className="clip">{p.title}</span>
                   <span className="meta">{t ? <>T-{t.number} {t.title}</> : 'No task'}</span>
                   {latest && <span className="meta">{latest.kind}: {latest.verdict.replace(/_/g, ' ')}</span>}
+                  {waiting?.includes(p.id) && <span className="tag warn">Waiting for your approval</span>}
                 </button>
               </li>
             );
@@ -71,6 +74,27 @@ export function ReportsPage({ projectId }: { projectId: string }) {
       <section className="reports-main">{paneId && <ReviewPanel key={paneId} paneId={paneId} />}</section>
     </div>
   );
+}
+
+/** Panes whose finished work needs approving. Null while that isn't known. */
+function useWaiting(projectId: string): string[] | null {
+  const tasks = useAgents((s) => s.tasks);
+  const reports = useAgents((s) => s.reports);
+  const runs = useAgents((s) => s.runs);
+  const snapshotTick = useAgents((s) => s.snapshotTick);
+  const [waiting, setWaiting] = useState<string[] | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    // Agents save often: ask once things are quiet for a moment.
+    const t = setTimeout(() => {
+      connection.request('ship.waiting', { projectId }, 60_000).then((w) => !cancelled && setWaiting(w), () => !cancelled && setWaiting(null));
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [projectId, tasks, reports, runs, snapshotTick]);
+  return waiting;
 }
 
 function runChecks(projectId: string, paneId: string | null) {
@@ -94,7 +118,7 @@ function ProjectChecks({ projectId }: { projectId: string }) {
 function ReviewPanel({ paneId }: { paneId: string }) {
   const onOpenSnippet = useApp.getState().showSnippet;
   const pane = useAgents((s) => s.panes.find((p) => p.id === paneId)) as Pane | undefined;
-  const task = useAgents((s) => s.tasks.filter((t) => t.paneId === paneId).at(-1)) as Task | undefined;
+  const task = useAgents((s) => taskOf(s.tasks, paneId));
   const profiles = useAgents((s) => s.profiles);
   const runTick = useAgents((s) => s.runs[paneId]);
   const snapTick = useAgents((s) => s.snapshotTick[paneId] ?? 0);

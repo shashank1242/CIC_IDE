@@ -61,6 +61,8 @@ npm run typecheck
    An approval covers one exact version of the code: any later change needs approving again. When a change also touches the tests or how they run (a deleted or skipped test, a different test command or configuration), only a person can approve it, not a verifier agent.
 
    The same goes for changes that reach past the code itself: build-server workflows, git hooks, install scripts, instructions that steer AI agents (`CLAUDE.md`, `AGENTS.md`, project skills), anything that looks like a credential, and invisible characters that make text read differently from what it does. Before pushing or merging, CIC also compares the commit with the files that were checked, byte for byte, without relying on what the agent's git says is unchanged.
+
+   For any other change, a verifier's pass counts as approval. To approve everything yourself, turn that off in Settings, under Second opinion: the gate then stays closed until a person approves. Reports lists the work waiting for your approval first.
 7. **Skills** (Skills tab) are SKILL.md instructions, at built-in, global or project level. Claude panes load them natively; other agents read them through `cic_skills`.
 
 ## Security model

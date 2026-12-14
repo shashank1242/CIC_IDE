@@ -14,9 +14,11 @@ export type GitProvider = z.infer<typeof GitProvider>;
 
 export const ShipGate = z.object({
   checks: VerificationState,
-  /** User approved the task, or a verifier/reviewer said pass. */
+  /** User approved the task, or a verifier/reviewer said pass (if the project lets that count). */
   approved: z.boolean(),
   approvedBy: z.string().nullable(),
+  /** An approval that would count for this exact code is still missing: there is none, or only an agent's where a person's is needed. */
+  needsApproval: z.boolean(),
   ok: z.boolean(),
   reasons: z.array(z.string()),
 });
@@ -45,6 +47,8 @@ const Override = z.string().min(10).max(500).optional().describe('Reason for shi
 
 export const ShipMethods = {
   'ship.status': { params: z.object({ paneId: Id }).strict(), result: ShipStatus },
+  /** Panes whose finished work still needs approving, as the code is now. */
+  'ship.waiting': { params: z.object({ projectId: Id }).strict(), result: z.array(z.string()) },
   'ship.commit': {
     params: z.object({ paneId: Id, message: z.string().min(1).max(20_000) }).strict(),
     result: z.object({ commit: z.string(), files: z.number() }),

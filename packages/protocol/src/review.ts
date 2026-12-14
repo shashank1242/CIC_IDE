@@ -19,6 +19,8 @@ export const ChecksConfig = z.object({
   autoRun: z.boolean(),
   /** Agent CLI that verifies completed tasks automatically, or null for manual only. */
   autoVerifier: z.string().nullable(),
+  /** A passing verifier or reviewer report opens the ship gate. When false, only a person's approval does. */
+  verifierApproves: z.boolean(),
 });
 export type ChecksConfig = z.infer<typeof ChecksConfig>;
 
@@ -154,6 +156,8 @@ export const ReviewMethods = {
       timeoutSec: z.number().int().min(10).max(7200),
       autoRun: z.boolean(),
       autoVerifier: z.string().max(40).nullable(),
+      /** Left out: stays as it is. */
+      verifierApproves: z.boolean().optional(),
     }).strict(),
     result: ChecksConfig,
   },
