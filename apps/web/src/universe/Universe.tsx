@@ -36,7 +36,7 @@ export function Universe({ project, onList }: { project: Project; onList(): void
   const indexing = useApp((s) => s.indexStatus[project.id]?.state === 'indexing');
   const above = useLevel(project.id, level?.trail.at(-1)?.id ?? '').level;
 
-  const { panes, screens, notices, activity, reports, handoffs, activePane, loaded } = useAgents();
+  const { panes, screens, notices, reports, handoffs, activePane, loaded } = useAgents();
   const motion = useMotion();
   const presence = useTeam((s) => s.presence);
   const me = useTeam((s) => s.me?.id);
@@ -313,7 +313,8 @@ export function Universe({ project, onList }: { project: Project; onList(): void
       state: stateOf(own, own && screens[own.id], own && notices[own.id]),
       screen: own && screens[own.id],
       inside: within.filter((p) => p.part !== c.id).map((pane) => ({ pane, state: stateOf(pane, screens[pane.id], notices[pane.id]) })),
-      changed: new Set(Object.values(activity).flatMap((a) => a.changedFiles).filter((f) => partHolds(c, f))).size,
+      // Not what is merged already: that is no longer a change.
+      changed: [...work.files.keys()].filter((f) => partHolds(c, f)).length,
       problems: findings.filter((f) => partHolds(c, f)).length,
       people: presence.filter((p) => p.userId !== me && p.projectId === project.id && p.part !== null && partHolds(c, p.part)),
       arriving: pending.filter((h) => partHolds(c, h.toPart)).at(-1),
