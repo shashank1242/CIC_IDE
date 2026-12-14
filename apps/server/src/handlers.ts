@@ -1,4 +1,4 @@
-import { Topics, type Project } from '@cic/protocol';
+import { Topics, type PartAbout, type Project } from '@cic/protocol';
 import type { Hub } from './hub.js';
 import type { IndexService } from './indexing/service.js';
 import type { IndexStore } from './indexing/store.js';
@@ -26,6 +26,7 @@ export interface HandlerDeps {
   clones: CloneManager;
   graph: GraphService;
   parts: PartsService;
+  about: (project: Project, part: string) => Promise<PartAbout>;
   /** Remember who did what. */
   audit: (userId: string, action: string, detail: string) => void;
   /** Stop anything still running for a project being forgotten (agent panes). */
@@ -117,6 +118,7 @@ export function createHandlers(
     },
     'parts.level': async ({ projectId, part }) => (await parts.tree(project(projectId))).level(part),
     'parts.picture': ({ projectId, part }) => parts.picture(project(projectId), part),
+    'parts.about': ({ projectId, part }) => deps.about(project(projectId), part),
     'parts.find': async ({ projectId, query, limit }) => (await parts.tree(project(projectId))).find(query, limit ?? 20),
     'parts.locate': ({ projectId, snippetId }) => {
       project(projectId);

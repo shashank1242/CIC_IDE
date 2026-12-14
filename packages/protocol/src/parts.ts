@@ -118,6 +118,36 @@ export const CodePicture = z.object({
 });
 export type CodePicture = z.infer<typeof CodePicture>;
 
+/** Something a person committed. */
+export const Commit = z.object({ id: z.string(), at: z.number(), by: z.string(), title: z.string() });
+export type Commit = z.infer<typeof Commit>;
+
+/** What a part is, in the project's own words, and when people last changed it. */
+export const About = z.object({
+  part: PartId,
+  /** From its README, its package's description, or the comment it starts with. Null when the project doesn't say. */
+  words: z.string().nullable(),
+  /** The definition inside it that the words are about, when they are not about all of it. */
+  of: z.string().nullable(),
+  /** The file the words are in. */
+  from: z.string().nullable(),
+  /** Commits that touched it, newest first. Work that CIC merged is not repeated here: tasks tell of it. */
+  commits: z.array(Commit),
+});
+export type About = z.infer<typeof About>;
+
+/** Another part, as seen from this one. */
+export const Tie = z.object({ id: PartId, label: z.string() });
+export type Tie = z.infer<typeof Tie>;
+export const PartAbout = z.object({
+  here: About,
+  children: z.array(About),
+  /** What its code leans on, and what leans on it, strongest first. */
+  uses: z.array(Tie),
+  usedBy: z.array(Tie),
+});
+export type PartAbout = z.infer<typeof PartAbout>;
+
 /** How far an agent's unmerged change has come, on exactly the code it is now. */
 export const Proof = z.object({
   paneId: z.string(),
@@ -139,6 +169,8 @@ export const PartMethods = {
   'parts.level': { params: z.object({ projectId: Id, part: PartId }).strict(), result: PartLevel },
   /** What the code of a part looks like. */
   'parts.picture': { params: z.object({ projectId: Id, part: PartId }).strict(), result: CodePicture },
+  /** What a part and the parts in it are for, what they are tied to, and their last commits. */
+  'parts.about': { params: z.object({ projectId: Id, part: PartId }).strict(), result: PartAbout },
   /** The unmerged changes of a project's agents, and whether the checks passed on them. */
   'review.proofs': { params: z.object({ projectId: Id }).strict(), result: z.array(Proof) },
   /** Folders and files by name. */
@@ -189,7 +221,9 @@ export const PartAgentMethods = {
     result: z.object({
       part: z.string(),
       yours: z.string(),
-      parts: z.array(z.object({ id: PartId, kind: PartKind, label: z.string(), files: z.number(), snippets: z.number(), inside: z.array(z.string()), agent: z.enum(['asleep', 'idle', 'working']) })),
+      /** What the part asked about is for, what is open there and what was done lately, in words. */
+      standing: z.string(),
+      parts: z.array(z.object({ id: PartId, kind: PartKind, label: z.string(), about: z.string().nullable(), files: z.number(), snippets: z.number(), inside: z.array(z.string()), agent: z.enum(['asleep', 'idle', 'working']) })),
     }),
   },
   'agent.handoff': {

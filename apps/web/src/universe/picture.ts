@@ -75,14 +75,12 @@ export function toneOf(state: Proof['state'], busy: boolean): Tone | null {
   return state === 'failed' ? 'broken' : 'open';
 }
 
-/** Everything agents changed that isn't merged yet, as places in the code. */
-export function useWork(projectId: string): Work {
+/** The unmerged changes of all agents, and how far each is proven. Asked again whenever something happened that can change it. */
+export function useProofs(projectId: string): Proof[] {
   const tasks = useAgents((s) => s.tasks);
   const runs = useAgents((s) => s.runs);
   const snapshotTick = useAgents((s) => s.snapshotTick);
   const panes = useAgents((s) => s.panes.length);
-  // Screens change twice a second; only whether an agent is at work matters here.
-  const busy = useAgents((s) => Object.values(s.screens).filter((x) => x.state === 'working' || x.state === 'starting').map((x) => x.paneId).sort().join());
   const [proofs, setProofs] = useState<Proof[]>([]);
   useEffect(() => {
     let cancelled = false;
@@ -95,7 +93,13 @@ export function useWork(projectId: string): Work {
       clearTimeout(t);
     };
   }, [projectId, snapshotTick, runs, tasks, panes]);
+  return proofs;
+}
 
+/** Everything agents changed that isn't merged yet, as places in the code. */
+export function useWork(proofs: Proof[]): Work {
+  // Screens change twice a second; only whether an agent is at work matters here.
+  const busy = useAgents((s) => Object.values(s.screens).filter((x) => x.state === 'working' || x.state === 'starting').map((x) => x.paneId).sort().join());
   return useMemo(() => placeWork(proofs, new Set(busy.split(','))), [proofs, busy]);
 }
 

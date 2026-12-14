@@ -11,7 +11,10 @@ import { Center } from './Center';
 import { HandoffDialog, HandoffLog, partName } from './HandoffDialog';
 import { CodeLegend, CodeMap, CodeThumb, type Picked } from './CodeMap';
 import { PartCard, StateMark } from './PartCard';
-import { usePicture, useWork } from './picture';
+import { usePicture, useProofs, useWork } from './picture';
+import { tipOf, useAbout, useStrands, within } from './thread';
+import { isNews, useVisit, watchVisit } from '../lib/away';
+import { useNow } from '../lib/clock';
 import { Trail } from './Trail';
 import { fly, receive, survey, travel, type Seen } from './flight';
 import { PENDING, loadLevel, mainSession, sessionsHere, standsFor, stateOf, useLevel, useNeedsYou } from './level';
@@ -58,7 +61,14 @@ export function Universe({ project, onList }: { project: Project; onList(): void
   const setLook = useApp((s) => s.setLook);
   const asCode = look === 'code' && level !== null && level.part.kind !== 'snippet';
   const picture = usePicture(project.id, level && level.part.kind !== 'snippet' ? level.part.id : null);
-  const work = useWork(project.id);
+  const proofs = useProofs(project.id);
+  const work = useWork(proofs);
+  // What became of the work here, what the parts are for, and which of it is news to this person.
+  const strands = useStrands(project.id, proofs);
+  const about = useAbout(project.id, level?.part.id ?? null);
+  const visit = useVisit(project.id);
+  const now = useNow();
+  useEffect(() => watchVisit(project.id), [project.id]);
   const [picked, setPicked] = useState<Picked | null>(null);
   useEffect(() => setPicked(null), [level?.part.id, look]);
   const [handing, setHanding] = useState<{ from: string; to: string | null } | null>(null);
@@ -370,6 +380,9 @@ export function Universe({ project, onList }: { project: Project; onList(): void
         </section>}
         {!asCode && children.map((c, i) => {
           const f = facts(c);
+          const tip = tipOf(within(c, strands), visit, now);
+          const a = about?.children.find((x) => x.part === c.id);
+          const latest = tip?.strand ?? (a?.commits[0] && { at: a.commits[0].at, parts: [c.id] });
           return (
             <article
               key={c.id}
@@ -381,7 +394,7 @@ export function Universe({ project, onList }: { project: Project; onList(): void
               onFocus={() => setHover(c.id)}
               onBlur={() => setHover(null)}
             >
-              <PartCard part={c} {...f} onOpen={() => go(c.id)} onGrab={(e) => grab(c.id, e)} code={picture && c.kind !== 'snippet' ? <CodeThumb picture={picture} child={i} work={work} /> : undefined} />
+              <PartCard part={c} {...f} onOpen={() => go(c.id)} onGrab={(e) => grab(c.id, e)} code={picture && c.kind !== 'snippet' ? <CodeThumb picture={picture} child={i} work={work} /> : undefined} about={a} tip={tip} news={Boolean(latest && isNews(visit, latest.parts[0]!, latest.at))} now={now} />
             </article>
           );
         })}

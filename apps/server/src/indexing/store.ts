@@ -262,15 +262,16 @@ export class IndexStore {
       .prepare('SELECT file, COUNT(*) AS n, MAX(end_line) + 1 AS lines FROM snippets WHERE project_id = ? GROUP BY file ORDER BY file')
       .all(projectId) as { file: string; n: number; lines: number }[]).map((r) => ({ path: r.file, snippets: Number(r.n), lines: Number(r.lines) }));
     const at = new Map(files.map((f, i) => [f.path, i]));
-    const links = (this.db
+    const pairs = this.db
       .prepare(
-        `SELECT a.file AS f, b.file AS t, SUM(e.weight) AS w FROM edges e
+        `SELECT a.file AS f, b.file AS t, SUM(e.weight) AS w, SUM(CASE WHEN e.kind = 'imports' THEN e.weight ELSE 0 END) AS i FROM edges e
          JOIN snippets a ON a.project_id = e.project_id AND a.id = e.src
          JOIN snippets b ON b.project_id = e.project_id AND b.id = e.dst
          WHERE e.project_id = ? AND e.kind != 'contains' AND a.file != b.file GROUP BY a.file, b.file`,
       )
-      .all(projectId) as { f: string; t: string; w: number }[]).map((r): [number, number, number] => [at.get(r.f)!, at.get(r.t)!, Number(r.w)]);
-    return { files, links };
+      .all(projectId) as { f: string; t: string; w: number; i: number }[];
+    const link = (by: 'w' | 'i') => pairs.filter((r) => r[by] > 0).map((r): [number, number, number] => [at.get(r.f)!, at.get(r.t)!, Number(r[by])]);
+    return { files, links: link('w'), imports: link('i') };
   }
 
   /** The snippets of a file that aren't inside another one. */

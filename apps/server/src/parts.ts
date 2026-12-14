@@ -1,4 +1,5 @@
-import { partFile, partHolds, partSnippet, type CodePicture, type Part, type PartLevel, type SnippetSummary } from '@cic/protocol';
+import { partFile, partHolds, partSnippet, type CodePicture, type Part, type PartLevel, type SnippetSummary, type Tie } from '@cic/protocol';
+import { isReadme, type Ask, type Words } from './about.js';
 import type { IndexStore } from './indexing/store.js';
 import type { IndexWorkers } from './indexing/workers.js';
 
@@ -6,11 +7,15 @@ import type { IndexWorkers } from './indexing/workers.js';
 export const MAX_ON_LEVEL = 12;
 const PEEK = 8;
 const CODE_LINES = 7;
+/** Other parts named as what this one leans on, or what leans on it. */
+const TIES = 5;
 
 /** What the background worker reads from the index: files, and how strongly they are linked. */
 export interface FileMap {
   files: { path: string; snippets: number; lines: number }[];
   links: [from: number, to: number, weight: number][];
+  /** Only the links the code states itself, with an import. Calls and references are matched by name, and can be wrong. */
+  imports: [from: number, to: number, weight: number][];
 }
 
 interface FileInfo {
@@ -316,6 +321,88 @@ export class PartTree {
     return out;
   }
 
+  // ---------------------------------------------------------------- what a part is, and what it is tied to
+
+  /** Where the words about a part could be. Null for what is only together because there was no room. */
+  ask(p: Part): Ask | null {
+    if (p.kind === 'group') return null;
+    const whole = p.kind === 'origin' ? '' : partFile(p.id);
+    const steps = whole.split('/').slice(0, -1);
+    const around = [...steps.keys(), steps.length].reverse().flatMap((n) => this.dir(steps.slice(0, n).join('/'))?.files.filter((f) => isReadme(f.path)).map((f) => f.path) ?? []);
+    if (p.kind === 'snippet' || p.kind === 'file') return { kind: p.kind, path: whole, files: [whole], snippetId: partSnippet(p.id), around: [] };
+    return { kind: 'folder', path: whole, files: this.dir(whole)?.files.map((f) => f.path) ?? [], snippetId: null, around: whole ? around : [] };
+  }
+
+  /** For each part, the things that touched a file of it. `most` per part. */
+  touching<T extends { files: string[] }>(parts: Part[], things: T[], most: number): T[][] {
+    const place = new Map<string, number[]>();
+    parts.forEach((p, i) => {
+      for (const x of p.kind === 'group' ? p.holds : [p.kind === 'snippet' ? '#' : p.id]) place.set(x, [...(place.get(x) ?? []), i]);
+    });
+    const out: T[][] = parts.map(() => []);
+    for (const t of things) {
+      const hit = new Set<number>();
+      for (const f of t.files) for (let at = f; ; at = at.includes('/') ? at.slice(0, at.lastIndexOf('/')) : '') {
+        for (const i of place.get(at) ?? []) hit.add(i);
+        if (!at) break;
+      }
+      for (const i of hit) if (out[i]!.length < most) out[i]!.push(t);
+    }
+    return out;
+  }
+
+  private readonly tied = new Map<string, { uses: Tie[]; usedBy: Tie[] }>();
+
+  /**
+   * What a part's code leans on and what leans on it, strongest first. The other end is named as you
+   * would meet it going down from the Origin: "protocol" from far away, "hub.ts" from next door. This is
+   * told as a fact, so only imports count.
+   */
+  ties(wanted: string): { uses: Tie[]; usedBy: Tie[] } {
+    const id = this.nearest(wanted);
+    const known = this.tied.get(id);
+    if (known) return known;
+    const mine = new Set(this.filesIn(id).map((f) => f.path));
+    const levels = this.trail(id).map((t) => {
+      const place = new Map<string, Part>();
+      for (const c of this.level(t.id).children) for (const x of c.kind === 'group' ? c.holds : [c.id]) place.set(x, c);
+      return place;
+    });
+    const named = new Map<string, Tie>();
+    const name = (file: string): Tie => {
+      for (const place of levels) {
+        let c: Part | undefined;
+        for (let at = file; !c; at = at.slice(0, at.lastIndexOf('/'))) {
+          c = place.get(at);
+          if (!at.includes('/')) break;
+        }
+        if (!c || partHolds(c, id)) continue;
+        if (c.kind !== 'group') return { id: c.id, label: c.label };
+        break;
+      }
+      return { id: file, label: base(file) };
+    };
+    const sums = [new Map<string, { tie: Tie; n: number }>(), new Map<string, { tie: Tie; n: number }>()] as const;
+    const files = this.map.files;
+    for (const [a, b, w] of mine.size < files.length ? this.map.imports : []) {
+      const from = files[a]!.path;
+      const to = files[b]!.path;
+      const out = mine.has(from);
+      if (out === mine.has(to)) continue;
+      const other = out ? to : from;
+      let tie = named.get(other);
+      if (!tie) named.set(other, (tie = name(other)));
+      const sum = sums[out ? 0 : 1];
+      const s = sum.get(tie.id);
+      if (s) s.n += w;
+      else sum.set(tie.id, { tie, n: w });
+    }
+    const [uses, usedBy] = sums.map((m) => [...m.values()].sort((x, y) => y.n - x.n).slice(0, TIES).map((x) => x.tie)) as [Tie[], Tie[]];
+    if (this.tied.size > 300) this.tied.clear();
+    this.tied.set(id, { uses, usedBy });
+    return { uses, usedBy };
+  }
+
   // ---------------------------------------------------------------- finding
 
   find(query: string, limit: number): { id: string; kind: Part['kind']; label: string; snippets: number }[] {
@@ -436,8 +523,27 @@ export class PartsService {
     return p;
   }
 
+  private readonly words = new Map<string, Promise<(Words | null)[]>>();
+
+  /** What a part and the parts in it are for, in the project's own words: the part itself first. */
+  wordsOn(project: { id: string; root: string }, tree: PartTree, level: PartLevel): Promise<(Words | null)[]> {
+    const key = `${project.id}:${tree.version}:${level.part.id}`;
+    let p = this.words.get(key);
+    if (!p) {
+      const asks = [level.part, ...level.children].map((x) => tree.ask(x));
+      p = this.workers
+        .run('about', { dbFile: this.store.file(), projectId: project.id, root: project.root, asks: asks.filter((a) => a !== null) })
+        .then((said) => asks.map((a) => (a ? said.shift()! : null)));
+      p.catch(() => this.words.delete(key));
+      if (this.words.size > 300) this.words.clear();
+      this.words.set(key, p);
+    }
+    return p;
+  }
+
   forget(projectId: string): void {
     this.trees.delete(projectId);
+    for (const k of this.words.keys()) if (k.startsWith(`${projectId}:`)) this.words.delete(k);
     for (const k of this.pictures.keys()) if (k.startsWith(`${projectId}:`)) this.pictures.delete(k);
   }
 }

@@ -1,5 +1,8 @@
 import { memo, type ReactNode } from 'react';
-import type { Handoff, Pane, PaneScreen, Part } from '@cic/protocol';
+import { ago, standWord, type About, type Handoff, type Pane, type PaneScreen, type Part, type Strand } from '@cic/protocol';
+import { Fit } from '../ui/Fit';
+import { CardTip } from './CardWords';
+import { wordsOf } from './thread';
 import { Icon, type IconName } from '../ui/Icon';
 import { STATE_WORD, gist, type AgentState } from './level';
 
@@ -53,10 +56,15 @@ interface Props {
   onGrab(e: React.PointerEvent): void;
   /** Its code, seen from far away, for while it sleeps. */
   code?: ReactNode;
+  about: About | undefined;
+  /** Where the work here stands, if there is any to tell of. */
+  tip: { strand: Strand; more: number } | null;
+  news: boolean;
+  now: number;
 }
 
 /** One terminal around the one you are at. */
-export const PartCard = memo(function PartCard({ part, state, screen, inside, changed, problems, people, arriving, onOpen, onGrab, code }: Props) {
+export const PartCard = memo(function PartCard({ part, state, screen, inside, changed, problems, people, arriving, onOpen, onGrab, code, about, tip, news, now }: Props) {
   const lines = screen && state !== 'asleep' ? gist(screen, 8) : [];
   const asking = inside.filter((x) => x.state === 'asking').length;
   const awake = inside.filter((x) => x.state !== 'asleep').length;
@@ -67,13 +75,36 @@ export const PartCard = memo(function PartCard({ part, state, screen, inside, ch
     problems > 0 && { text: count(problems, 'finding'), tone: 'bad' },
     changed > 0 && { text: `${count(changed, 'file')} changed`, tone: '' },
   ].filter((x) => x !== false && x !== undefined);
+  if (state === 'asleep') {
+    // Findings are told by the work they are about.
+    const said = notes.filter((n) => n.tone !== 'bad' || arriving);
+    const word = tip && (arriving && arriving.taskId === tip.strand.task?.id ? waitingWord(arriving) : standWord(tip.strand));
+    const at = tip?.strand.at ?? about?.commits[0]?.at;
+    return (
+      <>
+        <header>
+          <Icon name={KIND_ICON[part.kind]} size={14} />
+          <button className="node-open" onClick={onOpen} aria-label={`${part.label}: asleep${word ? `. ${word}` : ''}`}><span className="clip">{part.label}</span></button>
+          {people.length > 0 && <span className="people">{people.slice(0, 3).map((p) => <i key={p.name} title={`${p.name} is here`} style={{ background: p.color }} />)}</span>}
+          {at !== undefined && <span className={`age ${news ? 'news' : ''}`}>{news && <b>new</b>} {ago(at, now)}</span>}
+        </header>
+        <div className="node-body">
+          {/* A snippet's code starts with what it is for. */}
+          {part.kind !== 'snippet' && <Fit className={`what ${tip ? '' : 'roomy'}`} text={about ? wordsOf(part, about) : ''} />}
+          {code ?? <Listing part={part} />}
+          {tip && (asking === 0 || !said.length) ? <CardTip strand={tip.strand} more={tip.more} word={word} news={news} /> : said.length > 0 && <p className={`tip-word ${said[0]!.tone}`}>{said[0]!.text}</p>}
+        </div>
+        <button className="port" tabIndex={-1} aria-hidden="true" title="Drag onto another terminal to hand something over" onPointerDown={onGrab} />
+      </>
+    );
+  }
   return (
     <>
       <header>
         <Icon name={KIND_ICON[part.kind]} size={14} />
         <button className="node-open" onClick={onOpen} aria-label={`${part.label}: ${STATE_WORD[state]}, ${sizeOf(part)}`}><span className="clip">{part.label}</span></button>
         {people.length > 0 && <span className="people">{people.slice(0, 3).map((p) => <i key={p.name} title={`${p.name} is here`} style={{ background: p.color }} />)}</span>}
-        {state !== 'asleep' && <StateMark state={state} />}
+        <StateMark state={state} />
       </header>
       <div className="node-body">{lines.length ? <Picture lines={lines} /> : (code ?? <Listing part={part} />)}</div>
       <footer>

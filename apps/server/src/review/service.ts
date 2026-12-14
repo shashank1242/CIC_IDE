@@ -469,6 +469,12 @@ export class ReviewService {
     return (this.d.db.prepare('SELECT * FROM reports WHERE project_id = ? ORDER BY created_at DESC LIMIT 500').all(projectId) as unknown as ReportRow[]).map(toReport);
   }
 
+  /** The last review of a task, when it asks for changes that the agent hasn't answered yet. */
+  objection(task: Task): Report | null {
+    const last = task.status === 'working' ? this.listReports(task.projectId).find((r) => r.taskId === task.id) : undefined;
+    return last && last.verdict !== 'pass' ? last : null;
+  }
+
   async submitReport(author: Pane, input: { taskId: string; verdict: Report['verdict']; summary: string; findings?: { severity: Finding['severity']; message: string; snippetId?: string; file?: string; line?: number }[] }): Promise<Report> {
     const task = this.d.agents.requireTask(input.taskId, author.projectId);
     if (task.id !== author.reviewTaskId) throw new RpcError('forbidden', 'You can only report on the task you were asked to review.');

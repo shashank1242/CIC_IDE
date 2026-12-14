@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { Topics, partSnippet, type Handoff, type Pane, type Project, type SnippetSummary, type Task } from '@cic/protocol';
+import { Topics, partSnippet, type Handoff, type Pane, type Project, type Report, type SnippetSummary, type Task } from '@cic/protocol';
 import type { Db } from '../db.js';
 import { RpcError } from '../errors.js';
 import type { Hub } from '../hub.js';
@@ -8,6 +8,7 @@ import type { ProjectRegistry } from '../projects/registry.js';
 import type { ActivityTracker } from './activity.js';
 import type { PaneManager } from './panes.js';
 import { duty, listProfiles, resolveProfile } from './profiles.js';
+import { reviewFeedbackPrompt } from '../review/skills.js';
 import type { AgentStore } from './store.js';
 
 /** Work handed on from work handed on from work…: past this many steps a person should look. */
@@ -41,6 +42,10 @@ export interface HandoffDeps {
   inUse: (paneId: string) => boolean;
   /** Runs `fn` once nobody is typing in the pane. */
   whenFree: (paneId: string, fn: () => void) => void;
+  /** Where a part stands, in lines for an agent that just woke there. `without`: the task it is being given. */
+  brief: (project: Project, part: string, without: string | null) => Promise<string>;
+  /** The review that asks for changes to a task, if that was the last word on it. */
+  objection: (task: Task) => Report | null;
   log: { warn(obj: unknown, msg?: string): void };
 }
 
@@ -303,6 +308,7 @@ export class Handoffs {
       this.set(h.id, { reason: 'busy' });
       return;
     }
+    const woken = !to;
     if (!to) {
       // A result is news, not a reason to start an agent.
       if (news) {
@@ -322,10 +328,10 @@ export class Handoffs {
       }
       if (this.closed || this.find(h.id)?.state !== 'sending') return; // cancelled meanwhile
     }
-    await this.give(this.require(h.id), to);
+    await this.give(this.require(h.id), to, woken);
   }
 
-  private async give(h: Handoff, to: Pane): Promise<void> {
+  private async give(h: Handoff, to: Pane, woken: boolean): Promise<void> {
     if (h.taskId) {
       const t = this.d.agents.task(h.taskId);
       if (!t || t.status !== 'queued') {
@@ -336,7 +342,7 @@ export class Handoffs {
       this.taskChanged(this.d.agents.updateTask(h.taskId, { paneId: to.id, status: 'working' }));
     }
     this.set(h.id, { state: 'sending', reason: null, toPane: to.id });
-    const text = await this.letter(h, to);
+    const text = await this.letter(h, to, woken);
     const send = () =>
       void this.d.panes.deliver(to.id, text).then((sent) => {
         if (this.closed || !this.find(h.id)) return;
@@ -377,7 +383,7 @@ export class Handoffs {
   }
 
   /** What the receiver reads. */
-  private async letter(h: Handoff, to: Pane): Promise<string> {
+  private async letter(h: Handoff, to: Pane, woken: boolean): Promise<string> {
     const tools = resolveProfile(to.agent)?.def.cicTools ?? false;
     const task = h.taskId ? this.d.agents.task(h.taskId) : null;
     const from = this.nameOf(h.fromPart);
@@ -388,6 +394,7 @@ export class Handoffs {
     if (h.context) out.push(h.context);
     const facts = h.kind === 'result' ? null : this.facts(h);
     if (facts) out.push(facts);
+    if (woken) out.push(await this.standing(h.projectId, h.toPart, h.taskId));
     const about = partSnippet(h.toPart);
     const snippets = h.kind === 'result' ? [] : [...new Set([...h.snippetIds, ...(about ? [about] : [])])];
     if (snippets.length) {
@@ -403,7 +410,35 @@ export class Handoffs {
         );
       }
     }
-    return out.join('\n\n');
+    return out.filter(Boolean).join('\n\n');
+  }
+
+  /** Nice to know, so never a reason not to deliver. */
+  private standing(projectId: string, part: string, without: string | null): Promise<string> {
+    return this.d.brief(this.project(projectId), part, without).catch((err) => {
+      this.d.log.warn({ err, part }, 'could not sum up a part');
+      return '';
+    });
+  }
+
+  /** Have the agent that stopped in the middle of a task take it up again, knowing where it stands. */
+  async pickUp(taskId: string): Promise<Pane> {
+    const task = this.d.agents.requireTask(taskId);
+    const project = this.project(task.projectId);
+    let pane = task.paneId ? this.d.agents.pane(task.paneId) : null;
+    if (!pane || task.status !== 'working') throw new RpcError('conflict', `T-${task.number} has no agent that stopped in the middle of it.`);
+    const objection = this.d.objection(task);
+    const standing = await this.standing(project.id, pane.part, task.id);
+    if (!this.d.panes.isLive(pane.id)) pane = await this.d.panes.resume(project, pane.id, { fresh: !pane.spoken });
+    const { id } = pane;
+    const text = [
+      `[CIC task T-${task.number}] Carry on with this: ${task.title}`,
+      task.body,
+      objection ? reviewFeedbackPrompt(task, objection.verdict, objection.summary, objection.findings) : `You stopped before it was done.${task.intent ? ` The last thing you said you were doing: ${task.intent}` : ''} Look at what is already changed in your folder, then finish it and call cic_task_complete with task id ${task.id}.`,
+      standing,
+    ].filter(Boolean).join('\n\n');
+    this.d.whenFree(id, () => void this.d.panes.deliver(id, text));
+    return pane;
   }
 
   /** What CIC itself has on record about the sender's work, so nothing depends on the agent remembering to say it. */

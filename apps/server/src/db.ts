@@ -231,6 +231,8 @@ const MIGRATIONS: string[] = [
      updated_at INTEGER NOT NULL
    );
    CREATE INDEX handoffs_by_project ON handoffs(project_id, created_at);`,
+  // People come back later and ask how long ago an agent stopped.
+  `ALTER TABLE panes ADD COLUMN stopped_at INTEGER;`,
 ];
 
 export type Db = DatabaseSync;

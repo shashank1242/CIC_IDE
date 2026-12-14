@@ -35,6 +35,7 @@ export const TOOLS: ToolDef[] = [
         `Working directory: ${r.workingDirectory}${r.isolated ? ` (isolated worktree on branch ${r.branch})` : ' (shared project folder)'}`,
         r.setup === 'running' ? "CIC is installing this worktree's dependencies; don't install them yourself. cic_checks_run waits for it." : r.setup === 'failed' ? "Installing this worktree's dependencies failed: run cic_checks_run to see why." : '',
         r.part ? `You look after: ${r.part}` : 'You are the Origin, the project\'s main agent.',
+        r.standing ? `\n${r.standing}\n` : '',
         `Index: ${r.snippets} snippets, ${r.links} links. Languages: ${r.languages.map((l: any) => `${l.lang} ${l.files}f`).join(', ')}`,
         r.task ? `\nYour task T-${r.task.number} [${r.task.status}] ${r.task.title}\n${r.task.body}\nSnippets in scope: ${r.task.snippetIds.join(', ') || 'none'}` : '\nNo task assigned yet.',
         `\nClusters of related code:\n${r.clusters.map((g: any) => `- ${g.label} (${g.size} snippets, mostly ${g.area})`).join('\n')}`,
@@ -136,12 +137,12 @@ export const TOOLS: ToolDef[] = [
   {
     name: 'cic_parts',
     method: 'agent.parts',
-    description: 'The parts of the project, each looked after by its own agent: what is in them and whether their agent is asleep, idle or working. Pass a part to see the smaller parts inside it.',
+    description: 'The parts of the project, each looked after by its own agent: what they are for and whether their agent is asleep, idle or working. Pass a part to see the smaller parts inside it, and what is open and was done lately there.',
     input: { part: z.string().optional().describe('A part id or folder/file path; leave out for the top level') },
     readOnly: true,
     render: (r) =>
-      `${r.part || 'Origin'}${r.part === r.yours ? ' (you)' : ''} holds:\n` +
-      (r.parts.map((p: any) => `- ${p.id}  [${p.kind}, ${p.files} files, ${p.snippets} snippets, agent ${p.agent}]${p.id === r.yours ? ' (you)' : ''}${p.inside.length ? ` ${p.inside.join(', ')}` : ''}`).join('\n') || '- nothing smaller'),
+      `${r.standing ? `${r.standing}\n\n` : ''}${r.part || 'Origin'}${r.part === r.yours ? ' (you)' : ''} holds:\n` +
+      (r.parts.map((p: any) => `- ${p.id}  [${p.kind}, ${p.files} files, ${p.snippets} snippets, agent ${p.agent}]${p.id === r.yours ? ' (you)' : ''}${p.about ? ` ${p.about}` : p.inside.length ? ` ${p.inside.join(', ')}` : ''}`).join('\n') || '- nothing smaller'),
   },
   {
     name: 'cic_handoff',

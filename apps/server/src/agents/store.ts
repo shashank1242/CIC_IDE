@@ -7,7 +7,7 @@ interface PaneRow {
   id: string; project_id: string; agent: string; title: string; cwd: string; isolated: number;
   branch: string | null; base_ref: string | null; color: string; status: string; exit_code: number | null;
   intent: string | null; created_at: number; role: string; review_task_id: string | null; started_by: string | null;
-  review_signature: string | null; session_id: string | null; launches: number; part: string; spoken: number;
+  review_signature: string | null; session_id: string | null; launches: number; part: string; spoken: number; stopped_at: number | null;
 }
 interface TaskRow {
   id: string; project_id: string; number: number; title: string; body: string; snippet_ids: string;
@@ -21,7 +21,7 @@ const toPane = (r: PaneRow): Pane => ({
   exitCode: r.exit_code === null ? null : Number(r.exit_code), createdAt: Number(r.created_at), intent: r.intent,
   role: (r.role ?? 'worker') as Pane['role'], reviewTaskId: r.review_task_id ?? null, startedBy: r.started_by ?? null,
   reviewSignature: r.review_signature ?? null, sessionId: r.session_id ?? null, launches: Number(r.launches ?? 1),
-  part: r.part, spoken: r.spoken === 1,
+  part: r.part, spoken: r.spoken === 1, stoppedAt: r.stopped_at === null ? null : Number(r.stopped_at),
 });
 const toTask = (r: TaskRow): Task => ({
   id: r.id, number: Number(r.number), projectId: r.project_id, title: r.title, body: r.body,
@@ -38,7 +38,7 @@ export class AgentStore {
   // ---------------------------------------------------------------- panes
 
   createPane(
-    p: Omit<Pane, 'id' | 'color' | 'status' | 'exitCode' | 'createdAt' | 'intent' | 'role' | 'reviewTaskId' | 'startedBy' | 'reviewSignature' | 'sessionId' | 'launches' | 'part' | 'spoken'> & {
+    p: Omit<Pane, 'id' | 'color' | 'status' | 'exitCode' | 'createdAt' | 'intent' | 'role' | 'reviewTaskId' | 'startedBy' | 'reviewSignature' | 'sessionId' | 'launches' | 'part' | 'spoken' | 'stoppedAt'> & {
       part?: string;
       id?: string;
       role?: Pane['role'];
@@ -53,7 +53,7 @@ export class AgentStore {
     const pane: Pane = {
       ...p, id: p.id ?? crypto.randomUUID(), color, status: 'running', exitCode: null, createdAt: this.now(), intent: null,
       role: p.role ?? 'worker', reviewTaskId: p.reviewTaskId ?? null, startedBy: p.startedBy ?? null,
-      reviewSignature: p.reviewSignature ?? null, sessionId: p.sessionId ?? null, launches: 1, part: p.part ?? '', spoken: false,
+      reviewSignature: p.reviewSignature ?? null, sessionId: p.sessionId ?? null, launches: 1, part: p.part ?? '', spoken: false, stoppedAt: null,
     };
     this.db
       .prepare(
@@ -80,13 +80,13 @@ export class AgentStore {
   }
 
   setPaneStatus(id: string, status: Pane['status'], exitCode: number | null): Pane {
-    this.db.prepare('UPDATE panes SET status = ?, exit_code = ? WHERE id = ?').run(status, exitCode, id);
+    this.db.prepare('UPDATE panes SET status = ?, exit_code = ?, stopped_at = ? WHERE id = ?').run(status, exitCode, status === 'exited' ? this.now() : null, id);
     return this.requirePane(id);
   }
 
   /** The pane's agent was started again. */
   setPaneRelaunched(id: string, sessionId: string | null, continued: boolean): Pane {
-    this.db.prepare("UPDATE panes SET status = 'running', exit_code = NULL, launches = launches + 1, session_id = ?, spoken = spoken AND ? WHERE id = ?").run(sessionId, continued ? 1 : 0, id);
+    this.db.prepare("UPDATE panes SET status = 'running', exit_code = NULL, stopped_at = NULL, launches = launches + 1, session_id = ?, spoken = spoken AND ? WHERE id = ?").run(sessionId, continued ? 1 : 0, id);
     return this.requirePane(id);
   }
 
