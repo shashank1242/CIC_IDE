@@ -14,6 +14,9 @@ import type { AgentStore } from './store.js';
 
 const SCROLLBACK_CHARS = 512 * 1024;
 const FLUSH_MS = 16;
+/** A program printing faster than CIC can read its screen has to wait, from this much unread output until this little. */
+const UNREAD_MAX = 64 * 1024;
+const UNREAD_OK = 16 * 1024;
 /** How often cards get a new picture of a terminal, how tall it is, and how long after its last output an agent counts as working. */
 const PICTURE_MS = 500;
 const PICTURE_LINES = 14;
@@ -299,17 +302,31 @@ export class PaneManager {
     this.live.set(id, live);
     this.byToken.set(token, { paneId: id, projectId: project.id });
 
+    let unread = 0;
+    let waiting = false;
     proc.onData((data) => {
-      live.buffer = (live.buffer + data).slice(-SCROLLBACK_CHARS);
+      live.buffer += data;
+      // Cut now and then: doing it for every few letters means copying half a megabyte each time.
+      if (live.buffer.length > 2 * SCROLLBACK_CHARS) live.buffer = live.buffer.slice(-SCROLLBACK_CHARS);
       live.total += data.length;
       live.lastOutputAt = Date.now();
-      live.screen.write(data);
+      unread += data.length;
+      live.screen.write(data, () => {
+        unread -= data.length;
+        if (!waiting || unread > UNREAD_OK) return;
+        waiting = false;
+        proc.resume();
+      });
+      if (!waiting && unread > UNREAD_MAX) {
+        waiting = true;
+        proc.pause();
+      }
       live.pending += data;
       live.timer ??= setTimeout(() => {
         live.timer = null;
         const chunk = live.pending;
         live.pending = '';
-        this.deps.hub.broadcast(Topics.paneOutput, { paneId: id, data: chunk, start: live.total - chunk.length });
+        this.deps.hub.output(id, chunk, live.total - chunk.length);
       }, FLUSH_MS);
     });
     // On Windows, node-pty's input pipe has no error listener: a keystroke that races the
@@ -326,7 +343,7 @@ export class PaneManager {
       live.screen.dispose();
       // Exit events can arrive after the daemon shut down (state already closed).
       if (this.shutDown) return;
-      if (live.pending) this.deps.hub.broadcast(Topics.paneOutput, { paneId: id, data: live.pending, start: live.total - live.pending.length });
+      if (live.pending) this.deps.hub.output(id, live.pending, live.total - live.pending.length);
       // Its project was removed from CIC, and everything known about the pane with it.
       if (!this.deps.store.pane(id)) return;
       let gone = this.deps.store.setPaneStatus(id, 'exited', exitCode);
@@ -377,7 +394,7 @@ export class PaneManager {
   attach(paneId: string): { pane: Pane; buffer: string; end: number } {
     const pane = this.deps.store.requirePane(paneId);
     const l = this.live.get(paneId);
-    return { pane, buffer: l?.buffer ?? '', end: l?.total ?? 0 };
+    return { pane, buffer: l?.buffer.slice(-SCROLLBACK_CHARS) ?? '', end: l?.total ?? 0 };
   }
 
   write(paneId: string, data: string): boolean {

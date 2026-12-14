@@ -72,8 +72,9 @@ export class Screen {
       });
     }
   }
-  write(data: string): void {
-    this.term.write(data);
+  /** `done`: once it has been drawn. */
+  write(data: string, done?: () => void): void {
+    this.term.write(data, done);
   }
   resize(cols: number, rows: number): void {
     this.term.resize(cols, rows);
@@ -91,7 +92,8 @@ export class Screen {
         if (!c || c.getWidth() === 0) continue;
         const colour = c.isDim() ? 'dim' : c.isFgRGB() ? `#${c.getFgColor().toString(16).padStart(6, '0')}` : c.isFgPalette() ? paletteColour(c.getFgColor()) : null;
         const last = runs.at(-1);
-        const ch = c.getChars() || ' ';
+        // One place on the screen can hold any number of accents.
+        const ch = c.getChars().slice(0, 8) || ' ';
         if (last && (last[1] === colour || ch === ' ')) last[0] += ch;
         else runs.push([ch, colour]);
       }
@@ -108,7 +110,7 @@ export class Screen {
   text(): string {
     const b = this.term.buffer.active;
     const out: string[] = [];
-    for (let i = 0; i < this.term.rows; i++) out.push(b.getLine(b.viewportY + i)?.translateToString(true) ?? '');
+    for (let i = 0; i < this.term.rows; i++) out.push(b.getLine(b.viewportY + i)?.translateToString(true).slice(0, 4000) ?? '');
     return out.join('\n');
   }
   dispose(): void {
@@ -124,7 +126,7 @@ export function plainText(text: string): string {
   return text
     .replace(/\r\n?/g, '\n')
     .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '')
-    .replace(/[\u200b\u2060\u202a-\u202e\u2066-\u2069\ufeff]|[\u{e0000}-\u{e007f}]/gu, '');
+    .replace(/[\u061c\u200b\u200e\u200f\u2060\u202a-\u202e\u2066-\u2069\ufeff]|[\u{e0000}-\u{e01ef}]/gu, '');
 }
 
 /** The live terminal a delivery types into. */

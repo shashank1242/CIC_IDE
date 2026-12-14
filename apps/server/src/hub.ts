@@ -1,5 +1,9 @@
 import type { WebSocket } from 'ws';
-import type { EventMessage } from '@cic/protocol';
+import { Topics, type EventMessage } from '@cic/protocol';
+
+/** A browser this far behind gets no more terminal output until it has caught up. */
+const MAX_BEHIND = 1024 * 1024;
+const CAUGHT_UP_MS = 250;
 
 /** All signed-in browser connections (and whose they are), for pushing events. */
 export class Hub {
@@ -8,6 +12,9 @@ export class Hub {
   private readonly sessions = new WeakMap<WebSocket, string>();
   /** Connection id -> socket, for events meant for some tabs only (co-editing rooms). */
   private readonly conns = new Map<string, WebSocket>();
+  /** Terminal output a slow browser was not sent: the stream offset each pane had reached. */
+  private readonly missed = new Map<WebSocket, Map<string, number>>();
+  private catchUp: NodeJS.Timeout | null = null;
   private readonly leftListeners = new Set<(userId: string) => void>();
   private readonly connClosedListeners = new Set<(conn: string) => void>();
 
@@ -18,6 +25,7 @@ export class Hub {
     if (conn) this.conns.set(conn, ws);
     ws.once('close', () => {
       this.sockets.delete(ws);
+      this.missed.delete(ws);
       if (conn) {
         this.conns.delete(conn);
         for (const fn of this.connClosedListeners) fn(conn);
@@ -62,6 +70,40 @@ export class Hub {
     }
   }
 
+  /**
+   * What a terminal printed. A program can print far more than a browser takes in, and everything not yet
+   * taken in is kept in memory: a browser that is too far behind skips some. It sees from the offsets that
+   * something is missing, and fetches the pane's scrollback again.
+   */
+  output(paneId: string, data: string, start: number): void {
+    let frame: string | null = null;
+    for (const ws of this.sockets.keys()) {
+      if (ws.readyState !== ws.OPEN) continue;
+      if (ws.bufferedAmount <= MAX_BEHIND) {
+        ws.send((frame ??= JSON.stringify({ t: 'evt', topic: Topics.paneOutput, data: { paneId, data, start } } satisfies EventMessage)));
+        continue;
+      }
+      let panes = this.missed.get(ws);
+      if (!panes) this.missed.set(ws, (panes = new Map()));
+      panes.set(paneId, start + data.length);
+      this.catchUp ??= setInterval(() => this.tellMissed(), CAUGHT_UP_MS);
+    }
+  }
+
+  /** A pane may have fallen silent since: without this, a browser that skipped its last lines would never know. */
+  private tellMissed(): void {
+    for (const [ws, panes] of this.missed) {
+      if (ws.readyState === ws.OPEN && ws.bufferedAmount > MAX_BEHIND / 4) continue;
+      this.missed.delete(ws);
+      if (ws.readyState !== ws.OPEN) continue;
+      for (const [paneId, start] of panes) ws.send(JSON.stringify({ t: 'evt', topic: Topics.paneOutput, data: { paneId, data: '', start } } satisfies EventMessage));
+    }
+    if (this.missed.size === 0 && this.catchUp) {
+      clearInterval(this.catchUp);
+      this.catchUp = null;
+    }
+  }
+
   /** Cut off a user (revoked): their sockets close with 4401 so the UI returns to sign-in. */
   closeUser(userId: string, reason: string): void {
     for (const [ws, u] of this.sockets) if (u === userId) ws.close(4401, reason.slice(0, 120));
@@ -79,5 +121,8 @@ export class Hub {
     this.conns.clear();
     for (const ws of this.sockets.keys()) ws.close(1001, 'server shutting down');
     this.sockets.clear();
+    this.missed.clear();
+    if (this.catchUp) clearInterval(this.catchUp);
+    this.catchUp = null;
   }
 }
