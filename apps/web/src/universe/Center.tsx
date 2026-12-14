@@ -5,6 +5,7 @@ import { useAgents } from '../agents/store';
 import { PaneLockBar, PaneNoticeBar, StartDialog, useDiscard } from '../agents/PaneBits';
 import { TerminalView } from '../agents/TerminalView';
 import { Icon } from '../ui/Icon';
+import { tabKeys } from '../ui/tabs';
 import { Menu, type MenuItem } from '../ui/Menu';
 import { Inspector } from './Inspector';
 import { KIND_ICON, Picture, StateMark, count, sizeOf, waitingWord } from './PartCard';
@@ -72,7 +73,7 @@ export function Center({ project, level, sessions, session, state, screen, arriv
         {(state !== 'asleep' || session) && <StateMark state={state} />}
         <span className="grow" />
         {snippet && (
-          <div className="segmented" role="tablist" aria-label="What to show">
+          <div className="segmented" role="tablist" aria-label="What to show" onKeyDown={tabKeys}>
             <button role="tab" aria-selected={view === 'code'} onClick={() => setView('code')}>Code</button>
             <button role="tab" aria-selected={view === 'terminal'} onClick={() => setView('terminal')}>Terminal</button>
           </div>
@@ -89,7 +90,7 @@ export function Center({ project, level, sessions, session, state, screen, arriv
       </header>
 
       {tabs.length > 1 && showTerminal && (
-        <div className="sessions" role="tablist" aria-label="Terminals here">
+        <div className="sessions" role="tablist" aria-label="Terminals here" onKeyDown={tabKeys}>
           {tabs.map((p) => (
             <button key={p.id} role="tab" aria-selected={p.id === session?.id} onClick={() => select(p.id)} title={p.branch ?? undefined}>
               {p.title}
@@ -107,7 +108,7 @@ export function Center({ project, level, sessions, session, state, screen, arriv
       ) : session && running ? (
         <>
           <div className="screen">
-            {settled ? <TerminalView key={`${session.id}:${session.launches}`} paneId={session.id} active running /> : screen && <Picture lines={screen.lines} />}
+            {settled ? <TerminalView key={`${session.id}:${session.launches}`} paneId={session.id} name={part.kind === 'origin' ? 'Origin' : part.label} active running /> : screen && <Picture lines={screen.lines} />}
             <PaneLockBar paneId={session.id} />
           </div>
           <PaneNoticeBar pane={session} />
@@ -126,7 +127,7 @@ export function Center({ project, level, sessions, session, state, screen, arriv
 function Arriving({ h }: { h: Handoff }) {
   const act = (what: 'handoffs.now' | 'handoffs.cancel') => void useAgents.getState().handoffAct(what, h.id);
   return (
-    <div className={`pane-notice ${h.state === 'failed' ? 'attention' : ''}`} role="status">
+    <div className={`pane-notice ${h.state === 'failed' ? 'attention' : ''}`}>
       <Icon name="handoff" />
       <span className="grow clip"><b>{h.title || 'Shared knowledge'}</b> <span className="muted">{h.state === 'failed' && h.reason ? h.reason : waitingWord(h)}</span></span>
       {(h.state === 'queued' || h.state === 'writing' || h.state === 'failed') && <button className="btn small" onClick={() => act('handoffs.now')}>{h.state === 'failed' ? 'Send again' : 'Send now'}</button>}
@@ -144,6 +145,7 @@ function Doing({ pane }: { pane: Pane }) {
       {task ? <span className="clip" title={task.title}><span className="muted">T-{task.number}&nbsp;</span> {task.title}</span> : <span className="muted">No task</span>}
       {pane.intent && <span className="clip muted" title={pane.intent}>{pane.intent}</span>}
       <span className="grow" />
+      <span className="meta leave"><span className="kbd">Ctrl `</span> leaves the terminal</span>
       {files > 0 && <button className="btn ghost small" onClick={() => useAgents.getState().openReview(pane.id)}>{count(files, 'file')} changed</button>}
       <span className="row meta" title={pane.cwd}><Icon name={pane.branch ? 'branch' : 'folder'} size={12} /><span className="clip">{pane.branch ?? (pane.isolated ? 'a copy of the work under review' : 'your project folder')}</span></span>
     </footer>

@@ -34,10 +34,15 @@ export function BranchMenu({ project }: { project: Project }) {
   useEffect(() => {
     if (!open) return;
     void refresh();
+    box.current?.querySelector<HTMLElement>('.branch-pop')?.focus();
     const onDown = (e: MouseEvent) => {
       if (box.current && !box.current.contains(e.target as Node)) setOpen(false);
     };
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setOpen(false);
+      box.current?.querySelector('button')?.focus();
+    };
     window.addEventListener('mousedown', onDown);
     window.addEventListener('keydown', onKey);
     return () => {
@@ -94,6 +99,7 @@ export function BranchMenu({ project }: { project: Project }) {
         className="btn ghost small branch-btn"
         onClick={() => setOpen((o) => !o)}
         title="Branches: fetch, pull and switch"
+        aria-label={[`Branch ${label}`, b.behind > 0 && `${b.behind} behind`, b.ahead > 0 && `${b.ahead} ahead`, b.dirty > 0 && `${b.dirty} changed file${b.dirty === 1 ? '' : 's'}`].filter(Boolean).join(', ')}
         aria-haspopup="dialog"
         aria-expanded={open}
       >
@@ -104,7 +110,7 @@ export function BranchMenu({ project }: { project: Project }) {
         {b.dirty > 0 && <i className="swatch" style={{ background: 'var(--warn)' }} title={`${b.dirty} changed file${b.dirty === 1 ? '' : 's'}`} />}
       </button>
       {open && (
-        <div className="branch-pop" role="dialog" aria-label="Branches">
+        <div className="branch-pop" role="dialog" aria-label="Branches" tabIndex={-1}>
           <>
               <div className="small">
                 <div>

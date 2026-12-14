@@ -89,7 +89,7 @@ function TaskCard({ task, snippets, choices, trusted }: { task: Task; snippets: 
     ...(task.status !== 'cancelled' && task.status !== 'shipped' ? [{ label: 'Cancel task', onSelect: () => void setTaskStatus(task.id, 'cancelled') }] : []),
   ];
   return (
-    <article className="task-card" aria-label={`T-${task.number} ${task.title}`}>
+    <article className="task-card" tabIndex={-1} data-home={`task ${task.id}`} aria-label={`T-${task.number} ${task.title}`}>
       <h3 className="task-title"><span className="meta">T-{task.number}</span>{task.title}</h3>
       {task.body && <p className="task-body" title={task.body}>{task.body}</p>}
       {task.snippetIds.length > 0 && (

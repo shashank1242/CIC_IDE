@@ -103,10 +103,15 @@ export function CommandPalette({ projectId, onClose }: { projectId: string; onCl
             if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
               e.preventDefault();
               if (rows.length) setActive((at + (e.key === 'ArrowDown' ? 1 : rows.length - 1)) % rows.length);
-            } else if (e.key === 'Enter') pick(rows[at]);
+            } else if (e.key === 'Enter') {
+              // Focus moves on while the key is still down: it must not also press what it lands on.
+              e.preventDefault();
+              pick(rows[at]);
+            }
           }}
         />
       </div>
+      <p className="sr-only" role="status">{!q ? '' : hits.query !== q ? '' : rows.length === 0 ? 'Nothing matches' : `${rows.length} result${rows.length === 1 ? '' : 's'}`}</p>
       <ul className="palette-list" id="palette-list" role="listbox" aria-label="Results" ref={list}>
         {rows.map((r, i) => (
           <li key={`${r.group}:${r.key}`} role="presentation">
@@ -118,7 +123,7 @@ export function CommandPalette({ projectId, onClose }: { projectId: string; onCl
             </div>
           </li>
         ))}
-        {rows.length === 0 && <li className="empty"><p>{hits.query === q ? `Nothing matches “${q}”. Try part of a name or a file.` : 'Searching…'}</p></li>}
+        {rows.length === 0 && <li className="empty" role="presentation"><p>{hits.query === q ? `Nothing matches “${q}”. Try part of a name or a file.` : 'Searching…'}</p></li>}
       </ul>
       <div className="palette-foot meta">
         <span><span className="kbd">↑</span> <span className="kbd">↓</span> move</span>
