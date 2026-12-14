@@ -69,7 +69,7 @@ npm run typecheck
 - In a trusted project, agents can start agents: handing work to a part wakes its agent, with the same rights as any other. The limits above apply, reviewers can't do it, and nothing is ever started in an untrusted project.
 - **What this can't stop:** agents run under your own user account, so one that set out to cheat could still tamper with CIC's files or database. The rules above catch careless agents and honest mistakes. For agents you don't trust, run CIC and its agents in a separate user account or a container.
 - Requests are refused when the `Host` header doesn't name loopback on CIC's own port (protection against DNS rebinding), or when the `Origin` header comes from another site.
-- New projects start **untrusted**. Nothing inside them is executed until you trust the project.
+- New projects start **untrusted**. Nothing inside them is executed until you trust the project. Withdrawing trust puts its running agents to sleep.
 - The session cookie is HttpOnly, SameSite=Strict (Secure over HTTPS), and named per port, so a local daemon and a tunnelled one don't clash.
 - Every response carries a strict Content-Security-Policy (only CIC's own scripts, no eval, no framing) and `Referrer-Policy: no-referrer`. The UI displays code from repositories you may not have written, and a script injected into it would reach the agent shells, so this is a second line of defence.
 - On Linux/macOS, `CIC_HOME` is kept at mode 0700 and `daemon.json` at 0600, so other users of a shared machine can't read CIC's data or agent tokens. Agents get their access token through a private file, never on a command line.
