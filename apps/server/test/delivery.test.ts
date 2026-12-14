@@ -34,6 +34,30 @@ describe('reading an agent screen', () => {
   });
 });
 
+describe('a window that changes size while an agent prints', () => {
+  it('keeps reading its terminal, narrower and lower too', async () => {
+    const s = new Screen(47, 10);
+    s.write(`\x1b[2J\x1b[H${'a'.repeat(43)}\r\n${'b'.repeat(45)}\r\nc\r\nd`);
+    await sleep(30);
+    s.resize(13, 5);
+    // Agents draw their whole screen again after a change of size, down to the last row.
+    s.write('\x1b[2J\x1b[H1\r\n2\r\n3\r\n4\r\nstill here');
+    await sleep(30);
+    expect(s.text()).toBe('1\n2\n3\n4\nstill here');
+    // Turning a phone, dragging a window's corner: every size has to keep every row.
+    for (let i = 0; i < 60; i++) {
+      s.write(`\x1b[2J\x1b[H${`${'─'.repeat((i * 37) % 140)}\r\n`.repeat(60)}`);
+      await sleep(1);
+      s.resize(20 + ((i * 53) % 120), 3 + ((i * 17) % 50));
+    }
+    s.write('\r\nand here');
+    await sleep(30);
+    expect(s.text()).toContain('and here');
+    expect(s.picture(2).flat().map(([t]) => t).join('')).toContain('and here');
+    s.dispose();
+  });
+});
+
 describe('answering what programs ask their terminal', () => {
   const ask = async (question: string) => {
     const replies: string[] = [];
