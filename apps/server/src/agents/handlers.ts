@@ -332,7 +332,12 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
         }),
       };
     },
-    'agent.handoff': async ({ to, title, context, work, snippetIds, handoffId }, scope) => {
+    'agent.build_on': async ({ task }, scope) => {
+      const { paneId } = agentScope(scope);
+      if (agents.requirePane(paneId).role !== 'worker') throw new RpcError('forbidden', 'Verifiers and reviewers look at one frozen copy of the code.');
+      return handoffs.buildOn(paneId, task);
+    },
+    'agent.handoff': async ({ to, title, context, work, snippetIds, handoffId, startFrom }, scope) => {
       const { paneId, projectId } = agentScope(scope);
       const pane = agents.requirePane(paneId);
       if (pane.role !== 'worker') throw new RpcError('forbidden', 'Verifiers and reviewers report with cic_report_submit; they do not hand work on.');
@@ -341,7 +346,7 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
       if (target === null) throw new RpcError('not_found', `No single part called "${to}". Use an id from cic_parts.`);
       const asked = work !== false;
       if (asked && !title) throw new RpcError('invalid_params', 'Say in one line what should be done (title), or pass work=false to only share context.');
-      return handoffs.send({ projectId, kind: asked ? 'work' : 'context', fromPart: pane.part, fromPane: paneId, toPart: target, title: title ?? '', context, snippetIds: snippetIds ?? [], by: paneId });
+      return handoffs.send({ projectId, kind: asked ? 'work' : 'context', fromPart: pane.part, fromPane: paneId, toPart: target, title: title ?? '', context, snippetIds: snippetIds ?? [], by: paneId, ...(startFrom ? { startFrom } : {}) });
     },
     'agent.agents': (_p, scope) => {
       const { paneId, projectId } = agentScope(scope);

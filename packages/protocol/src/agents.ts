@@ -27,6 +27,8 @@ export const Pane = z.object({
   isolated: z.boolean(),
   branch: z.string().nullable(),
   baseRef: z.string().nullable(),
+  /** The task whose changes, not merged yet, this copy started from (then `baseRef` is that work). That one ships first. */
+  buildsOn: z.string().nullable(),
   color: z.string(),
   status: PaneStatus,
   exitCode: z.number().nullable(),

@@ -231,6 +231,10 @@ const MIGRATIONS: string[] = [
      updated_at INTEGER NOT NULL
    );
    CREATE INDEX handoffs_by_project ON handoffs(project_id, created_at);`,
+  // work that starts from changes that aren't merged yet
+  `ALTER TABLE panes ADD COLUMN builds_on TEXT;
+   ALTER TABLE handoffs ADD COLUMN builds_on TEXT;
+   ALTER TABLE handoffs ADD COLUMN start_commit TEXT;`,
 ];
 
 export type Db = DatabaseSync;

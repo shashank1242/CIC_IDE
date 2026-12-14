@@ -1,13 +1,13 @@
 import { execFile } from 'node:child_process';
 import { Entry } from '@napi-rs/keyring';
-import { Topics, type GitProvider, type Pane, type ShipGate, type ShipStatus, type Task } from '@cic/protocol';
+import { Topics, type GitProvider, type Pane, type Project, type ShipGate, type ShipStatus, type Task } from '@cic/protocol';
 import type { Db } from '../db.js';
 import { RpcError } from '../errors.js';
 import type { Hub } from '../hub.js';
 import type { ProjectRegistry } from '../projects/registry.js';
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { addDetachedWorktree, differsFromCommit, git, removeWorktree } from '../agents/git.js';
+import { addDetachedWorktree, differsFromCommit, git, pick, removeWorktree, sameFiles } from '../agents/git.js';
 import { which } from '../agents/profiles.js';
 import type { AgentStore } from '../agents/store.js';
 import { WEAKENING } from '../review/integrity.js';
@@ -27,6 +27,8 @@ export interface ShipDeps {
   review: ReviewService;
   /** Where CIC puts its git worktrees. */
   worktreesRoot: string;
+  /** A copy that started from unmerged work now starts from this commit of the main checkout. */
+  setBase: (project: Project, paneId: string, baseRef: string) => void;
   /** GitHub REST API base (tests point this at a local fake). */
   githubApi?: string;
   /** Token store (tests inject an in-memory one instead of the OS keychain). */
@@ -164,6 +166,10 @@ export class ShipService {
     const approval = this.d.review.approval(pane, this.task(pane), signature);
     const approvedBy = approval.by;
     const reasons: string[] = [];
+    const before = pane.buildsOn ? this.d.agents.task(pane.buildsOn) : null;
+    if (before && before.status !== 'shipped') {
+      reasons.push(before.status === 'cancelled' ? `This builds on T-${before.number} “${before.title}”, which was cancelled. Tell the agent to do without it.` : `This builds on T-${before.number} “${before.title}”. Ship that first.`);
+    }
     if (state === 'checks_altered') {
       // Passing checks prove less when the change also touched the checks: an agent's word isn't enough.
       if (!approval.person) {
@@ -356,7 +362,7 @@ export class ShipService {
     const message = `Merge ${pane.branch}${override ? `\n\nShipped past the CIC gate${by ? ` by ${by.name}` : ''}: ${override}` : ''}`;
     // When main hasn't moved since this work started, the merged code is the code that was checked.
     const upToDate = (await git(root, ['merge-base', '--is-ancestor', 'HEAD', work])).code === 0;
-    if (!upToDate && !override) await this.mergeChecked(pane, work, root, base, message);
+    if (pane.buildsOn || (!upToDate && !override)) await this.mergeChecked(pane, work, root, base, message, Boolean(override));
     else await mergeInto(root, work, message);
     const commit = (await git(root, ['rev-parse', 'HEAD'])).stdout.trim();
     this.log(pane, 'merge', by, gate, override);
@@ -365,16 +371,19 @@ export class ShipService {
   }
 
   /** Merge in a throwaway worktree, run the checks there, and only then move the main checkout to the result. */
-  private async mergeChecked(pane: Pane, work: string, root: string, base: string, message: string): Promise<void> {
+  private async mergeChecked(pane: Pane, work: string, root: string, base: string, message: string, unchecked: boolean): Promise<void> {
     const project = this.d.projects.get(pane.projectId)!;
     const start = (await git(root, ['rev-parse', 'HEAD'])).stdout.trim();
     const dir = path.join(this.d.worktreesRoot, project.id, `merge-${crypto.randomUUID().slice(0, 8)}`);
     try {
       await addDetachedWorktree(root, dir, start);
-      await mergeInto(dir, work, message);
+      if (pane.buildsOn) await this.ownPart(pane, dir, work, start, base, message);
+      else await mergeInto(dir, work, message);
       const merged = (await git(dir, ['rev-parse', 'HEAD'])).stdout.trim();
-      const checks = await this.d.review.checkMerge(project, pane, dir, base);
-      if (checks.status !== 'passed') {
+      // Often true for work that started from what was merged just before it: this very code was checked already.
+      const known = unchecked || (await sameFiles(dir, merged, work));
+      const checks = known ? null : await this.d.review.checkMerge(project, pane, dir, base);
+      if (checks && checks.status !== 'passed') {
         throw new RpcError(
           'conflict',
           `This work passes on its own, but the checks fail once it is put together with the latest ${base} (${evidenceLine(checks.results) ?? 'no output'}). ${base} was not changed. Ask the agent to merge ${base} into its branch and fix it.`,
@@ -383,10 +392,26 @@ export class ShipService {
       const ff = await run('git', ['merge', '--ff-only', merged], root);
       const now = (await git(root, ['rev-parse', 'HEAD'])).stdout.trim();
       if (ff.code !== 0 || now !== merged) throw new RpcError('conflict', `${base} changed while the merge was being checked, so nothing was merged. Try again.`);
+      // Its branch still holds the other task as it was when this one began. All of it is in the main checkout now.
+      if (pane.buildsOn && (await git(pane.cwd, ['reset', '--keep', merged])).code === 0) this.d.setBase(project, pane.id, start);
     } finally {
       await this.d.review.setup.forget(dir);
       await removeWorktree(root, dir, null, this.d.worktreesRoot).catch(() => undefined);
     }
+  }
+
+  /**
+   * Work that started from another task's unmerged code: merge only what it changed itself. The other task may have
+   * shipped in a later version, and nobody reviewed the one in here as part of this work.
+   */
+  private async ownPart(pane: Pane, dir: string, work: string, start: string, base: string, message: string): Promise<void> {
+    const clash = await pick(dir, pane.baseRef!, work);
+    if (clash.length) {
+      const before = this.d.agents.task(pane.buildsOn!);
+      throw new RpcError('conflict', `Merge conflict with the latest ${base} in ${clash.slice(0, 5).join(', ')}, nothing was changed. Ask the agent to bring the merged code into its copy with cic_build_on T-${before?.number ?? '?'} and to settle the conflicts.`);
+    }
+    const r = await git(dir, ['commit-tree', 'HEAD^{tree}', '-p', start, '-p', 'HEAD', '-m', message]);
+    if (r.code !== 0 || (await git(dir, ['reset', '-q', '--hard', r.stdout.trim()])).code !== 0) throw new RpcError('internal', `git could not write the merge: ${r.stderr.trim()}`);
   }
 
   private markShipped(pane: Pane, patch: { prUrl?: string }) {

@@ -90,6 +90,8 @@ export const Handoff = z.object({
   context: z.string(),
   snippetIds: z.array(z.string()),
   taskId: z.string().nullable(),
+  /** The task whose unmerged changes the receiver starts from. */
+  buildsOn: z.string().nullable(),
   /** "user:<id>", or the pane of the agent that started it. */
   by: z.string(),
   /** writing: the sender is putting the context into words. queued: see reason. sending: the receiver is starting or busy on screen. */
@@ -209,9 +211,17 @@ export const PartAgentMethods = {
       /** false: only share this, don't ask for work. */
       work: z.boolean().optional(),
       snippetIds: SnippetIds.optional(),
+      /** A task ("T-5") whose changes the work needs although they aren't merged yet. */
+      startFrom: Id.optional(),
       /** Answering CIC's request to write down the context of a handoff a person started. */
       handoffId: Id.optional(),
     }).strict(),
     result: Handoff,
+  },
+  /** Bring another task's changes, as they are now, into the agent's own copy. */
+  'agent.build_on': {
+    params: z.object({ task: Id }).strict(),
+    /** clash: files where both changed the same lines, which now hold conflict markers. */
+    result: z.object({ number: z.number(), title: z.string(), merged: z.boolean(), clash: z.array(z.string()) }),
   },
 } as const;

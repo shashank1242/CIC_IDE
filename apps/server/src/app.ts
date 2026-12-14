@@ -213,6 +213,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
     ...createShipHandlers(
       new ShipService({
         db, hub, projects, agents, review, worktreesRoot: panes.worktreesRoot,
+        setBase: (project, paneId, baseRef) => panes.setBase(project, paneId, baseRef, null),
         ...(config.githubApi ? { githubApi: config.githubApi } : {}),
         ...(config.tokenStore ? { tokens: config.tokenStore } : {}),
         audit: (userId, action, detail) => team.audit(userId, action, detail),

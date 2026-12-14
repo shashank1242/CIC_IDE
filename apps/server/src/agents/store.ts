@@ -7,7 +7,7 @@ interface PaneRow {
   id: string; project_id: string; agent: string; title: string; cwd: string; isolated: number;
   branch: string | null; base_ref: string | null; color: string; status: string; exit_code: number | null;
   intent: string | null; created_at: number; role: string; review_task_id: string | null; started_by: string | null;
-  review_signature: string | null; session_id: string | null; launches: number; part: string; spoken: number;
+  review_signature: string | null; session_id: string | null; launches: number; part: string; spoken: number; builds_on: string | null;
 }
 interface TaskRow {
   id: string; project_id: string; number: number; title: string; body: string; snippet_ids: string;
@@ -17,7 +17,7 @@ interface TaskRow {
 
 const toPane = (r: PaneRow): Pane => ({
   id: r.id, projectId: r.project_id, agent: r.agent, title: r.title, cwd: r.cwd, isolated: r.isolated === 1,
-  branch: r.branch, baseRef: r.base_ref, color: r.color, status: r.status as Pane['status'],
+  branch: r.branch, baseRef: r.base_ref, buildsOn: r.builds_on ?? null, color: r.color, status: r.status as Pane['status'],
   exitCode: r.exit_code === null ? null : Number(r.exit_code), createdAt: Number(r.created_at), intent: r.intent,
   role: (r.role ?? 'worker') as Pane['role'], reviewTaskId: r.review_task_id ?? null, startedBy: r.started_by ?? null,
   reviewSignature: r.review_signature ?? null, sessionId: r.session_id ?? null, launches: Number(r.launches ?? 1),
@@ -38,7 +38,7 @@ export class AgentStore {
   // ---------------------------------------------------------------- panes
 
   createPane(
-    p: Omit<Pane, 'id' | 'color' | 'status' | 'exitCode' | 'createdAt' | 'intent' | 'role' | 'reviewTaskId' | 'startedBy' | 'reviewSignature' | 'sessionId' | 'launches' | 'part' | 'spoken'> & {
+    p: Omit<Pane, 'id' | 'color' | 'status' | 'exitCode' | 'createdAt' | 'intent' | 'role' | 'reviewTaskId' | 'startedBy' | 'reviewSignature' | 'sessionId' | 'launches' | 'part' | 'spoken' | 'buildsOn'> & {
       part?: string;
       id?: string;
       role?: Pane['role'];
@@ -51,7 +51,7 @@ export class AgentStore {
     const used = this.listPanes(p.projectId).filter((x) => x.status === 'running').map((x) => x.color);
     const color = PANE_COLORS.find((c) => !used.includes(c)) ?? PANE_COLORS[this.listPanes(p.projectId).length % PANE_COLORS.length]!;
     const pane: Pane = {
-      ...p, id: p.id ?? crypto.randomUUID(), color, status: 'running', exitCode: null, createdAt: this.now(), intent: null,
+      ...p, id: p.id ?? crypto.randomUUID(), buildsOn: null, color, status: 'running', exitCode: null, createdAt: this.now(), intent: null,
       role: p.role ?? 'worker', reviewTaskId: p.reviewTaskId ?? null, startedBy: p.startedBy ?? null,
       reviewSignature: p.reviewSignature ?? null, sessionId: p.sessionId ?? null, launches: 1, part: p.part ?? '', spoken: false,
     };
@@ -97,8 +97,8 @@ export class AgentStore {
   }
 
   /** Its folder now starts from another commit. */
-  setPaneBase(id: string, baseRef: string): Pane {
-    this.db.prepare('UPDATE panes SET base_ref = ? WHERE id = ?').run(baseRef, id);
+  setPaneBase(id: string, baseRef: string, buildsOn: string | null): Pane {
+    this.db.prepare('UPDATE panes SET base_ref = ?, builds_on = ? WHERE id = ?').run(baseRef, buildsOn, id);
     return this.requirePane(id);
   }
 

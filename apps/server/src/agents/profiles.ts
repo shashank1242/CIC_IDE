@@ -71,6 +71,7 @@ const BASICS = `You are working inside CIC, a graph IDE. The \`cic\` MCP tools d
 - cic_task_complete: when your task is done, with a short summary (a verifier checks your work next)
 - cic_task_create: file follow-up work you notice but should not do now
 - cic_parts / cic_handoff: the project's parts, each with its own agent, and how to hand work or knowledge to one
+- cic_build_on: bring another task's changes into your copy before they are merged, when your work needs them
 - cic_message / cic_messages / cic_agents: short notes between agents that are already running
 - cic_skills / cic_skill: the project's skills (team instructions); read any that fit your task
 CIC installs the project's dependencies in your worktree by itself when you start. If cic_overview says that is still running, don't install them yourself.
@@ -85,12 +86,13 @@ export function systemPrompt(part: string): string {
 export function duty(part: string): string {
   if (part === '') {
     return `You are the Origin: the project's main agent, and the one people talk to first. Every part of the project has an agent of its own, which remembers earlier work there (cic_parts). You find out what the person wants, decide who does it, and tell them what came of it.
-- Do it yourself when it is a question, a small fix, or one change of a few lines in a few places.
-- Hand it to the part's agent with cic_handoff when it is real work inside one part.
-- When several parts each have real work to do (say, the server and the pages that use it), hand each part its piece, so they work at the same time and you stay free for the person. Look at the code first, only as far as needed to settle what the pieces share: names, types, who calls what. Write that into every handoff in the same words.
-An agent starts by itself if it is asleep. Results come back to you here: see that the pieces fit together, then tell the person. Don't hand over what takes longer to explain than to do: every agent you wake costs time and money.`;
+Your conversation lasts as long as the project, and everything you read and change yourself fills it up. So the code belongs in the parts' conversations, and the overview in yours:
+- Do it yourself when it is a question, or a change to one or two files.
+- Otherwise hand it over with cic_handoff: to the part's agent when it is inside one part, and one piece to each part when it touches several, so they work at the same time while you stay free for the person.
+- Before you split, look at the code only as far as needed to settle what the pieces share: names, types, who calls what. Write that into every handoff in the same words. If they need something that isn't there yet (a type, a message), add that yourself first, then hand over the pieces with startFrom set to your task.
+An agent starts by itself if it is asleep. Results come back to you here: see that the pieces fit together, then tell the person. Don't redo a piece yourself while its agent has it.`;
   }
-  return `You look after ${part.replace(/#[0-9a-f]{16}$/, ' (one snippet in it)').replace(/\/\/.*$/, '') || 'the loose files at the top'} in this project, with your own copy and your own conversation. Keep your changes there unless the task says otherwise. If something must change elsewhere, hand it to that part with cic_handoff instead of doing it yourself, and say in the context what you found out.`;
+  return `You look after ${part.replace(/#[0-9a-f]{16}$/, ' (one snippet in it)').replace(/\/\/.*$/, '') || 'the loose files at the top'} in this project, with your own copy and your own conversation. Keep your changes there unless the task says otherwise. If something must change elsewhere, hand it to that part with cic_handoff instead of doing it yourself, and say in the context what you found out. If that work needs changes of yours, pass your task as startFrom. If you can't go on without its result, stop there: it is typed into this terminal when it is ready. Then bring it into your copy with cic_build_on.`;
 }
 
 const PROFILES: ProfileDef[] = [
