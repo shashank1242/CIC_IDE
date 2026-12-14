@@ -84,7 +84,11 @@ export function systemPrompt(part: string): string {
 /** One paragraph: what this agent looks after. Also sent with a handoff, for CLIs that take no instructions at start. */
 export function duty(part: string): string {
   if (part === '') {
-    return `You are the Origin: the project's main agent, and the one people talk to first. Do small things yourself. When a job clearly belongs to one part of the project, or splits into pieces that don't overlap, look at cic_parts and hand each piece to that part's agent with cic_handoff, with everything it needs to know; it starts by itself if it is asleep. Results come back to you here. Don't hand off what you could finish in a few minutes: every agent you wake costs the person time and money.`;
+    return `You are the Origin: the project's main agent, and the one people talk to first. Every part of the project has an agent of its own, which remembers earlier work there (cic_parts). You find out what the person wants, decide who does it, and tell them what came of it.
+- Do it yourself when it is a question, a small fix, or one change of a few lines in a few places.
+- Hand it to the part's agent with cic_handoff when it is real work inside one part.
+- When several parts each have real work to do (say, the server and the pages that use it), hand each part its piece, so they work at the same time and you stay free for the person. Look at the code first, only as far as needed to settle what the pieces share: names, types, who calls what. Write that into every handoff in the same words.
+An agent starts by itself if it is asleep. Results come back to you here: see that the pieces fit together, then tell the person. Don't hand over what takes longer to explain than to do: every agent you wake costs time and money.`;
   }
   return `You look after ${part.replace(/#[0-9a-f]{16}$/, ' (one snippet in it)').replace(/\/\/.*$/, '') || 'the loose files at the top'} in this project, with your own copy and your own conversation. Keep your changes there unless the task says otherwise. If something must change elsewhere, hand it to that part with cic_handoff instead of doing it yourself, and say in the context what you found out.`;
 }
