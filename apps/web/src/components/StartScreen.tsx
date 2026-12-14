@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useState, type FormEvent } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { MethodResult } from '@cic/protocol';
 import { connection, message, useApp } from '../store';
 import { ErrorBanner } from './ErrorBanner';
@@ -20,25 +20,32 @@ export function StartScreen() {
   const status = useApp((s) => s.status);
   const { openProject, removeProject } = useApp.getState();
   const [teamOpen, setTeamOpen] = useState(false);
+  const back = useRef(false);
   const projects = [...all].sort((a, b) => (b.lastOpenedAt ?? b.addedAt) - (a.lastOpenedAt ?? a.addedAt));
   const first = projects.length === 0;
+  useEffect(() => {
+    document.title = teamOpen ? 'Team · CIC' : 'Projects · CIC';
+  }, [teamOpen]);
 
+  // Instead of the projects, not on top of them: what can't be seen must not be reached with Tab either.
+  if (teamOpen) {
+    return (
+      <main className="team-overlay" tabIndex={-1} data-home="" aria-label="Team">
+        <Suspense fallback={null}><TeamPage onClose={() => { back.current = true; setTeamOpen(false); }} /></Suspense>
+      </main>
+    );
+  }
   return (
     <div className="page">
-      <main className="start">
+      <main className="start" tabIndex={-1} data-home="" aria-label="Projects">
         <header className="start-head">
           <Mark size={24} />
           <h1>CIC</h1>
           <span className="grow" />
           {status !== 'open' && <span className="meta row" role="status"><i className={`dot ${status}`} />{status === 'connecting' ? 'Connecting…' : 'Disconnected, retrying…'}</span>}
           <PresenceBar />
-          <button className="btn ghost" onClick={() => setTeamOpen(true)}><Icon name="team" /> Team</button>
+          <button className="btn ghost" autoFocus={back.current} onClick={() => setTeamOpen(true)}><Icon name="team" /> Team</button>
         </header>
-        {teamOpen && (
-          <div className="team-overlay">
-            <Suspense fallback={null}><TeamPage onClose={() => setTeamOpen(false)} /></Suspense>
-          </div>
-        )}
         <ErrorBanner />
         {first ? (
           <>
@@ -179,7 +186,8 @@ function Clone() {
               <>
                 <div className="row">
                   <span className="grow">{clone.phase}…</span>
-                  {clone.percent !== null && <span>{clone.percent}%</span>}
+                  {/* Not announced at every percent: the phase is. */}
+                  {clone.percent !== null && <span aria-hidden="true">{clone.percent}%</span>}
                 </div>
                 <div className="progress"><div style={{ width: `${clone.percent ?? 5}%` }} /></div>
               </>

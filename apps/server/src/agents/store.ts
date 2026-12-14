@@ -96,6 +96,12 @@ export class AgentStore {
     return this.requirePane(id);
   }
 
+  /** Its folder now starts from another commit. */
+  setPaneBase(id: string, baseRef: string): Pane {
+    this.db.prepare('UPDATE panes SET base_ref = ? WHERE id = ?').run(baseRef, id);
+    return this.requirePane(id);
+  }
+
   setPaneIntent(id: string, intent: string): Pane {
     this.db.prepare('UPDATE panes SET intent = ? WHERE id = ?').run(intent, id);
     return this.requirePane(id);

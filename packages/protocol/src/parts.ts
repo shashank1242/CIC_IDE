@@ -52,12 +52,21 @@ export const PartLevel = z.object({
 });
 export type PartLevel = z.infer<typeof PartLevel>;
 
+/** What didn't fit on a level: whose it is, and from which one on. */
+const PAGE = /^(.*\/\/(?:files|more))(?:\/(\d+))?$/;
+/** Is `id` a later page of the list that the group `of` is a page of? */
+function laterPage(of: string, id: string): boolean {
+  const a = PAGE.exec(of);
+  const b = a && PAGE.exec(id);
+  return Boolean(a && b && a[1] === b[1] && Number(b[2] ?? 0) > Number(a[2] ?? 0));
+}
+
 /** Is `id` this part, or somewhere inside it? */
 export function partHolds(part: Pick<Part, 'id' | 'kind' | 'holds'>, id: string): boolean {
   if (part.id === id || part.kind === 'origin') return true;
   const within = (root: string) => id === root || id.startsWith(`${root}/`) || id.startsWith(`${root}#`);
   if (part.kind !== 'group' && part.kind !== 'snippet' && within(part.id)) return true;
-  return part.holds.some(within);
+  return part.holds.some(within) || (part.kind === 'group' && laterPage(part.id, id));
 }
 
 /** The snippet id in a snippet part's id, or null. */

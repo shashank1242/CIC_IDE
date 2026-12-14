@@ -69,6 +69,19 @@ export async function unmergedWork(root: string, dir: string): Promise<{ files: 
   return { files: status.stdout.split('\n').filter(Boolean).length, commits: commits.code === 0 ? Number(commits.stdout.trim()) : 0 };
 }
 
+/**
+ * Bring a worktree up to the main checkout, if nothing in it would be lost or mixed in: no changed files, and no
+ * commits that aren't in the main checkout yet. Returns the commit it is at then, or null when it was left alone.
+ */
+export async function catchUp(root: string, dir: string): Promise<string | null> {
+  const status = await git(dir, ['status', '--porcelain', '--untracked-files=all']);
+  if (status.code !== 0 || status.stdout.trim()) return null;
+  const head = (await git(root, ['rev-parse', 'HEAD'])).stdout.trim();
+  // Fails when the branch has commits of its own.
+  if (!head || (await git(dir, ['merge', '--ff-only', head], 180_000)).code !== 0) return null;
+  return (await git(dir, ['rev-parse', 'HEAD'])).stdout.trim() === head ? head : null;
+}
+
 /** Remove a worktree and its branch. Refuses paths that are not CIC worktrees. */
 export async function removeWorktree(root: string, dir: string, branch: string | null, worktreesRoot: string): Promise<void> {
   const resolved = path.resolve(dir);

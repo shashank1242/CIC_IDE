@@ -8,10 +8,48 @@ import { RpcFailure } from '../lib/connection';
 import { useTeam } from '../team/store';
 import { useAgents } from './store';
 import { isPassingBy, swallowQueries } from './quiet';
+import { readable, show } from './readout';
+
+const READOUT_LINES = 200;
+const READOUT_MS = 1000;
+
+/** Keys a phone's keyboard doesn't have, and agents can't do without. */
+const TOUCH_KEYS = [
+  { label: 'Esc', name: 'Escape', data: '\x1b' },
+  { label: 'Tab', name: 'Tab', data: '\t' },
+  { label: 'Ctrl C', name: 'Control C', data: '\x03' },
+  { label: '↑', name: 'Up', arrow: 'A' },
+  { label: '↓', name: 'Down', arrow: 'B' },
+  { label: 'Enter', name: 'Enter', data: '\r' },
+] as const;
+
+/** xterm scrolls with a wheel only. A finger moves it too, as long as there is something that way; then the page moves. */
+function scrollByFinger(t: Terminal, el: HTMLElement): void {
+  let y = 0;
+  let ours: boolean | null = null;
+  el.addEventListener('touchstart', (e) => {
+    y = e.touches[0]!.clientY;
+    ours = null;
+  }, { passive: true });
+  el.addEventListener('touchmove', (e) => {
+    const moved = e.touches[0]!.clientY - y;
+    if (moved === 0 || e.touches.length > 1) return;
+    const b = t.buffer.active;
+    ours ??= moved > 0 ? b.viewportY > 0 : b.viewportY < b.baseY;
+    if (!ours) return;
+    e.preventDefault();
+    const row = el.clientHeight / t.rows;
+    const lines = Math.trunc(moved / row);
+    if (!lines) return;
+    t.scrollLines(-lines);
+    y += lines * row;
+  }, { passive: false });
+}
 
 /** One agent terminal: replays scrollback, streams output, forwards keystrokes and size. */
-export function TerminalView({ paneId, active, running }: { paneId: string; active: boolean; running: boolean }) {
+export function TerminalView({ paneId, name, active, running }: { paneId: string; name: string; active: boolean; running: boolean }) {
   const host = useRef<HTMLDivElement>(null);
+  const readout = useRef<HTMLDivElement>(null);
   const term = useRef<Terminal | null>(null);
   const fit = useRef<FitAddon | null>(null);
   // Someone else holds this pane's keyboard: watch only (the server refuses input anyway).
@@ -32,13 +70,37 @@ export function TerminalView({ paneId, active, running }: { paneId: string; acti
       scrollback: 10_000,
       allowProposedApi: false,
       theme: { background: '#0a0a0a', foreground: '#f3f3f0', cursor: '#dafa9c', selectionBackground: '#3d4630' },
+      // Programs pick colours for their own idea of a background: keep what they print legible on this one.
+      minimumContrastRatio: 4.5,
     });
     swallowQueries(t);
+    // A key still held down from before (Enter on the card that led here) must not answer what the agent asks.
+    const begun = new Set<string>();
+    t.attachCustomKeyEventHandler((e) => {
+      if (e.type === 'keyup') begun.delete(e.code);
+      else if (e.type === 'keydown' && !e.repeat) begun.add(e.code);
+      else if (e.repeat && !begun.has(e.code)) {
+        e.preventDefault();
+        return false;
+      }
+      return true;
+    });
     const f = new FitAddon();
     t.loadAddon(f);
     t.open(host.current);
+    scrollByFinger(t, host.current);
     term.current = t;
     fit.current = f;
+
+    // The terminal draws for the eye only. A screen reader gets the same text as ordinary lines, to read when it
+    // wants to: never announced, because an agent redraws its screen several times a second.
+    let reading: ReturnType<typeof setTimeout> | null = null;
+    const read = t.onWriteParsed(() => {
+      reading ??= setTimeout(() => {
+        reading = null;
+        if (readout.current) show(readout.current, readable(t.buffer.active, READOUT_LINES));
+      }, READOUT_MS);
+    });
 
     // Stream offsets make attach exact: write only output past what the scrollback already covers.
     let written = -1; // stream offset written so far; -1 until the first scrollback arrives
@@ -53,8 +115,10 @@ export function TerminalView({ paneId, active, running }: { paneId: string; acti
     const off = connection.on(Topics.paneOutput, (data) => {
       const d = data as { paneId: string; data: string; start: number };
       if (d.paneId !== paneId) return;
-      if (written >= 0 && !attaching) writeChunk(d);
-      else queued.push(d);
+      if (attaching || written < 0) queued.push(d);
+      // Some output was skipped because this browser could not keep up: start from the scrollback again.
+      else if (d.start > written) attach();
+      else writeChunk(d);
     });
     /** Catch up with the pane: at first, and again after the connection was lost. */
     const attach = () => {
@@ -78,8 +142,12 @@ export function TerminalView({ paneId, active, running }: { paneId: string; acti
         )
         .finally(() => {
           attaching = false;
-          for (const q of queued) writeChunk(q);
+          const since = queued;
           queued = [];
+          for (const q of since) {
+            if (written >= 0 && q.start > written) return attach();
+            writeChunk(q);
+          }
         });
     };
     attach();
@@ -111,12 +179,18 @@ export function TerminalView({ paneId, active, running }: { paneId: string; acti
       offStatus();
       input.dispose();
       resize.dispose();
+      read.dispose();
+      if (reading) clearTimeout(reading);
       observer.disconnect();
       if (resizeTimer) clearTimeout(resizeTimer);
       t.dispose();
       term.current = null;
     };
   }, [paneId]);
+
+  useEffect(() => {
+    term.current?.textarea?.setAttribute('aria-label', `Terminal of ${name}. Type to its agent. Control and backquote leaves it.`);
+  }, [paneId, name]);
 
   useEffect(() => {
     if (term.current) term.current.options.disableStdin = lockedByOther;
@@ -138,5 +212,18 @@ export function TerminalView({ paneId, active, running }: { paneId: string; acti
     });
   }, [active, running, wanted]);
 
-  return <div className="terminal-host" ref={host} style={{ display: active ? 'block' : 'none' }} />;
+  const press = (k: (typeof TOUCH_KEYS)[number]) => {
+    const t = term.current;
+    if (t) t.input('arrow' in k ? `\x1b${t.modes.applicationCursorKeysMode ? 'O' : '['}${k.arrow}` : k.data);
+  };
+  return (
+    <>
+      <div className="terminal-host" ref={host} style={{ display: active ? 'block' : 'none' }} />
+      <div className="sr-only" ref={readout} role="group" aria-label={`What the terminal of ${name} shows`} />
+      <div className="touch-keys" role="group" aria-label="Keys for the terminal">
+        {/* Pressing one must not take the keyboard away from the terminal. */}
+        {TOUCH_KEYS.map((k) => <button key={k.name} type="button" className="btn small" aria-label={k.name} disabled={lockedByOther} onPointerDown={(e) => e.preventDefault()} onMouseDown={(e) => e.preventDefault()} onClick={() => press(k)}>{k.label}</button>)}
+      </div>
+    </>
+  );
 }

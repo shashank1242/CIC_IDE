@@ -1,0 +1,105 @@
+/* For every way of using CIC: touch, small and zoomed-in windows, high contrast. Comes last, so it wins. */
+
+/* A home for focus (lib/focus.ts) is a place, not a control: the ring would frame the whole page. */
+.stage:focus-visible, .start:focus-visible, .team-overlay:focus-visible { outline: none; }
+.menu-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* The chosen row in a list has the same mark as the page you are on. Its slightly lighter ground alone is easy to miss. */
+:is(.palette-row[aria-selected='true'], .snippet-row[aria-current='true'], .review-item[aria-current='true'], .file-row[aria-current='true'], .skill-row.on) { box-shadow: inset 2px 0 var(--accent); }
+
+/* How to get out of something that takes the Tab key: said when you are in it. */
+.leave { display: none; white-space: nowrap; }
+.center-node:has(.xterm-helper-textarea:focus) .doing .leave, .inspector:has(.editor-host :focus) .inspector-actions .leave { display: inline; }
+
+/* Focus never ends up under the part that stays in place */
+.reports-main { scroll-padding: 140px 0 24px; }
+
+/* ---------------------------------------------------------------- touch */
+.touch-keys { display: none; }
+@media (pointer: coarse) {
+  .btn.icon-only, .btn.icon-only.small, .btn.find, .brand-btn { width: 40px; min-height: 40px; }
+  .stop, .menu-item, .palette-row, .link-row, .snippet-row, .branch-row, .browser-entry, .file-row, .sessions button, .check, .agent-choice, .link, summary, details.more summary, .task-foot :is(.btn, .input), .segmented button { min-height: 40px; }
+  .tab { min-width: 40px; justify-content: center; }
+  .btn { min-width: 40px; }
+  details.more summary { align-content: center; }
+  .menu-item { align-content: center; }
+  .link { display: inline-flex; align-items: center; }
+  .skill-toggle { width: 40px; height: 40px; }
+  .skill-row { grid-template-columns: 40px minmax(0, 1fr); }
+  input[type='checkbox'], input[type='radio'] { width: 20px; height: 20px; }
+  .avatar { width: 40px; height: 40px; }
+  /* Typing into smaller text makes phones zoom the page in, and leave it there */
+  .input, .tell textarea, .palette-input { font-size: 16px; }
+
+  .touch-keys { position: absolute; inset: auto 0 0; display: flex; gap: 4px; padding: 4px 8px; background: var(--panel); border-top: 1px solid var(--line); overflow-x: auto; }
+  .touch-keys .btn { flex: 1 0 auto; min-width: 44px; padding: 0 8px; }
+  .terminal-host { bottom: 55px; }
+  .pane-lock { bottom: 57px; }
+}
+/* Nothing to point with: the ring to drag from can't wait for the pointer to come near. */
+@media (hover: none) {
+  .port { opacity: 1; width: 40px; height: 40px; right: 0; bottom: 0; }
+  .port::after { inset: 14px; }
+}
+/* One under the other there is nowhere to drag to. Hand off does the same. */
+.stacked .port { display: none; }
+
+/* ---------------------------------------------- narrow, low and zoomed in */
+.universe { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 600px) {
+  .topbar .needs-you .word { display: none; }
+  /* Words first, at full width, then the buttons */
+  .notice { flex-wrap: wrap; }
+  .notice > .grow { flex: 1 1 14rem; }
+  /* One column under the other: a board that scrolls both ways can't be read zoomed in */
+  .board-cols { flex-direction: column; }
+  .board-col, .board-col.none { flex: none; min-width: 0; max-width: none; }
+  .board .page-head .new-task { flex: 1 1 100%; flex-wrap: wrap; }
+  .new-task .input { flex: 1 1 100%; }
+}
+/* Too low for bars that stay and a page that scrolls under them: everything scrolls together. */
+@media (max-height: 480px) and (max-width: 959px) {
+  .shell { height: auto; min-height: 100%; }
+  .stage { overflow: visible; }
+  .universe, .page, .board, .reports, .skills, .explorer, .team-overlay { height: auto; }
+  .universe, .universe:has(> .notice.still) { grid-template-rows: none; }
+  .constellation.stacked { overflow: visible; container-type: normal; }
+  .stacked .center-node { height: max(300px, 64vh); }
+  .stacked[data-full] .center-node { height: max(240px, calc(100vh - 24px)); }
+  .reports, .skills, .explorer { grid-template-rows: none; }
+  .reports-side, .skills-side, .explorer-side { max-height: none; }
+  .snippet-list { max-height: 60vh; }
+  .board-cols, .reports-main, .skills-main, .explorer-main { overflow: visible; }
+  .review-top { position: static; }
+  .team-overlay { position: static; }
+}
+
+/* -------------------------------------------------------- high contrast */
+/* The person's own colours. What CIC says with a background or a shadow has to become a line, or it is gone. */
+@media (forced-colors: active) {
+  :root {
+    --well: Canvas; --bg: Canvas; --panel: Canvas; --raised: Canvas; --hover: Canvas;
+    --line: CanvasText; --line-2: CanvasText; --text: CanvasText; --text-2: CanvasText; --text-3: CanvasText;
+    --accent: Highlight; --accent-hi: Highlight; --accent-ink: HighlightText; --ok: CanvasText; --warn: CanvasText; --danger: CanvasText;
+  }
+  .universe { background: Canvas; }
+  .tab[aria-current='page'] { border-bottom: 3px solid Highlight; }
+  .sessions button[aria-selected='true'] { border-bottom: 3px solid Highlight; }
+  .tab .n { border: 1px solid; }
+  :is(.segmented button[aria-selected='true'], .segmented button[aria-checked='true'], .palette-row[aria-selected='true'], .btn.on, button.tag.on, button.chip.on) { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  .palette-row[aria-selected='true'] * { color: HighlightText; }
+  :is(.snippet-row, .review-item, .file-row)[aria-current='true'], .skill-row.on { outline: 2px solid Highlight; outline-offset: -2px; }
+  .btn:disabled, .btn.primary:disabled { color: GrayText; border-color: GrayText; }
+  .btn.primary:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  .notice, .tag, .chip, .branch-pop, .menu, .gate, .pane-notice, .pane-lock, .task-card { border: 1px solid CanvasText; }
+  /* Shapes drawn with a background */
+  :is(.mark > i, .stop > i, .dot, .swatch, .avatar, .people i, .attention, .progress > div, .slip) { forced-color-adjust: none; }
+  .mark:is(.working, .ready) > i, .here .stop > i, .dot { background: CanvasText; }
+  .mark.asking > i { background: Highlight; }
+  .progress { border: 1px solid CanvasText; }
+  .file-row .attention, .attention-key .attention { background: CanvasText; }
+  .around.asking { border: 3px solid Highlight; }
+  .around.linked, .node[data-drop] { outline: 2px dashed Highlight; outline-offset: 2px; }
+  .cables path.awake { stroke-width: 2; }
+  .xterm .xterm-cursor { forced-color-adjust: none; background-color: CanvasText !important; color: Canvas !important; }
+}
+@media (hover: none) { .center-node .leave { display: none !important; } }

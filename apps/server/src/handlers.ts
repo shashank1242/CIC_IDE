@@ -29,9 +29,9 @@ export interface HandlerDeps {
   about: (project: Project, part: string) => Promise<PartAbout>;
   /** Remember who did what. */
   audit: (userId: string, action: string, detail: string) => void;
-  /** Stop anything still running for a project being forgotten (agent panes). */
-  onProjectRemoved?: (projectId: string) => void;
-  /** More agents may be awake now. */
+  /** Stop every terminal of a project that is being forgotten, or not trusted any more. */
+  stopAgents?: (projectId: string) => void;
+  /** More agents may be awake now, or any at all. */
   onAgentsChanged?: (projectId: string) => void;
 }
 
@@ -62,7 +62,7 @@ export function createHandlers(
       return p;
     },
     'projects.remove': ({ id }) => {
-      deps.onProjectRemoved?.(id);
+      deps.stopAgents?.(id);
       index.forget(id);
       graph.forget(id);
       parts.forget(id);
@@ -82,6 +82,8 @@ export function createHandlers(
       const p = projects.setTrusted(id, trusted);
       deps.audit(person(scope).userId, trusted ? 'project.trust' : 'project.distrust', `${p.name} (${p.root})`);
       projectsChanged();
+      if (trusted) deps.onAgentsChanged?.(id);
+      else deps.stopAgents?.(id);
       return p;
     },
     'projects.setAgents': ({ id, agent, maxAwake }) => {

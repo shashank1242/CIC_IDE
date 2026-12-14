@@ -4,11 +4,13 @@ import { isOpen, partHolds } from '@cic/protocol';
 import { useApp } from '../store';
 import { useAgents } from '../agents/store';
 import { useTeam } from '../team/store';
+import { focusOn } from '../lib/focus';
+import { shortcut } from '../lib/keys';
 import { setMotion, useMotion } from '../lib/motion';
 import { Guard } from '../ui/Guard';
 import { Icon } from '../ui/Icon';
 import { Center } from './Center';
-import { HandoffDialog, HandoffLog, partName } from './HandoffDialog';
+import { HandoffDialog, HandoffLog } from './HandoffDialog';
 import { CodeLegend, CodeMap, CodeThumb, type Picked } from './CodeMap';
 import { PartCard, StateMark } from './PartCard';
 import { usePicture, useProofs, useWork } from './picture';
@@ -18,11 +20,17 @@ import { useNow } from '../lib/clock';
 import { Thread } from './Thread';
 import { Trail } from './Trail';
 import { fly, receive, survey, travel, type Seen } from './flight';
-import { PENDING, loadLevel, mainSession, sessionsHere, standsFor, stateOf, useLevel, useNeedsYou } from './level';
+import { PENDING, STATE_WORD, linkedTo, loadLevel, mainSession, sessionsHere, standsFor, stateOf, surroundings, useLevel, useNeedsYou } from './level';
 import { arrange, cable, neighbour, route, type Direction, type Rect } from './layout';
 
 const FULL_KEY = 'cic.universe.full';
-const typing = (t: EventTarget | null) => t instanceof HTMLElement && t.closest('input, textarea, select, .monaco-editor, .xterm, dialog, .menu') !== null;
+const typing = (t: EventTarget | null) => t instanceof HTMLElement && t.closest('input, textarea, select, .monaco-editor, .xterm, dialog, .menu, .branch-pop') !== null;
+/** When a field goes away while someone types in it (its agent started, or stopped), the next letters were still meant for it. */
+const STILL_TYPING_MS = 1000;
+
+/** What Enter and Ctrl+` put the keyboard in: the terminal, the line to tell an agent something, or the code. */
+const keyboardOf = (root: HTMLElement | null) =>
+  root?.querySelector<HTMLElement>('[data-center] :is(.xterm-helper-textarea, .tell textarea, .editor-host textarea, .editor-host .native-edit-context)') ?? null;
 
 /** The project as terminals: the one you are at in the middle, the parts inside it around it. */
 export function Universe({ project, onList }: { project: Project; onList(): void }) {
@@ -115,6 +123,20 @@ export function Universe({ project, onList }: { project: Project; onList(): void
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hereId, asCode]);
 
+  // You are where you went: the keyboard and a screen reader go along. Only the steps to the neighbours keep
+  // focus, so that you can press on; and opening the page leaves it at the top.
+  const arrived = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (hereId === undefined) return;
+    const first = arrived.current === null;
+    if (arrived.current === hereId) return;
+    arrived.current = hereId;
+    const now = document.activeElement;
+    if (first ? !now?.matches('.stage') : now?.closest('.steps')) return;
+    if (stage.current) stage.current.scrollTop = 0;
+    focusOn(stage.current?.querySelector<HTMLElement>('[data-center]'));
+  }, [hereId]);
+
   const go = useCallback((part: string) => {
     useAgents.setState({ activePane: null });
     goTo(part);
@@ -203,8 +225,13 @@ export function Universe({ project, onList }: { project: Project; onList(): void
       const to = over?.dataset.part ?? over?.dataset.stop;
       if (pulled && m.type === 'pointerup') {
         // The button under the pointer must not also count as clicked.
-        window.addEventListener('click', (c) => (c.stopPropagation(), c.preventDefault()), { capture: true, once: true });
-        setTimeout(() => to !== undefined && setHanding({ from, to }));
+        const swallow = (c: MouseEvent) => (c.stopPropagation(), c.preventDefault());
+        window.addEventListener('click', swallow, { capture: true, once: true });
+        setTimeout(() => {
+          // Let go outside the window there is no such click, and the next real one counts.
+          window.removeEventListener('click', swallow, true);
+          if (to !== undefined) setHanding({ from, to });
+        });
       }
     };
     window.addEventListener('pointermove', move);
@@ -221,21 +248,31 @@ export function Universe({ project, onList }: { project: Project; onList(): void
     if (next) useAgents.getState().show(next.id);
   }, [asking, activePane]);
 
+  const typed = useRef<{ into: Element; at: number } | null>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      // Out of the terminal and back, with a key no program in it uses.
+      // Out of the terminal (or the code) and back, with a key no program in it uses.
       if (e.ctrlKey && e.code === 'Backquote') {
         e.preventDefault();
         e.stopPropagation();
-        const terminal = stage.current?.querySelector<HTMLElement>('.xterm-helper-textarea');
-        if (document.activeElement === terminal || !terminal) stage.current?.querySelector<HTMLElement>('[data-center]')?.focus();
-        else terminal.focus();
+        const inside = keyboardOf(stage.current);
+        if (inside && !inside.matches(':focus, :focus-within')) inside.focus();
+        else stage.current?.querySelector<HTMLElement>('[data-center]')?.focus();
         return;
       }
-      if (typing(e.target) || e.ctrlKey || e.metaKey || e.altKey || document.querySelector('dialog[open]')) return;
+      if (typing(e.target)) {
+        typed.current = { into: e.target as Element, at: Date.now() };
+        return;
+      }
+      const pressed = shortcut(e);
+      if (pressed === null || document.querySelector('dialog[open]')) return;
+      if (pressed.length === 1 && typed.current && !typed.current.into.isConnected && Date.now() - typed.current.at < STILL_TYPING_MS) {
+        typed.current.at = Date.now();
+        return;
+      }
       const arrow = ({ ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' } as Record<string, Direction>)[e.key];
       const root = stage.current;
-      if (arrow && root) {
+      if (arrow && root && !(e.target as HTMLElement).closest('[role=tablist]')) {
         const seen = [...survey(root)];
         const now = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('[data-part]') ?? root.querySelector<HTMLElement>('[data-center]');
         const from = seen.find(([, s]) => s.el === now);
@@ -248,13 +285,20 @@ export function Universe({ project, onList }: { project: Project; onList(): void
         (el.querySelector<HTMLElement>('.node-open') ?? el).focus();
         return;
       }
-      const key = e.key.toLowerCase();
-      if (e.key === 'Escape') picked ? setPicked(null) : full && !asCode ? setFull(false) : up();
-      else if (e.key === 'Enter' && document.activeElement === root?.querySelector('[data-center]')) (root!.querySelector<HTMLElement>('.xterm-helper-textarea') ?? root!.querySelector<HTMLElement>('.tell textarea'))?.focus();
+      const key = pressed;
+      if (key === 'Escape') picked ? setPicked(null) : full && !asCode ? setFull(false) : up();
+      else if (key === 'Enter' && document.activeElement === root?.querySelector('[data-center]')) {
+        // Still held down from opening this terminal: that was one press, not two.
+        if (!e.repeat) keyboardOf(root)?.focus();
+      }
       else if (key === 'm') setLook(look === 'code' ? 'terminals' : 'code');
       else if (key === 'z' && !asCode) setFull(!full);
       else if (key === 'n' && asking.length) nextAsking();
-      else if (key === 'h' && level && project.trusted) setHanding({ from: level.part.id, to: null });
+      else if (key === 'h' && level && project.trusted) {
+        // With a terminal around it chosen, that is the one to hand to: what dragging does, with two keys.
+        const to = document.activeElement?.closest<HTMLElement>('.around')?.dataset.part ?? null;
+        setHanding({ from: level.part.id, to: to?.includes('//') ? null : to });
+      }
       else if ((key === '[' || key === ']') && siblings.length > 1) {
         const at = siblings.findIndex((s) => s.id === level?.part.id);
         go(siblings[(at + (key === ']' ? 1 : -1) + siblings.length) % siblings.length]!.id);
@@ -268,12 +312,14 @@ export function Universe({ project, onList }: { project: Project; onList(): void
   // ---------------------------------------------------------------- what is where
 
   const sessions = useMemo(() => (level ? sessionsHere(level, panes) : []), [level, panes]);
-  const session = sessions.find((p) => p.id === activePane) ?? mainSession(sessions);
+  // An agent of a part that is not shown as a terminal of its own (or is gone) is only a tab here: never mistake it for this one.
+  const session = sessions.find((p) => p.id === activePane) ?? mainSession(sessions.filter((p) => p.part === hereId)) ?? mainSession(sessions.filter((p) => p.status !== 'running'));
   // Teammates see which terminal you have in front of you, and leaving one lets go of its keyboard.
   useEffect(() => {
     const inView = asCode ? null : (session?.id ?? null);
-    if (level && inView !== activePane && (inView || asCode)) useAgents.setState({ activePane: inView });
-  }, [level, session, activePane, asCode]);
+    // On the way somewhere else: the one asked for there is not on this level yet.
+    if (level && level.part.id === wanted && inView !== activePane && (inView || asCode)) useAgents.setState({ activePane: inView });
+  }, [level, wanted, session, activePane, asCode]);
 
   const findings = useMemo(() => reports.flatMap((r) => r.findings.filter((f) => f.file && (f.severity === 'blocker' || f.severity === 'major')).map((f) => f.file!)), [reports]);
   const pending = handoffs.filter((h) => PENDING.includes(h.state));
@@ -285,7 +331,7 @@ export function Universe({ project, onList }: { project: Project; onList(): void
       state: stateOf(own, own && screens[own.id], own && notices[own.id]),
       screen: own && screens[own.id],
       inside: within.filter((p) => p.part !== c.id).map((pane) => ({ pane, state: stateOf(pane, screens[pane.id], notices[pane.id]) })),
-      // Not from what running agents touched: that is forgotten when CIC restarts, and stays after a merge.
+      // Not what is merged already: that is no longer a change.
       changed: [...work.files.keys()].filter((f) => partHolds(c, f)).length,
       problems: findings.filter((f) => partHolds(c, f)).length,
       people: presence.filter((p) => p.userId !== me && p.projectId === project.id && p.part !== null && partHolds(c, p.part)),
@@ -315,6 +361,8 @@ export function Universe({ project, onList }: { project: Project; onList(): void
     if (a === hover) links.set(b, (links.get(b) ?? 0) + w);
     if (b === hover) links.set(a, (links.get(a) ?? 0) + w);
   }
+  const state = stateOf(session, session && screens[session.id], session && notices[session.id]);
+  const hereName = level.part.kind === 'origin' ? 'Origin' : level.part.label;
   const style = (r: Rect | undefined): React.CSSProperties => (r ? { left: r.x, top: r.y, width: r.w, height: r.h } : {});
   const at = (id: string) => plan?.slots[children.findIndex((c) => c.id === id)];
 
@@ -326,10 +374,10 @@ export function Universe({ project, onList }: { project: Project; onList(): void
           <button role="radio" aria-checked={!asCode} onClick={() => setLook('terminals')} title="The agents (M)">Terminals</button>
           <button role="radio" aria-checked={asCode} onClick={() => setLook('code')} title="The code itself (M)">Code</button>
         </div>
-        <button className="btn ghost small" onClick={() => setLog(true)}>
+        <button className="btn ghost small" onClick={() => setLog(true)} aria-label={pending.length ? `Handoffs, ${pending.length} on their way` : 'Handoffs'}>
           <Icon name="handoff" size={14} /> <span className="word">Handoffs</span>{pending.length > 0 && <span className="n">{pending.length}</span>}
         </button>
-        <button className="btn ghost small" onClick={onList} title="Search and read the code as a list"><Icon name="list" size={14} /> <span className="word">List</span></button>
+        <button className="btn ghost small" onClick={onList} aria-label="List" title="Search and read the code as a list"><Icon name="list" size={14} /> <span className="word">List</span></button>
       </div>
       {motion.systemCalm && motion.choice === null && (
         <div className="notice still" role="status">
@@ -352,7 +400,7 @@ export function Universe({ project, onList }: { project: Project; onList(): void
           </svg>
         )}
         {asCode && (
-          <section key={`m:${level.part.id}`} className="code-stage" data-part={level.part.id} data-center="" tabIndex={-1} aria-label={`The code of ${level.part.kind === 'origin' ? 'the project' : level.part.label}`}>
+          <section key={`m:${level.part.id}`} className="code-stage" data-part={level.part.id} data-center="" data-home="" tabIndex={-1} aria-label={`The code of ${level.part.kind === 'origin' ? 'the project' : hereName}`} aria-describedby="surroundings">
             <Guard what="The picture of the code">
               {picture ? (
                 <CodeMap projectId={project.id} part={level.part} picture={picture} regions={level.children} work={work} picked={picked} onPick={setPicked} onGo={go} beside={beside} anchors onGrab={grab} />
@@ -363,14 +411,14 @@ export function Universe({ project, onList }: { project: Project; onList(): void
             <CodeLegend work={work} />
           </section>
         )}
-        {!asCode && <section key={`c:${level.part.id}`} className="node center-node" data-part={level.part.id} data-center="" tabIndex={-1} style={style(plan?.center)} aria-label={`${level.part.kind === 'origin' ? 'Origin' : level.part.label}, the terminal you are at`}>
+        {!asCode && <section key={`c:${level.part.id}`} className="node center-node" data-part={level.part.id} data-center="" data-home="" tabIndex={-1} style={style(plan?.center)} aria-label={`${hereName}, ${STATE_WORD[state]}, the terminal you are at`} aria-describedby="surroundings">
           <Guard what="This terminal">
             <Center
               project={project}
               level={level}
               sessions={sessions}
               session={session}
-              state={stateOf(session, session && screens[session.id], session && notices[session.id])}
+              state={state}
               screen={session && screens[session.id]}
               arriving={pending.filter((h) => h.toPart === level.part.id && h.state !== 'sending')}
               full={full}
@@ -383,6 +431,8 @@ export function Universe({ project, onList }: { project: Project; onList(): void
             />
           </Guard>
         </section>}
+        {level.children.length > 0 && <h2 className="sr-only">Inside {hereName}</h2>}
+        <p className="sr-only" id="surroundings">{surroundings(level, siblings)}</p>
         {!asCode && children.map((c, i) => {
           const f = facts(c);
           const tip = tipOf(within(c, strands), visit, now);
@@ -399,13 +449,12 @@ export function Universe({ project, onList }: { project: Project; onList(): void
               onFocus={() => setHover(c.id)}
               onBlur={() => setHover(null)}
             >
-              <PartCard part={c} {...f} onOpen={() => go(c.id)} onGrab={(e) => grab(c.id, e)} code={picture && c.kind !== 'snippet' ? <CodeThumb picture={picture} child={i} work={work} /> : undefined} about={a} tip={tip} news={Boolean(latest && isNews(visit, latest.parts[0]!, latest.at))} now={now} />
+              <PartCard part={c} {...f} links={linkedTo(level, c.id)} onOpen={() => go(c.id)} onGrab={(e) => grab(c.id, e)} code={picture && c.kind !== 'snippet' ? <CodeThumb picture={picture} child={i} work={work} /> : undefined} about={a} tip={tip} news={Boolean(latest && isNews(visit, latest.parts[0]!, latest.at))} now={now} />
             </article>
           );
         })}
         <div className="flights" ref={flights} aria-hidden="true" />
       </div>
-      <p className="sr-only" role="status">{pending.at(-1) ? `Handoff to ${partName(pending.at(-1)!.toPart, '')}: ${pending.at(-1)!.title}` : ''}</p>
       {handing && <HandoffDialog key={`${handing.from}>${handing.to}`} level={level} from={handing.from} to={handing.to} onClose={() => setHanding(null)} />}
       {log && <HandoffLog open={pending.at(-1)?.id ?? null} onGo={(p) => { setLog(false); go(p); }} onClose={() => setLog(false)} />}
     </div>

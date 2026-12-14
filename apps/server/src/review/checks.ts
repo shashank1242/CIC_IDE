@@ -88,7 +88,8 @@ export function runCommand(cwd: string, check: CheckSpec, timeoutSec: number, si
   const started = Date.now();
   return new Promise((resolve) => {
     const env: NodeJS.ProcessEnv = { ...process.env, CI: '1', FORCE_COLOR: '0', NO_COLOR: '1' };
-    delete env.CIC_TOKEN;
+    // The daemon's own settings are not for the code being checked (it may be CIC itself).
+    for (const k of Object.keys(env)) if (/^CIC_/i.test(k)) delete env[k];
     // Its own process group on POSIX, so a timeout can stop everything the command started.
     const child = spawn(check.command, { cwd, shell: true, env, windowsHide: true, detached: process.platform !== 'win32' });
     let output = '';
