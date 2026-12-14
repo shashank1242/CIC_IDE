@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Proof, SnippetSummary } from '@cic/protocol';
 import { connection, useApp } from '../store';
 import { useAgents } from '../agents/store';
@@ -82,12 +82,14 @@ export function useProofs(projectId: string): Proof[] {
   const snapshotTick = useAgents((s) => s.snapshotTick);
   const panes = useAgents((s) => s.panes.length);
   const [proofs, setProofs] = useState<Proof[]>([]);
+  const asked = useRef(false);
   useEffect(() => {
     let cancelled = false;
-    // Agents save often: ask once things are quiet for a moment.
+    // At once when the page opens; after that agents save often, so once things are quiet for a moment.
     const t = setTimeout(() => {
       connection.request('review.proofs', { projectId }, 60_000).then((p) => !cancelled && setProofs(p), () => undefined);
-    }, 700);
+    }, asked.current ? 700 : 0);
+    asked.current = true;
     return () => {
       cancelled = true;
       clearTimeout(t);

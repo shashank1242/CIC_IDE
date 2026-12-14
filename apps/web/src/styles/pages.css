@@ -169,6 +169,7 @@ button.stop:hover > i, li[data-drop] .stop > i { border-color: var(--text); back
 
 .node > .asleep { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 14px; padding: 16px; container-type: inline-size; }
 .node > .asleep > :not(.asleep-view) { flex: none; width: min(760px, 100%); margin-inline: auto; }
+.thread:only-child { padding-inline: 12px; }
 .asleep-view { flex: 1 1 0; min-height: 0; display: grid; justify-content: center; grid-template-columns: minmax(0, 620px); gap: 14px 20px; }
 .asleep-view.shows-code { grid-template-columns: minmax(290px, 0.86fr) minmax(0, 1fr); }
 /* Too narrow for two columns: the code above, as a strip */
@@ -177,7 +178,7 @@ button.stop:hover > i, li[data-drop] .stop > i { border-color: var(--text); back
 /* What went on here: a thread with its open end on top */
 .thread { min-width: 0; min-height: 0; overflow: auto; padding: 2px 6px 2px 2px; font-size: var(--t-2); line-height: 1.45; color: var(--text-2); overflow-wrap: anywhere; }
 .thread .for { color: var(--text); font-size: var(--t-3); line-height: 1.5; min-height: 1.5em; }
-.thread .facts { display: flex; flex-wrap: wrap; gap: 0 14px; margin-top: 4px; }
+.thread .facts { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 14px; margin-top: 4px; }
 .thread .link { display: inline; min-height: 24px; padding: 0; border: none; background: none; text-align: left; color: var(--text-2); text-decoration: underline; text-decoration-color: var(--line-2); }
 .thread .link:hover { color: var(--text); text-decoration-color: currentColor; }
 .thread .hint { margin-top: 12px; }
@@ -199,6 +200,7 @@ button.stop:hover > i, li[data-drop] .stop > i { border-color: var(--text); back
 .first .told .btn { grid-area: auto; min-height: 30px; margin-top: 2px; font-size: var(--t-2); }
 .wanted { padding-left: 16px; display: grid; gap: 2px; }
 .past { color: var(--text-3); padding-bottom: 9px !important; }
+.past > p { grid-column: 2 / -1; }
 .past.news { color: var(--text-2); }
 .past .own { color: var(--text-2); text-decoration: none !important; }
 .past.news .own { color: var(--text); }
@@ -246,6 +248,7 @@ button.stop:hover > i, li[data-drop] .stop > i { border-color: var(--text); back
 /* What a sleeping terminal says: what it is for, its code, and where the work there stopped */
 .age { flex: none; font-size: var(--t-1); color: var(--text-3); white-space: nowrap; }
 .age.news, .age b { color: var(--text); }
+.past .age { font-size: inherit; }
 .what { flex: none; max-height: 1lh; overflow: hidden; margin: -3px 0 8px; font-size: var(--t-1); line-height: 1.4; color: var(--text-3); overflow-wrap: anywhere; text-wrap: wrap; min-height: 1lh; }
 .what.roomy { max-height: 2lh; }
 .tip { flex: none; padding: 8px 0 11px; }
@@ -279,6 +282,7 @@ button.stop:hover > i, li[data-drop] .stop > i { border-color: var(--text); back
 .area-name .node-open::after { display: none; }
 .area-name .node-open:hover { color: var(--text); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px; }
 .area-name .mark { margin-left: auto; }
+.area-name .meta { white-space: nowrap; overflow: hidden; }
 .area-name .port { position: static; width: 24px; height: 24px; }
 .area-name .port::after { inset: auto; width: 10px; height: 10px; translate: 0 -5px; }
 .area-name:is(:hover, :focus-within) .port, .area:hover .port { opacity: 1; }
@@ -304,6 +308,7 @@ button.stop:hover > i, li[data-drop] .stop > i { border-color: var(--text); back
 .stacked .around { height: 156px; }
 /* The page scrolls here, so nothing inside a sleeping terminal has to */
 .stacked:not([data-full]) .center-node:has(> .asleep) { height: auto; }
+.stacked:not([data-full]) .asleep > .tell { order: -1; }
 .stacked:not([data-full]) .asleep-view.shows-code { flex: none; grid-template-rows: 150px auto; }
 .stacked .flights { display: none; }
 

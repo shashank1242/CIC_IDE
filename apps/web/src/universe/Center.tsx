@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
-import type { Handoff, Pane, PaneScreen, PartLevel, Project } from '@cic/protocol';
+import { standWord, type Handoff, type Pane, type PaneScreen, type PartLevel, type Project, type Strand } from '@cic/protocol';
 import { useApp } from '../store';
 import { useAgents } from '../agents/store';
 import { PaneLockBar, PaneNoticeBar, StartDialog, useDiscard } from '../agents/PaneBits';
@@ -7,6 +7,7 @@ import { TerminalView } from '../agents/TerminalView';
 import { Icon } from '../ui/Icon';
 import { Menu, type MenuItem } from '../ui/Menu';
 import { Inspector } from './Inspector';
+import { Knot, gistOf } from './CardWords';
 import { KIND_ICON, Picture, StateMark, count, waitingWord } from './PartCard';
 import { TRAVEL_MS } from './flight';
 import type { AgentState } from './level';
@@ -27,10 +28,12 @@ interface Props {
   code?: ReactNode;
   /** What went on here, for while it sleeps. */
   thread?: ReactNode;
+  /** The open end that matters most here. */
+  open?: Strand | undefined;
 }
 
 /** The terminal you are at. */
-export function Center({ project, level, sessions, session, state, screen, arriving, full, onFull, onHandOff, onGrab, code, thread }: Props) {
+export function Center({ project, level, sessions, session, state, screen, arriving, full, onFull, onHandOff, onGrab, code, thread, open }: Props) {
   const { part } = level;
   const profiles = useAgents((s) => s.profiles);
   const [starting, setStarting] = useState(false);
@@ -105,6 +108,14 @@ export function Center({ project, level, sessions, session, state, screen, arriv
       )}
 
       {arriving.map((h) => <Arriving key={h.id} h={h} />)}
+
+      {!showTerminal && open && (
+        <div className="pane-notice">
+          <Knot s={open} />
+          <span className="grow clip"><b>{standWord(open)}</b> <span className="muted">{gistOf(open)}</span></span>
+          <button className="btn small" onClick={() => setView('terminal')}>Show it</button>
+        </div>
+      )}
 
       {!showTerminal && snippet ? (
         <Inspector projectId={project.id} nodeId={snippet.id} onNavigate={(id) => useApp.getState().showSnippet(id)} onRenamed={(id) => useApp.getState().showSnippet(id)} />

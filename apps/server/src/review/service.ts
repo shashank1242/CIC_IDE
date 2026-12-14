@@ -298,6 +298,8 @@ export class ReviewService {
 
   /** Every agent's change that isn't merged yet, and how far it is proven. One agent whose folder is gone doesn't hide the others. */
   async proofs(projectId: string): Promise<Proof[]> {
+    // Telling what changed takes git, which runs nowhere a person doesn't trust.
+    if (!this.project(projectId).trusted) return [];
     const tasks = this.d.agents.listTasks(projectId);
     const out: Proof[] = [];
     for (const pane of this.d.agents.listPanes(projectId)) {

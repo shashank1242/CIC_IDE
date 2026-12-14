@@ -333,8 +333,8 @@ export class PartTree {
     return { kind: 'folder', path: whole, files: this.dir(whole)?.files.map((f) => f.path) ?? [], snippetId: null, around: whole ? around : [] };
   }
 
-  /** For each part, the things that touched a file of it. `most` per part. */
-  touching<T extends { files: string[] }>(parts: Part[], things: T[], most: number): T[][] {
+  /** For each part, the things that touched a file of it: the first `most`, without those to `skip`. */
+  touching<T extends { files: string[] }>(parts: Part[], things: T[], most: number, skip: (part: Part, thing: T) => boolean): T[][] {
     const place = new Map<string, number[]>();
     parts.forEach((p, i) => {
       for (const x of p.kind === 'group' ? p.holds : [p.kind === 'snippet' ? '#' : p.id]) place.set(x, [...(place.get(x) ?? []), i]);
@@ -346,7 +346,7 @@ export class PartTree {
         for (const i of place.get(at) ?? []) hit.add(i);
         if (!at) break;
       }
-      for (const i of hit) if (out[i]!.length < most) out[i]!.push(t);
+      for (const i of hit) if (out[i]!.length < most && !skip(parts[i]!, t)) out[i]!.push(t);
     }
     return out;
   }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Handoff, Part, PartLevel, Project } from '@cic/protocol';
-import { partHolds } from '@cic/protocol';
+import { isOpen, partHolds } from '@cic/protocol';
 import { useApp } from '../store';
 import { useAgents } from '../agents/store';
 import { useTeam } from '../team/store';
@@ -12,7 +12,7 @@ import { HandoffDialog, HandoffLog, partName } from './HandoffDialog';
 import { CodeLegend, CodeMap, CodeThumb, type Picked } from './CodeMap';
 import { PartCard, StateMark } from './PartCard';
 import { usePicture, useProofs, useWork } from './picture';
-import { tipOf, useAbout, useStrands, within } from './strands';
+import { reaching, tipOf, useAbout, useStrands, within } from './strands';
 import { isNews, useVisit, watchVisit } from '../lib/away';
 import { useNow } from '../lib/clock';
 import { Thread } from './Thread';
@@ -32,7 +32,7 @@ export function Universe({ project, onList }: { project: Project; onList(): void
   const indexing = useApp((s) => s.indexStatus[project.id]?.state === 'indexing');
   const above = useLevel(project.id, level?.trail.at(-1)?.id ?? '').level;
 
-  const { panes, screens, notices, activity, reports, handoffs, activePane, loaded } = useAgents();
+  const { panes, screens, notices, reports, handoffs, activePane, loaded } = useAgents();
   const motion = useMotion();
   const presence = useTeam((s) => s.presence);
   const me = useTeam((s) => s.me?.id);
@@ -285,7 +285,8 @@ export function Universe({ project, onList }: { project: Project; onList(): void
       state: stateOf(own, own && screens[own.id], own && notices[own.id]),
       screen: own && screens[own.id],
       inside: within.filter((p) => p.part !== c.id).map((pane) => ({ pane, state: stateOf(pane, screens[pane.id], notices[pane.id]) })),
-      changed: new Set(Object.values(activity).flatMap((a) => a.changedFiles).filter((f) => partHolds(c, f))).size,
+      // Not from what running agents touched: that is forgotten when CIC restarts, and stays after a merge.
+      changed: [...work.files.keys()].filter((f) => partHolds(c, f)).length,
       problems: findings.filter((f) => partHolds(c, f)).length,
       people: presence.filter((p) => p.userId !== me && p.projectId === project.id && p.part !== null && partHolds(c, p.part)),
       arriving: pending.filter((h) => partHolds(c, h.toPart)).at(-1),
@@ -308,6 +309,7 @@ export function Universe({ project, onList }: { project: Project; onList(): void
     );
   }
 
+  const here = [...within(level.part, strands), ...reaching(level.part, strands)];
   const links = new Map<string, number>();
   for (const [a, b, w] of hover ? level.links : []) {
     if (a === hover) links.set(b, (links.get(b) ?? 0) + w);
@@ -375,7 +377,8 @@ export function Universe({ project, onList }: { project: Project; onList(): void
               onFull={setFull}
               onHandOff={() => setHanding({ from: level.part.id, to: null })}
               onGrab={(e) => grab(level.part.id, e)}
-              thread={<Thread project={project} level={level} strands={within(level.part, strands)} about={about} />}
+              thread={<Thread project={project} level={level} strands={here} about={about} />}
+              open={here.find(isOpen)}
               code={level.part.kind === 'snippet' || picture?.files.length === 0 ? undefined : !picture ? <div className="code-map" /> : <CodeMap projectId={project.id} part={level.part} picture={picture} regions={level.children} work={work} picked={picked} onPick={setPicked} onGo={go} />}
             />
           </Guard>

@@ -176,6 +176,54 @@ describe('handing work between parts', () => {
     expect(refused).toMatch(/already been handed on 4 times/);
   }, 60_000);
 
+  it('tells an agent that wakes where its part stands, and lets it ask', async () => {
+    await stopAll();
+    const a = await send({ toPart: 'web/ui.py', work: 'Draw the dot' });
+    await reaches(a.id, 'delivered');
+    const ui = (await at('web/ui.py'))!;
+    await asAgent(ui, 'agent.intent', { text: 'A circle, then its colour' });
+    await stopAll();
+    expect((await panes()).find((p) => p.id === ui.id)!.stoppedAt).toBeGreaterThan(Date.now() - 60_000);
+
+    const b = await send({ toPart: 'web/ui.py', work: 'Write it down' });
+    await reaches(b.id, 'delivered');
+    const number = (await w.ok('tasks.list', pid())).find((t: any) => t.id === a.taskId).number;
+    const open = `T-${number} "Draw the dot": Stopped, not finished, just now. "A circle, then its colour"`;
+    expect(prompts().at(-1)).toContain(`Where web/ui.py stands, from CIC's records:\n- ${open}`);
+    // What it is being given is said once, not again as an open end.
+    expect(prompts().at(-1)!.split('Write it down')).toHaveLength(2);
+    const overview = (await asAgent((await at('web/ui.py'))!, 'agent.overview', {})) as { standing: string };
+    expect(overview.standing).toContain(`T-${number} "Draw the dot"`);
+    await stopAll();
+    const server = await w.ok('parts.wake', { ...pid(), part: 'server' });
+    const parts = (await asAgent((await panes()).find((p) => p.id === server.paneId)!, 'agent.parts', { part: 'web' })) as { standing: string };
+    expect(parts.standing).toContain(open.replace('":', '" in web/ui.py:'));
+  }, 30_000);
+
+  it('has an agent go on where it stopped, with what a reviewer wants', async () => {
+    await stopAll();
+    const h = await send({ toPart: 'docs/a.py', work: 'Count from two' });
+    await reaches(h.id, 'delivered');
+    const docs = (await at('docs/a.py'))!;
+    await asAgent(docs, 'agent.intent', { text: 'Change A first' });
+    await stopAll();
+    expect(await w.ok('tasks.pickUp', { id: h.taskId })).toEqual({ paneId: docs.id });
+    await until(() => prompts().at(-1)?.includes('Carry on with this: Count from two'));
+    expect(prompts().at(-1)).toContain('The last thing you said you were doing: Change A first');
+    expect((await at('docs/a.py'))!.id).toBe(docs.id);
+
+    await stopAll();
+    w.server.db.prepare("INSERT INTO reports (id, project_id, task_id, pane_id, author, kind, verdict, summary, findings_json, created_at) VALUES ('r1', ?, ?, ?, 'v', 'verifier', 'needs_changes', 'Two is wrong.', ?, ?)")
+      .run(w.projectId, h.taskId, docs.id, JSON.stringify([{ severity: 'major', message: 'Start at three.', snippetId: null, file: 'docs/a.py', line: 1 }]), Date.now());
+    await w.ok('tasks.pickUp', { id: h.taskId });
+    await until(() => prompts().at(-1)?.includes('verdict: needs_changes'));
+    expect(prompts().at(-1)).toContain('Two is wrong.\n- [major] docs/a.py:1: Start at three.');
+
+    await asAgent((await at('docs/a.py'))!, 'agent.task_complete', { id: h.taskId, summary: 'From three.' });
+    expect(await w.call('tasks.pickUp', { id: h.taskId })).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    await stopAll();
+  }, 40_000);
+
   it('refuses what makes no sense', async () => {
     expect(await w.call('handoffs.send', { ...pid(), fromPart: null, toPart: 'server', work: ' ', note: '' })).toMatchObject({ ok: false, error: { code: 'invalid_params' } });
     expect(await w.call('handoffs.send', { ...pid(), fromPart: 'web', toPart: 'web', work: 'x', note: '' })).toMatchObject({ ok: false, error: { code: 'invalid_params' } });

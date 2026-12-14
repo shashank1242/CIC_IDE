@@ -39,16 +39,13 @@ export function parseLog(out: string): PastCommit[] {
   });
 }
 
-/**
- * Only what isn't told elsewhere: no merges, and not the commits that CIC brought in from an agent's
- * branch. Those are finished work, which the tasks already tell of.
- */
-export function byPeople(commits: PastCommit[], merged: { branch: string | null; baseRef: string | null }[]): PastCommit[] {
+/** The commits that CIC merged from an agent's branch, and which agent's. */
+export function broughtIn<T extends { branch: string | null; baseRef: string | null }>(commits: PastCommit[], merged: T[]): Map<string, T> {
   const at = new Map(commits.map((c) => [c.id, c]));
-  const told = new Set<string>();
+  const out = new Map<string, T>();
   for (const c of commits) {
     const from = merged.find((m) => m.branch && c.parents.length === 2 && c.title === `Merge ${m.branch}`);
-    for (let id = from && c.parents[1]; id && id !== from?.baseRef; id = at.get(id)?.parents[0]) told.add(id);
+    for (let id = c.parents[1]; from && id && id !== from.baseRef; id = at.get(id)?.parents[0]) out.set(id, from);
   }
-  return commits.filter((c) => c.parents.length < 2 && !told.has(c.id));
+  return out;
 }

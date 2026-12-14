@@ -1,0 +1,108 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { PartAbout } from '@cic/protocol';
+import { definitionComment, firstParagraph, listedAs, openingComment, plain } from '../src/about.js';
+import { broughtIn, parseLog } from '../src/history.js';
+import { git, until, world, type World } from './harness.js';
+
+describe("a part in the project's own words", () => {
+  it('takes the first paragraph that says something', () => {
+    expect(firstParagraph('# Tool\n\n[![ci](x)](y)\n\n<p align="center">\n\n- a list of things\n\nDoes **one** thing,\nand does `it` [well](z).\n\nMore.')).toBe('Does one thing, and does it well.');
+    expect(firstParagraph('---\nname: x\ndescription: How to review a change.\n---\n\nFirst do this.')).toBe('How to review a change.');
+    expect(firstParagraph('Title here\n=====\n\n```sh\nnpm run it all\n```\n\n| a | b |\n')).toBeNull();
+  });
+
+  it('finds what a README says about a folder in it', () => {
+    const md = 'See apps/web for more.\n```\napps/server        daemon (Fastify + ws)\napps/web/          UI in React\n```\n- `packages/core`: the shared types\n| [tools/x](tools/x) | Builds the thing |\n';
+    expect(listedAs(md, 'apps/server')).toBe('daemon (Fastify + ws)');
+    expect(listedAs(md, 'apps/web')).toBe('UI in React');
+    expect(listedAs(md, 'packages/core')).toBe('the shared types');
+    expect(listedAs(md, 'tools/x')).toBe('Builds the thing');
+    expect(listedAs(md, 'apps')).toBeNull();
+    expect(listedAs(md, 'core')).toBeNull();
+  });
+
+  it('reads the comment code starts with, in many languages, and no licence', () => {
+    expect(openingComment('/**\n * Moves context.\n * Slowly.\n *\n * More.\n * @param x y\n */\nclass A {}').words).toBe('Moves context. Slowly.');
+    expect(openingComment('// Copyright 2020 Someone\n// All rights reserved\n\n/* The real thing here. */\n').words).toBe('The real thing here.');
+    expect(openingComment('#!/usr/bin/env python\n"""Sends the mail out."""\n').words).toBe('Sends the mail out.');
+    expect(openingComment('# Deploys the site\n# to the server.\nname: x').words).toBe('Deploys the site to the server.');
+    expect(openingComment('#include <stdio.h>\nint main() {}').words).toBeNull();
+    expect(openingComment('const a = 1; // not this one').words).toBeNull();
+    expect(definitionComment('def send(to):\n    """Sends one mail."""\n    pass')).toBe('Sends one mail.');
+  });
+
+  it('takes marks off without touching words', () => {
+    expect(plain('Uses {@link Foo} and snake_case_names, *really* <b>well</b>')).toBe('Uses Foo and snake_case_names, really well');
+  });
+});
+
+describe('what people committed', () => {
+  it('reads the log, and knows which commits an agent made', () => {
+    const c = (id: string, parents: string, title: string, ...files: string[]) => `\x1e${id}\x1f${parents}\x1f5\x1fMaya\x1f${title}\n\n${files.map((f) => `${f}\n`).join('')}`;
+    const all = parseLog(c('m', 'p2 a2', 'Merge cic/server-1') + c('a2', 'a1', 'Agent again', 'x') + c('a1', 'p1', 'Agent', 'x') + c('p2', 'p1', 'Mine', 'a b.ts', 'y') + c('p1', '', 'First', 'x'));
+    expect(all[3]).toEqual({ id: 'p2', parents: ['p1'], at: 5000, by: 'Maya', title: 'Mine', files: ['a b.ts', 'y'] });
+    expect([...broughtIn(all, [{ branch: 'cic/server-1', baseRef: 'p1' }]).keys()].sort()).toEqual(['a1', 'a2']);
+    expect(broughtIn(all, [{ branch: 'cic/other', baseRef: 'p1' }]).size).toBe(0);
+  });
+});
+
+describe('asking what a part is', () => {
+  let w: World;
+  const about = (part: string): Promise<PartAbout> => w.ok('parts.about', { projectId: w.projectId, part });
+  const child = (a: PartAbout, id: string) => a.children.find((c) => c.part === id)!;
+  beforeAll(async () => {
+    w = await world({
+      'README.md': '# Shop\n\nSells things to people.\n\n```\ncore      prices and stock\n```\n',
+      'core/price.ts': "/** What a thing costs. */\nexport function price() {\n  const a = 1;\n  return a;\n}\n",
+      'core/stock.ts': "// How many are left of everything.\n\nimport { price } from './price';\nexport const stock = () => price();\n",
+      'web/package.json': '{ "name": "web", "description": "The page people see" }\n',
+      'web/a.ts': "import { price } from '../core/price';\nexport const a = () => price();\n",
+      'web/b.ts': 'export function price2() { return 1; }\nexport const b = 2;\n',
+      'misc/x.ts': 'export const x = 1;\n',
+      'misc/y.ts': 'export const y = 1;\n',
+    });
+  }, 60_000);
+  afterAll(() => w.close());
+
+  it('says it in the words of the README, the package or the comment, and where they are from', async () => {
+    const a = await about('');
+    expect(a.here).toMatchObject({ part: '', words: 'Sells things to people.', from: 'README.md' });
+    expect(child(a, 'core')).toMatchObject({ words: 'prices and stock', from: 'README.md' });
+    expect(child(a, 'web')).toMatchObject({ words: 'The page people see', from: 'web/package.json' });
+    expect(child(a, 'misc')).toMatchObject({ words: null, from: null });
+    const core = await about('core');
+    // The comment on top of a definition is about the definition.
+    expect(child(core, 'core/price.ts')).toMatchObject({ words: 'What a thing costs.', of: 'price' });
+    expect(child(core, 'core/stock.ts')).toMatchObject({ words: 'How many are left of everything.', of: null });
+  });
+
+  it('names what the code imports and what imports it, from near or far', async () => {
+    expect(await about('web')).toMatchObject({ uses: [{ id: 'core', label: 'core' }], usedBy: [] });
+    expect((await about('core')).usedBy).toEqual([{ id: 'web', label: 'web' }]);
+    const price = await about('core/price.ts');
+    expect(price.usedBy.map((t) => t.id).sort()).toEqual(['core/stock.ts', 'web']);
+    expect((await about('')).uses).toEqual([]);
+  });
+
+  it('knows the last commits of each part, also right after a new one', async () => {
+    fs.writeFileSync(path.join(w.repo, 'web/b.ts'), 'export const b = 3;\n');
+    git(w.repo, 'commit', '-qam', 'Count to three');
+    const a = await until(async () => {
+      const now = await about('');
+      return now.here.commits.length === 2 && now;
+    });
+    expect(a.here.commits.map((c) => [c.title, c.by])).toEqual([['Count to three', 'CIC Test'], ['init', 'CIC Test']]);
+    expect(child(a, 'web').commits[0]!.title).toBe('Count to three');
+    expect(child(a, 'core').commits[0]!.title).toBe('init');
+  });
+
+  it('never runs git in a project nobody trusts, but still says what it can read', async () => {
+    await w.ok('projects.setTrusted', { id: w.projectId, trusted: false });
+    const a = await about('');
+    expect(a.here).toMatchObject({ words: 'Sells things to people.', commits: [] });
+    expect(await w.ok('review.proofs', { projectId: w.projectId })).toEqual([]);
+    await w.ok('projects.setTrusted', { id: w.projectId, trusted: true });
+  });
+});

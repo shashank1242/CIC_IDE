@@ -58,6 +58,10 @@ export function useAbout(projectId: string, part: string | null): PartAbout | nu
 
 export const within = (part: Part, strands: Strand[]) => strands.filter((s) => s.parts.some((p) => partHolds(part, p)));
 
+/** Unfinished work of other parts that changed something in this one. */
+export const reaching = (part: Part, strands: Strand[]) =>
+  strands.filter((s) => isOpen(s) && !s.parts.some((p) => partHolds(part, p)) && s.proof?.files.some((f) => partHolds(part, f.file)));
+
 const WEEK = 7 * 86_400_000;
 
 /** What a card tells of a part: the open end that matters most, else what was finished lately. */
@@ -70,4 +74,4 @@ export function tipOf(strands: Strand[], visit: Visit, now: number): { strand: S
 
 /** What a part is for, or else what is in it. */
 export const wordsOf = (part: Part, about: About | undefined): string =>
-  about?.words ? `${about.of ? `${about.of}: ` : ''}${about.words}` : part.inside.map((n) => n.replace(/\/$/, '')).join(', ');
+  about?.words ? `${about.of ? `${about.of}: ` : ''}${about.words}` : part.inside.filter((n) => n !== 'imports' && !/[<>({]/.test(n)).map((n) => n.replace(/\/$/, '')).join(', ');

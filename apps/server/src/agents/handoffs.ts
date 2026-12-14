@@ -302,13 +302,13 @@ export class Handoffs {
 
   private async deliver(project: Project, h: Handoff, forced: boolean): Promise<void> {
     const news = h.kind === 'result';
+    let standing = '';
     let to = (news && h.toPane ? this.awake(project.id).find((p) => p.id === h.toPane) : null) ?? this.agentOf(project.id, h.toPart);
     if (to && h.kind === 'work' && !forced && !h.by.startsWith('user:') && this.d.agents.activeTask(to.id)) {
       // It would mix two jobs. A person telling it something is different: they can see it is busy.
       this.set(h.id, { reason: 'busy' });
       return;
     }
-    const woken = !to;
     if (!to) {
       // A result is news, not a reason to start an agent.
       if (news) {
@@ -320,6 +320,8 @@ export class Handoffs {
         return;
       }
       this.set(h.id, { state: 'sending', reason: null });
+      // Before it is awake: afterwards its own open ends would look as if they were in hand.
+      standing = await this.standing(project.id, h.toPart, h.taskId);
       try {
         to = await this.wake(project, h.toPart, h.by.startsWith('user:') ? h.by.slice(5) : null);
       } catch (err) {
@@ -328,10 +330,10 @@ export class Handoffs {
       }
       if (this.closed || this.find(h.id)?.state !== 'sending') return; // cancelled meanwhile
     }
-    await this.give(this.require(h.id), to, woken);
+    await this.give(this.require(h.id), to, standing);
   }
 
-  private async give(h: Handoff, to: Pane, woken: boolean): Promise<void> {
+  private async give(h: Handoff, to: Pane, standing: string): Promise<void> {
     if (h.taskId) {
       const t = this.d.agents.task(h.taskId);
       if (!t || t.status !== 'queued') {
@@ -342,7 +344,7 @@ export class Handoffs {
       this.taskChanged(this.d.agents.updateTask(h.taskId, { paneId: to.id, status: 'working' }));
     }
     this.set(h.id, { state: 'sending', reason: null, toPane: to.id });
-    const text = await this.letter(h, to, woken);
+    const text = await this.letter(h, to, standing);
     const send = () =>
       void this.d.panes.deliver(to.id, text).then((sent) => {
         if (this.closed || !this.find(h.id)) return;
@@ -382,8 +384,8 @@ export class Handoffs {
     return part === '' ? 'the Origin' : part.replace(/#[0-9a-f]{16}$/, '').replace(/\/\/.*$/, '');
   }
 
-  /** What the receiver reads. */
-  private async letter(h: Handoff, to: Pane, woken: boolean): Promise<string> {
+  /** What the receiver reads. `standing`: where its part stands, when it just woke. */
+  private async letter(h: Handoff, to: Pane, standing: string): Promise<string> {
     const tools = resolveProfile(to.agent)?.def.cicTools ?? false;
     const task = h.taskId ? this.d.agents.task(h.taskId) : null;
     const from = this.nameOf(h.fromPart);
@@ -394,7 +396,7 @@ export class Handoffs {
     if (h.context) out.push(h.context);
     const facts = h.kind === 'result' ? null : this.facts(h);
     if (facts) out.push(facts);
-    if (woken) out.push(await this.standing(h.projectId, h.toPart, h.taskId));
+    out.push(standing);
     const about = partSnippet(h.toPart);
     const snippets = h.kind === 'result' ? [] : [...new Set([...h.snippetIds, ...(about ? [about] : [])])];
     if (snippets.length) {

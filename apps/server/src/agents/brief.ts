@@ -1,6 +1,6 @@
 import { ago, changeWords, cut, isOpen, partFile, partHolds, standWord, strandsOf, type About, type Handoff, type Part, type PartAbout, type Project, type Proof, type Report, type Strand } from '@cic/protocol';
 import type { Words } from '../about.js';
-import { byPeople, type History, type PastCommit } from '../history.js';
+import { broughtIn, type History, type PastCommit } from '../history.js';
 import type { IndexStore } from '../indexing/store.js';
 import type { PartsService } from '../parts.js';
 import type { AgentStore } from './store.js';
@@ -30,9 +30,15 @@ export class Briefs {
     const { part } = level;
     const [words, all] = await Promise.all([this.d.parts.wordsOn(project, tree, level), this.d.history.of(project)]);
     const shipped = new Set(this.d.agents.listTasks(project.id).filter((t) => t.status === 'shipped').map((t) => t.paneId));
-    const commits = byPeople(all, this.d.agents.listPanes(project.id).filter((p) => shipped.has(p.id)));
-    const here = tree.touching([part], commits, 4)[0]!;
-    const below = tree.touching(level.children, commits, 1);
+    const agents = broughtIn(all, this.d.agents.listPanes(project.id).filter((p) => shipped.has(p.id)));
+    const commits = all.filter((c) => c.parents.length < 2);
+    // Work that was merged is told as work where its agent lives, so not a second time as a commit.
+    const told = (p: Part, c: PastCommit) => {
+      const by = agents.get(c.id);
+      return by !== undefined && partHolds(p, by.part);
+    };
+    const here = tree.touching([part], commits, 4, told)[0]!;
+    const below = tree.touching(level.children, commits, 1, told);
     return {
       here: about(part.id, words[0], here), children: level.children.map((c, i) => about(c.id, words[i + 1], below[i]!)),
       ...(part.snippet ? this.snippetTies(project.id, part.snippet.id) : tree.ties(part.id)),

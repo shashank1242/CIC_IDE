@@ -15,7 +15,7 @@ const OPEN_MOST = 6;
 interface Props {
   project: Project;
   level: PartLevel;
-  /** The work of this part and those inside it. */
+  /** The work of this part and those inside it, then what others are changing here. */
   strands: Strand[];
   about: PartAbout | null;
 }
@@ -47,7 +47,7 @@ export function Thread({ project, level, strands, about }: Props) {
   const lastNew = past.filter((p) => p.new).length;
   const quiet = lastNew === 0 && !open.some((s) => news(s.parts[0]!, s.at));
   const left = visit.left !== null && strands.length + past.length > 0 && (
-    <li className="left" key="left"><span>{quiet ? 'Nothing new since you were last here,' : 'You were last here'} {moment(visit.left, now)}</span></li>
+    <li className="left" key="left"><span>{quiet ? 'Nothing new since' : 'You were last here'} {moment(visit.left, now)}</span></li>
   );
   const words = about ? wordsOf(part, about.here) : '';
 
@@ -61,7 +61,7 @@ export function Thread({ project, level, strands, about }: Props) {
       </p>
       {origin && strands.length === 0 && <p className="hint">This is the project’s main agent. Tell it what you want: it does the work itself, or hands pieces to the terminals around it.</p>}
       <ol className="strands">
-        {open.slice(0, OPEN_MOST).map((s, i) => <Open key={s.id} s={s} first={i === 0 && !origin} news={news(s.parts[0]!, s.at)} level={level} trusted={project.trusted} now={now} />)}
+        {open.slice(0, OPEN_MOST).map((s, i) => <Open key={s.id} s={s} first={i === 0 && !origin && s.parts.some((p) => partHolds(part, p))} news={news(s.parts[0]!, s.at)} level={level} trusted={project.trusted} now={now} />)}
         {open.length > OPEN_MOST && <li><button className="link small" onClick={() => useApp.getState().setPage('tasks')}>{open.length - OPEN_MOST} more on the Tasks page</button></li>}
         {quiet && left}
         {past.flatMap((p, i) => [
@@ -69,13 +69,12 @@ export function Thread({ project, level, strands, about }: Props) {
           <li key={p.key} className={`past ${p.new ? 'news' : ''}`}>
             {'strand' in p ? <Knot s={p.strand} /> : <i className="knot by-hand" aria-hidden="true" />}
             {'strand' in p ? (
-              <p>{standWord(p.strand)}: <Work s={p.strand} /><Where s={p.strand} here={part.id} /></p>
+              <p>{standWord(p.strand)}: <Work s={p.strand} /><Where s={p.strand} here={part.id} />, <Age at={p.at} now={now} news={p.new} /></p>
             ) : 'commit' in p ? (
-              <p>{p.commit.by} committed <span className="own">{cut(p.commit.title, 56)}</span></p>
+              <p>Committed: <span className="own">{cut(p.commit.title, 72)}</span> by {p.commit.by}, <Age at={p.at} now={now} news={p.new} /></p>
             ) : (
-              <p><Told h={p.told} /></p>
+              <p><Told h={p.told} /> <Age at={p.at} now={now} news={p.new} /></p>
             )}
-            <Age at={p.at} now={now} news={p.new} />
           </li>,
         ])}
         {!quiet && lastNew === past.length && left}
@@ -88,7 +87,7 @@ const go = (part: string) => useApp.getState().goTo(part);
 const To = ({ part, children }: { part: string; children: ReactNode }) => <button className="link" onClick={() => go(part)} title={part || 'Origin'}>{children}</button>;
 
 const Age = ({ at, now, news }: { at: number; now: number; news: boolean }) => (
-  <span className={`age ${news ? 'news' : ''}`} title={new Date(at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}>{news && <b>new</b>} {ago(at, now)}</span>
+  <span className={`age ${news ? 'news' : ''}`} title={new Date(at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}>{news && <><b>new</b>{' '}</>}{ago(at, now)}</span>
 );
 
 /** Where the work is, unless that is here. */
@@ -97,7 +96,7 @@ const Where = ({ s, here }: { s: Strand; here: string }) => (s.parts[0] === here
 /** The name of a piece of work. Leads to its change when it has one, else to the board. */
 function Work({ s }: { s: Strand }) {
   const open = () => (s.pane && s.stand !== 'working' ? useAgents.getState().openReview(s.pane.id) : useApp.getState().setPage('tasks'));
-  return <button className="link own" onClick={open} title={s.task ? `T-${s.task.number}: ${s.pane ? 'show the change' : 'show it on the board'}` : 'Show the change'}>{s.title || (s.proof ? count(s.proof.files.length, 'file') : 'its work')}</button>;
+  return <button className="link own" onClick={open} title={s.task ? `T-${s.task.number}: ${s.pane ? 'show the change' : 'show it on the board'}` : 'Show the change'}>{cut(s.title, 110) || (s.proof ? count(s.proof.files.length, 'file') : 'its work')}</button>;
 }
 
 const Told = ({ h }: { h: Handoff }) => <>{h.fromPart === null ? 'You' : <To part={h.fromPart}>{partName(h.fromPart, '')}</To>} told it: “{cut(h.context || h.title, 90)}”</>;
@@ -173,7 +172,7 @@ function NextStep({ s, level, first }: { s: Strand; level: PartLevel; first: boo
     s.stand === 'lost' && handoff ? ['Send again', run(() => handoffAct('handoffs.now', handoff.id))]
     : s.stand === 'changes' && task ? [first ? 'Let its agent fix it' : 'Get it fixed', run(() => pickUp(task.id))]
     : s.stand === 'stopped' && task ? [first ? 'Let its agent go on' : 'Continue', run(() => pickUp(task.id))]
-    : s.stand === 'waiting' && task && !(handoff && handoff.state !== 'delivered') ? ['Start', run(() => handOff({ from: null, to, work: '', taskId: task.id }))]
+    : s.stand === 'waiting' && task && !(handoff && handoff.state !== 'delivered') ? [first ? 'Start on it' : 'Start', run(() => handOff({ from: null, to, work: '', taskId: task.id }))]
     : !pane ? null
     : s.stand === 'failing' ? [first ? 'See what failed' : 'See why', () => openReview(pane.id)]
     : s.stand === 'review' || s.stand === 'stopped' ? [first ? 'Review the change' : 'Review', () => openReview(pane.id)]
