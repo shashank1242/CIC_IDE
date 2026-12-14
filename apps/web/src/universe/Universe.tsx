@@ -182,8 +182,13 @@ export function Universe({ project, onList }: { project: Project; onList(): void
       const to = over?.dataset.part ?? over?.dataset.stop;
       if (pulled && m.type === 'pointerup') {
         // The button under the pointer must not also count as clicked.
-        window.addEventListener('click', (c) => (c.stopPropagation(), c.preventDefault()), { capture: true, once: true });
-        setTimeout(() => to !== undefined && setHanding({ from, to }));
+        const swallow = (c: MouseEvent) => (c.stopPropagation(), c.preventDefault());
+        window.addEventListener('click', swallow, { capture: true, once: true });
+        setTimeout(() => {
+          // Let go outside the window there is no such click, and the next real one counts.
+          window.removeEventListener('click', swallow, true);
+          if (to !== undefined) setHanding({ from, to });
+        });
       }
     };
     window.addEventListener('pointermove', move);
@@ -246,11 +251,13 @@ export function Universe({ project, onList }: { project: Project; onList(): void
   // ---------------------------------------------------------------- what is where
 
   const sessions = useMemo(() => (level ? sessionsHere(level, panes) : []), [level, panes]);
-  const session = sessions.find((p) => p.id === activePane) ?? mainSession(sessions);
+  // An agent of a part that is not shown as a terminal of its own (or is gone) is only a tab here: never mistake it for this one.
+  const session = sessions.find((p) => p.id === activePane) ?? mainSession(sessions.filter((p) => p.part === hereId)) ?? mainSession(sessions.filter((p) => p.status !== 'running'));
   // Teammates see which terminal you have in front of you, and leaving one lets go of its keyboard.
   useEffect(() => {
-    if (level && session && session.id !== activePane) useAgents.setState({ activePane: session.id });
-  }, [level, session, activePane]);
+    // On the way somewhere else: the one asked for there is not on this level yet.
+    if (level && level.part.id === wanted && session && session.id !== activePane) useAgents.setState({ activePane: session.id });
+  }, [level, wanted, session, activePane]);
 
   const findings = useMemo(() => reports.flatMap((r) => r.findings.filter((f) => f.file && (f.severity === 'blocker' || f.severity === 'major')).map((f) => f.file!)), [reports]);
   const pending = handoffs.filter((h) => PENDING.includes(h.state));
