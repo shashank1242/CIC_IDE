@@ -7,6 +7,7 @@ import '@fontsource-variable/geist/wght.css';
 import '@fontsource-variable/geist-mono/wght.css';
 import './styles/base.css';
 import './styles/pages.css';
+import './styles/access.css';
 
 // After CIC was updated, an open page asks for code files that no longer exist: load the new page instead (once, not in a loop).
 window.addEventListener('vite:preloadError', (event) => {

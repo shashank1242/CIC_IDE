@@ -1,6 +1,7 @@
 import { memo } from 'react';
 import type { Handoff, Pane, PaneScreen, Part } from '@cic/protocol';
 import { Icon, type IconName } from '../ui/Icon';
+import { legible } from '../lib/colour';
 import { STATE_WORD, gist, type AgentState } from './level';
 
 export const KIND_ICON: Record<Part['kind'], IconName> = { origin: 'home', folder: 'folder', file: 'file', group: 'stack', snippet: 'code' };
@@ -19,7 +20,7 @@ export function Picture({ lines }: { lines: PaneScreen['lines'] }) {
   return (
     <pre className="picture" aria-hidden="true">
       {lines.map((l, i) => (
-        <div key={i}>{l.map(([text, colour], j) => (colour === null ? text : <span key={j} className={colour === 'dim' ? 'dim' : undefined} style={colour === 'dim' ? undefined : { color: colour }}>{text}</span>))}</div>
+        <div key={i}>{l.map(([text, colour], j) => (colour === null ? text : <span key={j} className={colour === 'dim' ? 'dim' : undefined} style={colour === 'dim' ? undefined : { color: legible(colour) }}>{text}</span>))}</div>
       ))}
     </pre>
   );

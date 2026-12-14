@@ -9,6 +9,39 @@ import { useTeam } from '../team/store';
 import { useAgents } from './store';
 import { isPassingBy, swallowQueries } from './quiet';
 
+/** Keys a phone's keyboard doesn't have, and agents can't do without. */
+const TOUCH_KEYS = [
+  { label: 'Esc', name: 'Escape', data: '\x1b' },
+  { label: 'Tab', name: 'Tab', data: '\t' },
+  { label: 'Ctrl C', name: 'Control C', data: '\x03' },
+  { label: '↑', name: 'Up', arrow: 'A' },
+  { label: '↓', name: 'Down', arrow: 'B' },
+  { label: 'Enter', name: 'Enter', data: '\r' },
+] as const;
+
+/** xterm scrolls with a wheel only. A finger moves it too, as long as there is something that way; then the page moves. */
+function scrollByFinger(t: Terminal, el: HTMLElement): void {
+  let y = 0;
+  let ours: boolean | null = null;
+  el.addEventListener('touchstart', (e) => {
+    y = e.touches[0]!.clientY;
+    ours = null;
+  }, { passive: true });
+  el.addEventListener('touchmove', (e) => {
+    const moved = e.touches[0]!.clientY - y;
+    if (moved === 0 || e.touches.length > 1) return;
+    const b = t.buffer.active;
+    ours ??= moved > 0 ? b.viewportY > 0 : b.viewportY < b.baseY;
+    if (!ours) return;
+    e.preventDefault();
+    const row = el.clientHeight / t.rows;
+    const lines = Math.trunc(moved / row);
+    if (!lines) return;
+    t.scrollLines(-lines);
+    y += lines * row;
+  }, { passive: false });
+}
+
 /** One agent terminal: replays scrollback, streams output, forwards keystrokes and size. */
 export function TerminalView({ paneId, active, running }: { paneId: string; active: boolean; running: boolean }) {
   const host = useRef<HTMLDivElement>(null);
@@ -32,6 +65,8 @@ export function TerminalView({ paneId, active, running }: { paneId: string; acti
       scrollback: 10_000,
       allowProposedApi: false,
       theme: { background: '#0a0a0a', foreground: '#f3f3f0', cursor: '#dafa9c', selectionBackground: '#3d4630' },
+      // Programs pick colours for their own idea of a background: keep what they print legible on this one.
+      minimumContrastRatio: 4.5,
     });
     swallowQueries(t);
     // A key still held down from before (Enter on the card that led here) must not answer what the agent asks.
@@ -48,6 +83,7 @@ export function TerminalView({ paneId, active, running }: { paneId: string; acti
     const f = new FitAddon();
     t.loadAddon(f);
     t.open(host.current);
+    scrollByFinger(t, host.current);
     term.current = t;
     fit.current = f;
 
@@ -149,5 +185,17 @@ export function TerminalView({ paneId, active, running }: { paneId: string; acti
     });
   }, [active, running, wanted]);
 
-  return <div className="terminal-host" ref={host} style={{ display: active ? 'block' : 'none' }} />;
+  const press = (k: (typeof TOUCH_KEYS)[number]) => {
+    const t = term.current;
+    if (t) t.input('arrow' in k ? `\x1b${t.modes.applicationCursorKeysMode ? 'O' : '['}${k.arrow}` : k.data);
+  };
+  return (
+    <>
+      <div className="terminal-host" ref={host} style={{ display: active ? 'block' : 'none' }} />
+      <div className="touch-keys" role="group" aria-label="Keys for the terminal">
+        {/* Pressing one must not take the keyboard away from the terminal. */}
+        {TOUCH_KEYS.map((k) => <button key={k.name} type="button" className="btn small" aria-label={k.name} disabled={lockedByOther} onPointerDown={(e) => e.preventDefault()} onMouseDown={(e) => e.preventDefault()} onClick={() => press(k)}>{k.label}</button>)}
+      </div>
+    </>
+  );
 }
