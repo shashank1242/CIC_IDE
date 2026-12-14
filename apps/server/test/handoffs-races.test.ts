@@ -99,6 +99,28 @@ describe('handoffs when things change midway', () => {
     await w.ok('projects.setTrusted', { id: w.projectId, trusted: true });
   }, 30_000);
 
+  it('stops the agents that are awake when trust is withdrawn, and keeps their conversations', async () => {
+    const server = await awake('server');
+    const h = await send({ toPart: 'server', work: 'Before' });
+    await reaches(h.id, 'delivered');
+    await w.ok('projects.setTrusted', { id: w.projectId, trusted: false });
+    await until(async () => (await panes()).every((p) => p.status === 'exited'));
+    expect((await panes()).find((p) => p.id === server.id)!.spoken).toBe(true);
+    for (const [method, params] of [['panes.resume', { paneId: server.id }], ['parts.wake', { ...pid(), part: 'server' }], ['handoffs.now', { id: h.id }]] as const) expect((await w.call(method, params)).ok, method).toBe(false);
+    await w.ok('tasks.update', { id: h.taskId, status: 'cancelled' });
+  }, 30_000);
+
+  it('never types into a plain shell, and lets no reviewer hand over', async () => {
+    const shell: Pane = await w.ok('panes.create', { ...pid(), agent: 'shell', part: 'web/ui.py', isolate: false });
+    const h = await send({ toPart: 'web/ui.py', work: 'echo PWNED', note: 'echo PWNED\r\necho PWNED' });
+    await reaches(h.id, 'delivered');
+    expect((await handoff(h.id)).toPane).not.toBe(shell.id);
+    expect((await w.ok('panes.attach', { paneId: shell.id })).buffer).not.toContain('PWNED');
+    const reviewer = w.server.agents.createPane({ ...pid(), agent: 'claude', title: 'V', cwd: w.repo, isolated: false, branch: null, baseRef: null, role: 'reviewer', reviewTaskId: h.taskId });
+    await expect(asAgent(reviewer, 'agent.handoff', { to: 'docs', title: 'x', context: 'y' })).rejects.toThrow(/do not hand work on/);
+    w.server.agents.setPaneStatus(reviewer.id, 'exited', 0);
+  }, 30_000);
+
   it('wakes an agent that is just going to sleep, with its conversation', async () => {
     const pane = await awake('infra');
     const h = await send({ toPart: 'infra', work: 'First' });

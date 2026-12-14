@@ -188,7 +188,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
     ...createHandlers({
       version: VERSION, startedAt, audit: (userId, action, detail) => team.audit(userId, action, detail), cicHome: config.cicHome, projects, hub, index, indexStore, clones, graph, parts,
       onAgentsChanged: (id) => void handoffs.pump(id),
-      onProjectRemoved: (id) => {
+      stopAgents: (id) => {
         for (const pane of agents.listPanes(id)) panes.close(pane.id);
       },
     }),
