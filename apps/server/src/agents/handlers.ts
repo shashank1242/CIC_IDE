@@ -33,8 +33,8 @@ export interface AgentHandlerDeps {
   notices: PaneNotices;
   /** Signature of the code in a pane's folder right now (what an approval is tied to). */
   signature: (pane: Pane) => Promise<string | null>;
-  /** Hook run after an agent completes a task (checks, verifier). */
-  onTaskComplete?: (task: Task) => void;
+  /** Hook run after an agent completes a task (checks, verifier). `again`: it had already said so. */
+  onTaskComplete?: (task: Task, again: boolean) => void;
   /** Hook run before a pane's folder is deleted (stop what still runs there, history cleanup). */
   onDiscard?: (pane: Pane) => Promise<void> | void;
 }
@@ -100,10 +100,14 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
     // On another task: its folder stays as it is.
     const current = agents.activeTask(paneId) ? Promise.resolve(false) : panes.catchUp(project(task.projectId), paneId).catch(() => false);
     const updated = agents.updateTask(task.id, { paneId, status: 'working' });
-    void current.then(() => panes.deliver(paneId, taskPrompt(updated, indexStore.summaries(task.projectId, task.snippetIds), profile.cicTools))).then((delivered) => {
+    panes.told(paneId);
+    const itsOwn = () => {
+      const now = agents.task(task.id);
+      return now?.paneId === paneId && now.status === 'working';
+    };
+    void current.then(() => panes.deliver(paneId, taskPrompt(updated, indexStore.summaries(task.projectId, task.snippetIds), profile.cicTools), itsOwn)).then((delivered) => {
       // The agent stopped before it ever saw the task: put it back on the board.
-      const now = delivered || panes.closing ? null : agents.task(task.id);
-      if (now?.paneId === paneId && now.status === 'working') taskChanged(agents.updateTask(task.id, { status: 'queued', paneId: null }));
+      if (!delivered && !panes.closing && itsOwn()) taskChanged(agents.updateTask(task.id, { status: 'queued', paneId: null }));
     });
     return taskChanged(updated);
   };
@@ -123,8 +127,9 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
     'panes.resize': ({ paneId, cols, rows }, scope) =>
       live.mayResize(paneId, person(scope).userId) ? { ok: panes.resize(paneId, cols, rows) } : { ok: false },
     'panes.close': ({ paneId }) => {
+      const ok = panes.close(paneId);
       live.forgetPane(paneId);
-      return { ok: panes.close(paneId) };
+      return { ok };
     },
     'panes.resume': ({ paneId, ...opts }) => panes.resume(project(agents.requirePane(paneId).projectId), paneId, opts),
     'panes.screens': ({ projectId }) => panes.screens(project(projectId).id),
@@ -277,7 +282,7 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
       mayMove(task, paneId);
       if (task.status === 'shipped' || task.status === 'cancelled') throw new RpcError('forbidden', `T-${task.number} is already ${task.status}.`);
       const done = taskChanged(agents.updateTask(id, { status: 'verifying', summary, paneId }));
-      deps.onTaskComplete?.(done);
+      deps.onTaskComplete?.(done, task.status === 'verifying');
       return done;
     },
     'agent.claim': ({ snippetIds }, scope) => {

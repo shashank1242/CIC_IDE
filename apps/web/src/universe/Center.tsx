@@ -91,7 +91,7 @@ export function Center({ project, level, sessions, session, state, screen, arriv
         </button>
       </header>
 
-      {tabs.length > 1 && showTerminal && (
+      {tabs.length > (session ? 1 : 0) && showTerminal && (
         <div className="sessions" role="tablist" aria-label="Terminals here" onKeyDown={tabKeys}>
           {tabs.map((p) => (
             <button key={p.id} role="tab" aria-selected={p.id === session?.id} onClick={() => select(p.id)} title={p.branch ?? undefined}>

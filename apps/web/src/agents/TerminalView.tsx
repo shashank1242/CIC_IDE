@@ -115,8 +115,10 @@ export function TerminalView({ paneId, name, active, running }: { paneId: string
     const off = connection.on(Topics.paneOutput, (data) => {
       const d = data as { paneId: string; data: string; start: number };
       if (d.paneId !== paneId) return;
-      if (written >= 0 && !attaching) writeChunk(d);
-      else queued.push(d);
+      if (attaching || written < 0) queued.push(d);
+      // Some output was skipped because this browser could not keep up: start from the scrollback again.
+      else if (d.start > written) attach();
+      else writeChunk(d);
     });
     /** Catch up with the pane: at first, and again after the connection was lost. */
     const attach = () => {
@@ -140,8 +142,12 @@ export function TerminalView({ paneId, name, active, running }: { paneId: string
         )
         .finally(() => {
           attaching = false;
-          for (const q of queued) writeChunk(q);
+          const since = queued;
           queued = [];
+          for (const q of since) {
+            if (written >= 0 && q.start > written) return attach();
+            writeChunk(q);
+          }
         });
     };
     attach();

@@ -133,10 +133,10 @@ export class LiveTeam {
     return prev;
   }
 
-  /** The pane is gone: forget its lock and anything waiting for it. */
+  /** The pane stopped: forget its lock. What waited for it runs now, and finds out that nobody is there. */
   forgetPane(paneId: string): void {
     if (this.locks.delete(paneId)) this.hub.broadcast(Topics.paneLock, this.lockOf(paneId));
-    this.waiting.delete(paneId);
+    this.flushWaiting(paneId);
   }
 
   /** Run now if nobody holds the pane, otherwise as soon as it frees up. */

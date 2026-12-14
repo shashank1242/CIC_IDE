@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import * as pty from '@lydell/node-pty';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { Screen, screenState } from '../src/agents/delivery.js';
+import { Screen, plainText, screenState } from '../src/agents/delivery.js';
 import { platformLaunch } from '../src/agents/profiles.js';
 import { git, sleep, until, world, type World } from './harness.js';
 
@@ -77,6 +77,20 @@ describe('answering what programs ask their terminal', () => {
 
   it('says nothing to ordinary output, or when a program sets a colour', async () => {
     expect(await ask('hello \x1b[31mred\x1b[0m\x1b]11;#101010\x07')).toEqual([]);
+  });
+});
+
+describe('what a program prints or an agent writes', () => {
+  it('cannot make the small picture of a terminal huge', async () => {
+    const s = new Screen(80, 24);
+    await new Promise<void>((done) => s.write(`a${'\u0301'.repeat(500_000)} b`, done));
+    expect(JSON.stringify(s.picture(14)).length).toBeLessThan(200);
+    expect(s.text().length).toBeLessThan(5000);
+    s.dispose();
+  });
+
+  it('reaches another agent without keys or letters nobody can see', () => {
+    expect(plainText('a\x1b[201~\rb\x9b31m\u202ec\u{e0041}d\u{e0101}e\u200ff')).toBe('a[201~\nb31mcdef');
   });
 });
 

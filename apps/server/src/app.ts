@@ -133,6 +133,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
     log: app.log,
     skillsFor: (project) => skills.effective(project.id, project.root),
     notices,
+    current: (id) => projects.get(id),
     // Install dependencies right away, so the agent can run the project's tests.
     onStarted: (project, pane) => {
       void review.prepare(project, pane).catch((err) => app.log.warn({ err, pane: pane.id }, 'worktree setup failed'));
@@ -143,7 +144,10 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
       void review.prepare(project, pane).catch((err) => app.log.warn({ err, pane: pane.id }, 'worktree setup failed'));
       void activity.refresh(pane.id).catch(() => undefined);
     },
-    onExited: (pane) => void handoffs.pump(pane.projectId),
+    onExited: (pane) => {
+      live.forgetPane(pane.id);
+      void handoffs.pump(pane.projectId);
+    },
     ...(config.delivery ? { delivery: config.delivery } : {}),
   });
   const review = new ReviewService({ db, hub, projects, agents, panes, index, indexStore, graph, cicHome: config.cicHome, notices, log: app.log, skills, live });
@@ -189,16 +193,16 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
     ...createHandlers({
       version: VERSION, startedAt, audit: (userId, action, detail) => team.audit(userId, action, detail), cicHome: config.cicHome, projects, hub, index, indexStore, clones, graph, parts,
       onAgentsChanged: (id) => void handoffs.pump(id),
-      onProjectRemoved: (id) => {
+      stopAgents: (id) => {
         for (const pane of agents.listPanes(id)) panes.close(pane.id);
       },
     }),
     ...createAgentHandlers({
       projects, hub, panes, agents, index, indexStore, graph, parts, handoffs, activity, live, notices,
       signature: (pane) => review.signature(pane),
-      onTaskComplete: (task) => {
+      onTaskComplete: (task, again) => {
         review.onTaskComplete(task);
-        handoffs.onTaskComplete(task);
+        handoffs.onTaskComplete(task, again);
       },
       onDiscard: (pane) => review.forgetPane(pane),
     }),
@@ -448,6 +452,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
       boundPort = port;
       // Only now is it certain that no other CIC is running these panes.
       agents.markAllExited();
+      handoffs.afterRestart();
       activity.start();
       team.tidy();
       // One project at a time, in the background: snapshots pile up as loose files.

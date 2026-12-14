@@ -1,7 +1,7 @@
 // Stands in for the `claude` CLI in tests. It draws the same screens as the real one
 // (a folder-trust question, then an input box) and records what it was told.
 const fs = require('fs');
-const log = (kind, value) => fs.appendFileSync(process.env.FAKE_AGENT_LOG, `${JSON.stringify({ kind, value, cwd: process.cwd() })}\n`);
+const log = (kind, value) => fs.appendFileSync(process.env.FAKE_AGENT_LOG, `${JSON.stringify({ kind, value, cwd: process.cwd(), pid: process.pid })}\n`);
 const draw = (lines) => process.stdout.write(`\x1b[2J\x1b[H${lines.join('\r\n')}`);
 const box = '─'.repeat(60);
 const composer = (text = '') => draw([' Claude Code (fake)', '', box, `❯ ${text}`, box, '  ? for shortcuts']);
@@ -31,6 +31,8 @@ process.stdin.on('data', (data) => {
         process.exit(1); // "No, exit" was preselected
       }
       if (pasted) log('prompt', pasted);
+      const print = /Print: (.*)/.exec(pasted)?.[1];
+      if (print) process.stdout.write(`\r\n${print}\r\n`);
       pasted = '';
       composer();
     } else if (asking && part.includes('y')) {
