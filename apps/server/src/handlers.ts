@@ -116,6 +116,7 @@ export function createHandlers(
       return indexStore.summaries(projectId, ids);
     },
     'parts.level': async ({ projectId, part }) => (await parts.tree(project(projectId))).level(part),
+    'parts.picture': ({ projectId, part }) => parts.picture(project(projectId), part),
     'parts.find': async ({ projectId, query, limit }) => (await parts.tree(project(projectId))).find(query, limit ?? 20),
     'parts.locate': ({ projectId, snippetId }) => {
       project(projectId);

@@ -18,6 +18,16 @@ export interface CloneJob {
   projectId?: string;
 }
 
+export type Look = 'terminals' | 'code';
+const LOOK_KEY = 'cic.look';
+function readLook(): Look {
+  try {
+    return localStorage.getItem(LOOK_KEY) === 'code' ? 'code' : 'terminals';
+  } catch {
+    return 'terminals';
+  }
+}
+
 interface AppState {
   auth: 'checking' | 'signed-in' | 'signed-out';
   /** Why the sign-in screen is showing, when it isn't the first visit. */
@@ -33,6 +43,9 @@ interface AppState {
   part: string;
   /** Go to a part, from anywhere. `settled`: the address was an alias of it, so don't add a step to Back. */
   goTo(part: string, settled?: boolean): void;
+  /** Terminals, or the code itself, in the universe. Remembered in this browser. */
+  look: Look;
+  setLook(look: Look): void;
   /** Go to a snippet's own place. */
   showSnippet(id: string): void;
   setAuth(a: AppState['auth']): void;
@@ -73,6 +86,15 @@ export const useApp = create<AppState>((set, get) => ({
   error: null,
   indexStatus: {},
   clone: null,
+  look: readLook(),
+  setLook: (look) => {
+    set({ look });
+    try {
+      localStorage.setItem(LOOK_KEY, look);
+    } catch {
+      /* private mode: until the page is closed */
+    }
+  },
   part: '',
   goTo: (part, settled = false) => {
     if (part === get().part && get().page === 'universe') return;

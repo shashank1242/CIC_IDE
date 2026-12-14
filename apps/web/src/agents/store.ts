@@ -113,6 +113,8 @@ export const useAgents = create<AgentsState>((set, get) => ({
     const pane = get().panes.find((p) => p.id === id);
     if (!pane) return;
     set({ activePane: id, focusPane: id });
+    // Its terminal, not the code it works on.
+    if (useApp.getState().look === 'code') useApp.getState().setLook('terminals');
     useApp.getState().goTo(pane.part);
   },
   openReview: (reviewing) => {

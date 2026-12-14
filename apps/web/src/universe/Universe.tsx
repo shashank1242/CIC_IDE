@@ -9,7 +9,9 @@ import { Guard } from '../ui/Guard';
 import { Icon } from '../ui/Icon';
 import { Center } from './Center';
 import { HandoffDialog, HandoffLog, partName } from './HandoffDialog';
-import { PartCard } from './PartCard';
+import { CodeLegend, CodeMap, CodeThumb, type Picked } from './CodeMap';
+import { PartCard, StateMark } from './PartCard';
+import { usePicture, useWork } from './picture';
 import { Trail } from './Trail';
 import { fly, receive, survey, travel, type Seen } from './flight';
 import { PENDING, loadLevel, mainSession, sessionsHere, standsFor, stateOf, useLevel, useNeedsYou } from './level';
@@ -51,6 +53,14 @@ export function Universe({ project, onList }: { project: Project; onList(): void
       /* private mode: not remembered */
     }
   }, []);
+  // The code itself: small in sleeping terminals, and in place of the terminals on request.
+  const look = useApp((s) => s.look);
+  const setLook = useApp((s) => s.setLook);
+  const asCode = look === 'code' && level !== null && level.part.kind !== 'snippet';
+  const picture = usePicture(project.id, level && level.part.kind !== 'snippet' ? level.part.id : null);
+  const work = useWork(project.id);
+  const [picked, setPicked] = useState<Picked | null>(null);
+  useEffect(() => setPicked(null), [level?.part.id, look]);
   const [handing, setHanding] = useState<{ from: string; to: string | null } | null>(null);
   const [log, setLog] = useState(false);
   const [hover, setHover] = useState<string | null>(null);
@@ -80,19 +90,19 @@ export function Universe({ project, onList }: { project: Project; onList(): void
   // ---------------------------------------------------------------- moving between levels
 
   const hereId = level?.part.id;
-  const shown = useRef<{ part: string; depth: number } | null>(null);
+  const shown = useRef<{ part: string; depth: number; asCode: boolean } | null>(null);
   const leaving = useRef<Map<string, Seen> | null>(null);
   // Read what is on screen while it is still there: after this render the old terminals are gone.
-  if (stage.current && shown.current && hereId !== undefined && shown.current.part !== hereId) leaving.current = survey(stage.current);
+  if (stage.current && shown.current && hereId !== undefined && (shown.current.part !== hereId || shown.current.asCode !== asCode)) leaving.current = survey(stage.current);
   useLayoutEffect(() => {
     if (hereId === undefined) return;
     const depth = level!.trail.length;
     const was = shown.current;
-    shown.current = { part: hereId, depth };
-    if (stage.current && ghosts.current && was && was.part !== hereId && leaving.current && plan) travel(stage.current, ghosts.current, leaving.current, depth >= was.depth);
+    shown.current = { part: hereId, depth, asCode };
+    if (stage.current && ghosts.current && was && (was.part !== hereId || was.asCode !== asCode) && leaving.current && plan) travel(stage.current, ghosts.current, leaving.current, depth >= was.depth);
     leaving.current = null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hereId]);
+  }, [hereId, asCode]);
 
   const go = useCallback((part: string) => {
     useAgents.setState({ activePane: null });
@@ -228,9 +238,10 @@ export function Universe({ project, onList }: { project: Project; onList(): void
         return;
       }
       const key = e.key.toLowerCase();
-      if (e.key === 'Escape') full ? setFull(false) : up();
+      if (e.key === 'Escape') picked ? setPicked(null) : full && !asCode ? setFull(false) : up();
       else if (e.key === 'Enter' && document.activeElement === root?.querySelector('[data-center]')) (root!.querySelector<HTMLElement>('.xterm-helper-textarea') ?? root!.querySelector<HTMLElement>('.tell textarea'))?.focus();
-      else if (key === 'z') setFull(!full);
+      else if (key === 'm') setLook(look === 'code' ? 'terminals' : 'code');
+      else if (key === 'z' && !asCode) setFull(!full);
       else if (key === 'n' && asking.length) nextAsking();
       else if (key === 'h' && level && project.trusted) setHanding({ from: level.part.id, to: null });
       else if ((key === '[' || key === ']') && siblings.length > 1) {
@@ -241,7 +252,7 @@ export function Universe({ project, onList }: { project: Project; onList(): void
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [up, full, setFull, asking, nextAsking, level, siblings, go, project.trusted]);
+  }, [up, full, setFull, asking, nextAsking, level, siblings, go, project.trusted, look, setLook, asCode, picked]);
 
   // ---------------------------------------------------------------- what is where
 
@@ -249,8 +260,9 @@ export function Universe({ project, onList }: { project: Project; onList(): void
   const session = sessions.find((p) => p.id === activePane) ?? mainSession(sessions);
   // Teammates see which terminal you have in front of you, and leaving one lets go of its keyboard.
   useEffect(() => {
-    if (level && session && session.id !== activePane) useAgents.setState({ activePane: session.id });
-  }, [level, session, activePane]);
+    const inView = asCode ? null : (session?.id ?? null);
+    if (level && inView !== activePane && (inView || asCode)) useAgents.setState({ activePane: inView });
+  }, [level, session, activePane, asCode]);
 
   const findings = useMemo(() => reports.flatMap((r) => r.findings.filter((f) => f.file && (f.severity === 'blocker' || f.severity === 'major')).map((f) => f.file!)), [reports]);
   const pending = handoffs.filter((h) => PENDING.includes(h.state));
@@ -267,6 +279,14 @@ export function Universe({ project, onList }: { project: Project; onList(): void
       people: presence.filter((p) => p.userId !== me && p.projectId === project.id && p.part !== null && partHolds(c, p.part)),
       arriving: pending.filter((h) => partHolds(c, h.toPart)).at(-1),
     };
+  };
+
+  /** On the picture, who is at work in an area stands next to its name. */
+  const beside = (c: Part) => {
+    const f = facts(c);
+    const awake = [...(f.state === 'asleep' ? [] : [f.state]), ...f.inside.map((x) => x.state).filter((s) => s !== 'asleep')];
+    const state = awake.includes('asking') ? 'asking' : awake.includes('working') ? 'working' : awake[0];
+    return state ? <StateMark state={state} /> : null;
   };
 
   if (!level) {
@@ -289,6 +309,10 @@ export function Universe({ project, onList }: { project: Project; onList(): void
     <div className="universe">
       <div className="universe-bar">
         <Trail level={level} siblings={siblings} asking={asking.filter((p) => p.id !== session?.id).length} onGo={go} onNextAsking={nextAsking} />
+        <div className="segmented" role="radiogroup" aria-label="What to look at">
+          <button role="radio" aria-checked={!asCode} onClick={() => setLook('terminals')} title="The agents (M)">Terminals</button>
+          <button role="radio" aria-checked={asCode} onClick={() => setLook('code')} title="The code itself (M)">Code</button>
+        </div>
         <button className="btn ghost small" onClick={() => setLog(true)}>
           <Icon name="handoff" size={14} /> <span className="word">Handoffs</span>{pending.length > 0 && <span className="n">{pending.length}</span>}
         </button>
@@ -304,7 +328,7 @@ export function Universe({ project, onList }: { project: Project; onList(): void
       <div className={`constellation ${plan ? '' : 'stacked'}`} ref={stage} data-full={full ? '' : undefined}>
         {/* Terminals on their way out, behind the ones arriving */}
         <div className="ghosts" ref={ghosts} aria-hidden="true" />
-        {plan && (
+        {plan && !asCode && (
           <svg className="cables" aria-hidden="true">
             {children.map((c, i) => {
               const f = facts(c);
@@ -314,7 +338,19 @@ export function Universe({ project, onList }: { project: Project; onList(): void
             {hover && [...links].map(([id, w]) => at(hover) && at(id) && <path key={`l${id}`} className="link" d={cable(at(hover)!, at(id)!)} style={{ strokeWidth: Math.min(3, 1 + Math.log10(w)) }} />)}
           </svg>
         )}
-        <section key={`c:${level.part.id}`} className="node center-node" data-part={level.part.id} data-center="" tabIndex={-1} style={style(plan?.center)} aria-label={`${level.part.kind === 'origin' ? 'Origin' : level.part.label}, the terminal you are at`}>
+        {asCode && (
+          <section key={`m:${level.part.id}`} className="code-stage" data-part={level.part.id} data-center="" tabIndex={-1} aria-label={`The code of ${level.part.kind === 'origin' ? 'the project' : level.part.label}`}>
+            <Guard what="The picture of the code">
+              {picture ? (
+                <CodeMap projectId={project.id} part={level.part} picture={picture} regions={level.children} work={work} picked={picked} onPick={setPicked} onGo={go} beside={beside} anchors onGrab={grab} />
+              ) : (
+                <div className="center muted" role="status"><span className="spinner" aria-hidden="true" />Drawing the code…</div>
+              )}
+            </Guard>
+            <CodeLegend work={work} />
+          </section>
+        )}
+        {!asCode && <section key={`c:${level.part.id}`} className="node center-node" data-part={level.part.id} data-center="" tabIndex={-1} style={style(plan?.center)} aria-label={`${level.part.kind === 'origin' ? 'Origin' : level.part.label}, the terminal you are at`}>
           <Guard what="This terminal">
             <Center
               project={project}
@@ -328,10 +364,11 @@ export function Universe({ project, onList }: { project: Project; onList(): void
               onFull={setFull}
               onHandOff={() => setHanding({ from: level.part.id, to: null })}
               onGrab={(e) => grab(level.part.id, e)}
+              code={picture && picture.files.length > 0 ? <CodeMap projectId={project.id} part={level.part} picture={picture} regions={level.children} work={work} picked={picked} onPick={setPicked} onGo={go} /> : undefined}
             />
           </Guard>
-        </section>
-        {children.map((c, i) => {
+        </section>}
+        {!asCode && children.map((c, i) => {
           const f = facts(c);
           return (
             <article
@@ -344,7 +381,7 @@ export function Universe({ project, onList }: { project: Project; onList(): void
               onFocus={() => setHover(c.id)}
               onBlur={() => setHover(null)}
             >
-              <PartCard part={c} {...f} onOpen={() => go(c.id)} onGrab={(e) => grab(c.id, e)} />
+              <PartCard part={c} {...f} onOpen={() => go(c.id)} onGrab={(e) => grab(c.id, e)} code={picture && c.kind !== 'snippet' ? <CodeThumb picture={picture} child={i} work={work} /> : undefined} />
             </article>
           );
         })}

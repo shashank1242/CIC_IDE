@@ -1,4 +1,4 @@
-import { partFile, partHolds, partSnippet, type Part, type PartLevel, type SnippetSummary } from '@cic/protocol';
+import { partFile, partHolds, partSnippet, type CodePicture, type Part, type PartLevel, type SnippetSummary } from '@cic/protocol';
 import type { IndexStore } from './indexing/store.js';
 import type { IndexWorkers } from './indexing/workers.js';
 
@@ -295,6 +295,27 @@ export class PartTree {
     return [...sum.values()];
   }
 
+  /** Every file in a part, and which of its children holds it (-1: none, when the part is a file itself). */
+  filesIn(id: string): { path: string; child: number }[] {
+    const { part, children } = this.level(id);
+    const own = part.kind === 'snippet' ? partFile(part.id) : null;
+    const out: { path: string; child: number }[] = [];
+    const place = new Map<string, number>();
+    children.forEach((c, i) => {
+      for (const x of c.kind === 'group' ? c.holds : [c.id]) place.set(x, i);
+    });
+    for (const f of this.map.files) {
+      if (own !== null ? f.path !== own : !partHolds(part, f.path) && f.path !== partFile(part.id)) continue;
+      let child = -1;
+      for (let at = f.path; ; at = at.slice(0, at.lastIndexOf('/'))) {
+        child = place.get(at) ?? -1;
+        if (child >= 0 || !at.includes('/')) break;
+      }
+      out.push({ path: f.path, child });
+    }
+    return out;
+  }
+
   // ---------------------------------------------------------------- finding
 
   find(query: string, limit: number): { id: string; kind: Part['kind']; label: string; snippets: number }[] {
@@ -394,7 +415,29 @@ export class PartsService {
     return entry.tree;
   }
 
+  private readonly pictures = new Map<string, Promise<CodePicture>>();
+
+  /** What the code of a part looks like. The last few are kept, for going back and forth. */
+  async picture(project: { id: string; name: string; root: string }, part: string): Promise<CodePicture> {
+    const tree = await this.tree(project);
+    const files = tree.filesIn(part);
+    const key = `${project.id}:${tree.version}:${tree.level(part).part.id}`;
+    let p = this.pictures.get(key);
+    if (!p) {
+      const child = new Map(files.map((f) => [f.path, f.child]));
+      p = this.workers
+        .run('picture', { dbFile: this.store.file(), projectId: project.id, root: project.root, version: tree.version, paths: files.map((f) => f.path) })
+        .then((drawn) => ({ version: tree.version, files: drawn.map((f) => ({ ...f, child: child.get(f.path)! })) }));
+      p.catch(() => this.pictures.delete(key));
+    }
+    this.pictures.delete(key);
+    this.pictures.set(key, p);
+    if (this.pictures.size > 24) this.pictures.delete(this.pictures.keys().next().value!);
+    return p;
+  }
+
   forget(projectId: string): void {
     this.trees.delete(projectId);
+    for (const k of this.pictures.keys()) if (k.startsWith(`${projectId}:`)) this.pictures.delete(k);
   }
 }

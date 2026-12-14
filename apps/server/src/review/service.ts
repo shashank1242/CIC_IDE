@@ -13,6 +13,7 @@ import {
   type Smell,
   type Task,
   type VerificationState,
+  type Proof,
 } from '@cic/protocol';
 import type { Db } from '../db.js';
 import { insideProject } from '../edit.js';
@@ -74,9 +75,14 @@ const toReport = (r: ReportRow): Report => ({
   verdict: r.verdict, summary: r.summary, findings: JSON.parse(r.findings_json), signature: r.signature ?? null, createdAt: Number(r.created_at),
 });
 
+/** Changed places shown per file: past this many the file is simply changed. */
+const MARKS = 400;
+
 interface Inspection {
   changes: FileChange[];
   smells: Smell[];
+  /** Changed lines of each file, as ranges with both ends included. */
+  lines: Map<string, [number, number][]>;
 }
 
 /** Checks, verification state, smells, reports, history and verifier/reviewer agents. */
@@ -290,6 +296,29 @@ export class ReviewService {
     return { ...this.judge(pane, signature, changes, smells), smells, signature, changes };
   }
 
+  /** Every agent's change that isn't merged yet, and how far it is proven. One agent whose folder is gone doesn't hide the others. */
+  async proofs(projectId: string): Promise<Proof[]> {
+    const tasks = this.d.agents.listTasks(projectId);
+    const out: Proof[] = [];
+    for (const pane of this.d.agents.listPanes(projectId)) {
+      // Verifiers look at someone else's change, and what is shipped is no longer a change.
+      if (pane.role !== 'worker' || !pane.isolated || tasks.filter((t) => t.paneId === pane.id).at(-1)?.status === 'shipped') continue;
+      try {
+        const signature = await this.signature(pane);
+        const { changes, smells, lines } = await this.inspect(this.project(projectId), pane, signature);
+        if (!changes.length) continue;
+        out.push({
+          paneId: pane.id,
+          state: this.judge(pane, signature, changes, smells).state,
+          files: changes.map((c) => ({ file: c.file, status: c.status, lines: (lines.get(c.file) ?? []).slice(0, MARKS).map(([a, b]) => [a, Math.min(b, 1e6)] as [number, number]) })),
+        });
+      } catch {
+        // Its folder is gone, say. The others still show.
+      }
+    }
+    return out;
+  }
+
   private judge(pane: Pane, signature: string | null, changes: FileChange[], smells: Smell[]): { state: VerificationState; evidence: string | null } {
     if (pane.baseRef && changes.length === 0) return { state: 'no_changes', evidence: null };
     const subject = this.subjectPane(pane);
@@ -342,7 +371,7 @@ export class ReviewService {
 
   private async inspectNow(project: Project, pane: Pane, checks: { name: string; command: string }[]): Promise<Inspection> {
     const base = pane.baseRef;
-    if (!base) return { changes: [], smells: [] };
+    if (!base) return { changes: [], smells: [], lines: new Map() };
     const { patch, files } = await worktreeChanges(pane.cwd, base);
     const before = async (file: string) => {
       const r = await git(pane.cwd, ['show', `${base}:${file}`]);
@@ -387,7 +416,7 @@ export class ReviewService {
         smelly || fanIn >= 5 ? 'careful' : PROSE_OR_CONFIG.test(file) || (status !== 'added' && additions + deletions <= 3 && fanIn === 0) ? 'skim' : 'read';
       return { file, status, additions, deletions, snippetIds, attention };
     });
-    return { changes, smells };
+    return { changes, smells, lines: ranges };
   }
 
   async diff(pane: Pane, maxChars: number): Promise<{ diff: string; truncated: boolean; files: FileChange[] }> {

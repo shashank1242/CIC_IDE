@@ -8,6 +8,7 @@ import { parentPort } from 'node:worker_threads';
 import { resolveProject, type Edge } from '@cic/indexer';
 import { overviewOf, type Overview } from '../graph.js';
 import type { FileMap } from '../parts.js';
+import { drawFiles, type DrawnFile, type PictureInput } from '../picture.js';
 import { prepareFile, type PrepareInput, type Prepared } from './prepare.js';
 import { IndexStore } from './store.js';
 
@@ -25,6 +26,7 @@ export interface WorkerTasks {
   link: { input: DbInput; output: LinkDiff };
   overview: { input: DbInput; output: Overview };
   files: { input: DbInput; output: FileMap };
+  picture: { input: PictureInput; output: DrawnFile[] };
 }
 
 /** Read with one consistent view of the database, and let go of the file afterwards. */
@@ -55,6 +57,7 @@ const run: { [K in keyof WorkerTasks]: (input: WorkerTasks[K]['input']) => Worke
   link: (input) => reading(input, (s) => diffEdges(s.allEdges(input.projectId), resolveProject(s.allExtracts(input.projectId)).edges)),
   overview: (input) => reading(input, (s) => overviewOf(s.allSummaries(input.projectId), s.allEdges(input.projectId))),
   files: (input) => reading(input, (s) => s.fileMap(input.projectId)),
+  picture: (input) => reading(input, (s) => drawFiles(s, input)),
 };
 
 parentPort?.on('message', ({ id, task, input }: { id: number; task: keyof WorkerTasks; input: never }) => {

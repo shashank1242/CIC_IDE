@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import type { Handoff, Pane, PaneScreen, PartLevel, Project } from '@cic/protocol';
 import { useApp } from '../store';
 import { useAgents } from '../agents/store';
@@ -23,10 +23,12 @@ interface Props {
   onFull(full: boolean): void;
   onHandOff(): void;
   onGrab(e: React.PointerEvent): void;
+  /** Its code, for while it sleeps. */
+  code?: ReactNode;
 }
 
 /** The terminal you are at. */
-export function Center({ project, level, sessions, session, state, screen, arriving, full, onFull, onHandOff, onGrab }: Props) {
+export function Center({ project, level, sessions, session, state, screen, arriving, full, onFull, onHandOff, onGrab, code }: Props) {
   const { part } = level;
   const profiles = useAgents((s) => s.profiles);
   const [starting, setStarting] = useState(false);
@@ -114,7 +116,7 @@ export function Center({ project, level, sessions, session, state, screen, arriv
           <Doing pane={session} />
         </>
       ) : (
-        <Asleep project={project} level={level} session={session} agent={usual ? usual.label : null} onWake={() => void wake(part.id)} />
+        <Asleep project={project} level={level} session={session} agent={usual ? usual.label : null} onWake={() => void wake(part.id)} code={code} />
       )}
       {starting && <StartDialog part={part.id} where={part.kind === 'origin' ? 'the Origin' : part.label} onClose={() => setStarting(false)} />}
       {dialog}
@@ -151,7 +153,7 @@ function Doing({ pane }: { pane: Pane }) {
 }
 
 /** A terminal whose agent isn't running: what it looks after, and one line to put it to work. */
-function Asleep({ project, level, session, agent, onWake }: { project: Project; level: PartLevel; session: Pane | undefined; agent: string | null; onWake: () => void }) {
+function Asleep({ project, level, session, agent, onWake, code }: { project: Project; level: PartLevel; session: Pane | undefined; agent: string | null; onWake: () => void; code?: ReactNode }) {
   const { part } = level;
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -173,7 +175,8 @@ function Asleep({ project, level, session, agent, onWake }: { project: Project; 
   }
 
   return (
-    <div className="asleep">
+    <div className={`asleep ${code ? 'shows-code' : ''}`}>
+      {code}
       <div className="asleep-words">
         <h2>{origin ? 'The Origin' : name} is asleep</h2>
         <p>

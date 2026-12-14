@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, type ReactNode } from 'react';
 import type { Handoff, Pane, PaneScreen, Part } from '@cic/protocol';
 import { Icon, type IconName } from '../ui/Icon';
 import { STATE_WORD, gist, type AgentState } from './level';
@@ -51,10 +51,12 @@ interface Props {
   arriving: Handoff | undefined;
   onOpen(): void;
   onGrab(e: React.PointerEvent): void;
+  /** Its code, seen from far away, for while it sleeps. */
+  code?: ReactNode;
 }
 
 /** One terminal around the one you are at. */
-export const PartCard = memo(function PartCard({ part, state, screen, inside, changed, problems, people, arriving, onOpen, onGrab }: Props) {
+export const PartCard = memo(function PartCard({ part, state, screen, inside, changed, problems, people, arriving, onOpen, onGrab, code }: Props) {
   const lines = screen && state !== 'asleep' ? gist(screen, 8) : [];
   const asking = inside.filter((x) => x.state === 'asking').length;
   const awake = inside.filter((x) => x.state !== 'asleep').length;
@@ -73,7 +75,7 @@ export const PartCard = memo(function PartCard({ part, state, screen, inside, ch
         {people.length > 0 && <span className="people">{people.slice(0, 3).map((p) => <i key={p.name} title={`${p.name} is here`} style={{ background: p.color }} />)}</span>}
         {state !== 'asleep' && <StateMark state={state} />}
       </header>
-      <div className="node-body">{lines.length ? <Picture lines={lines} /> : <Listing part={part} />}</div>
+      <div className="node-body">{lines.length ? <Picture lines={lines} /> : (code ?? <Listing part={part} />)}</div>
       <footer>
         {notes.length ? notes.slice(0, 2).map((n) => <span key={n.text} className={n.tone}>{n.text}</span>) : <span>{sizeOf(part)}</span>}
         <button className="port" tabIndex={-1} aria-hidden="true" title="Drag onto another terminal to hand something over" onPointerDown={onGrab} />

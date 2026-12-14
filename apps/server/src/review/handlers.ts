@@ -8,7 +8,7 @@ import type { ReviewService } from './service.js';
 
 type ReviewHandlers = Pick<
   Handlers,
-  | 'checks.config' | 'checks.setConfig' | 'checks.run' | 'review.get' | 'review.file' | 'reports.list' | 'verify.start' | 'history.restore'
+  | 'checks.config' | 'checks.setConfig' | 'checks.run' | 'review.proofs' | 'review.get' | 'review.file' | 'reports.list' | 'verify.start' | 'history.restore'
   | 'agent.checks_run' | 'agent.verification_status' | 'agent.diff' | 'agent.report_submit'
 >;
 
@@ -44,6 +44,7 @@ export function createReviewHandlers(deps: { projects: ProjectRegistry; agents: 
       // Returns as soon as the run is recorded; progress and the result arrive as check.run events.
       return review.startChecks(p, pane ? review.subjectPane(pane) : null, null).then(({ run }) => ({ ...run, results: [...run.results] }));
     },
+    'review.proofs': ({ projectId }) => review.proofs(project(projectId).id),
     'review.get': ({ paneId }) => review.review(agents.requirePane(paneId)),
     'review.file': ({ paneId, file }) => review.fileVersions(agents.requirePane(paneId), file),
     'reports.list': ({ projectId }) => review.listReports(project(projectId).id),
