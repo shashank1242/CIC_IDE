@@ -34,6 +34,17 @@ export function TerminalView({ paneId, active, running }: { paneId: string; acti
       theme: { background: '#0a0a0a', foreground: '#f3f3f0', cursor: '#dafa9c', selectionBackground: '#3d4630' },
     });
     swallowQueries(t);
+    // A key still held down from before (Enter on the card that led here) must not answer what the agent asks.
+    const begun = new Set<string>();
+    t.attachCustomKeyEventHandler((e) => {
+      if (e.type === 'keyup') begun.delete(e.code);
+      else if (e.type === 'keydown' && !e.repeat) begun.add(e.code);
+      else if (e.repeat && !begun.has(e.code)) {
+        e.preventDefault();
+        return false;
+      }
+      return true;
+    });
     const f = new FitAddon();
     t.loadAddon(f);
     t.open(host.current);
