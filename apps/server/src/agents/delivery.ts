@@ -139,6 +139,8 @@ export interface DeliveryTarget {
 
 interface Item {
   text: string;
+  /** Asked right before typing: it can wait for minutes, and by then nobody may want it any more. */
+  wanted: () => boolean;
   done: (delivered: boolean) => void;
 }
 interface Queue {
@@ -183,11 +185,11 @@ export class Deliveries {
     this.opt = { ...DEFAULTS, ...options };
   }
 
-  /** Resolves true once typed and sent, false if the agent stopped first. */
-  send(paneId: string, text: string): Promise<boolean> {
+  /** Resolves true once typed and sent, false if the agent stopped first or it is not wanted any more. */
+  send(paneId: string, text: string, wanted: () => boolean = () => true): Promise<boolean> {
     if (!this.target(paneId)) return Promise.resolve(false);
     return new Promise((done) => {
-      const item = { text: plainText(text), done };
+      const item = { text: plainText(text), wanted, done };
       const q = this.queues.get(paneId);
       if (q) q.items.push(item);
       else {
@@ -251,6 +253,8 @@ export class Deliveries {
     if (!q || q.busy) return;
     const t = this.target(paneId);
     if (!t) return this.drop(paneId);
+    while (q.items.length && !q.items[0]!.wanted()) q.items.shift()!.done(false);
+    if (!q.items.length) return this.finish(paneId, q, t.pane);
     const reason = this.blocked(q, t);
     if (reason) q.readyAt = null;
     else q.readyAt ??= Date.now();

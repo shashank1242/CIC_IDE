@@ -86,7 +86,7 @@ export function duty(part: string): string {
   if (part === '') {
     return `You are the Origin: the project's main agent, and the one people talk to first. Do small things yourself. When a job clearly belongs to one part of the project, or splits into pieces that don't overlap, look at cic_parts and hand each piece to that part's agent with cic_handoff, with everything it needs to know; it starts by itself if it is asleep. Results come back to you here. Don't hand off what you could finish in a few minutes: every agent you wake costs the person time and money.`;
   }
-  return `You look after ${part.replace(/#[0-9a-f]{16}$/, ' (one snippet in it)').replace(/\/\/.*$/, '')} in this project, with your own copy and your own conversation. Keep your changes there unless the task says otherwise. If something must change elsewhere, hand it to that part with cic_handoff instead of doing it yourself, and say in the context what you found out.`;
+  return `You look after ${part.replace(/#[0-9a-f]{16}$/, ' (one snippet in it)').replace(/\/\/.*$/, '') || 'the loose files at the top'} in this project, with your own copy and your own conversation. Keep your changes there unless the task says otherwise. If something must change elsewhere, hand it to that part with cic_handoff instead of doing it yourself, and say in the context what you found out.`;
 }
 
 const PROFILES: ProfileDef[] = [

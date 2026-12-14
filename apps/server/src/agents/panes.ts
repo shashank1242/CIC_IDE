@@ -20,6 +20,8 @@ const PICTURE_LINES = 14;
 const WORKING_MS = 1600;
 /** What an agent says when the conversation it should continue does not exist (it was opened before, but never used). */
 const NO_CONVERSATION = /No conversation found/i;
+/** It says so right after it was started. */
+const AT_ONCE_MS = 60_000;
 
 interface Live {
   pane: Pane;
@@ -38,8 +40,9 @@ interface Live {
   stopping?: boolean;
   /** The last picture sent to browsers, and the output it covers. */
   picture?: { json: string; upTo: number; screen: PaneScreen };
-  /** When a person last typed here. */
+  /** When a person last typed here, and when they last gave the agent something to do. */
   typedAt?: number;
+  toldAt?: number;
 }
 
 /** A started process that has no pane record yet. */
@@ -54,6 +57,8 @@ export interface PaneManagerDeps {
   /** Absolute path of the cic-mcp server script. */
   mcpScript: string;
   notices: PaneNotices;
+  /** The project as it is now: trust can be withdrawn, or the project removed, while an agent is being prepared. */
+  current: (projectId: string) => Project | null;
   /** An agent was started in a pane (first time or again). */
   onStarted?: (project: Project, pane: Pane) => void;
   /** An agent stopped. */
@@ -130,6 +135,17 @@ export class PaneManager {
 
   lastTyped(paneId: string): number {
     return this.live.get(paneId)?.typedAt ?? 0;
+  }
+
+  /** When a person last gave this agent something to do, since it was started. */
+  lastTold(paneId: string): number {
+    return this.live.get(paneId)?.toldAt ?? 0;
+  }
+
+  /** A person gave this agent something to do. */
+  told(paneId: string): void {
+    const l = this.live.get(paneId);
+    if (l) l.toldAt = Date.now();
   }
 
   private publish(pane: Pane) {
@@ -228,6 +244,8 @@ export class PaneManager {
     exe: string,
     opts: { cols: number; rows: number; sessionId: string | null; resume: boolean; extraSkills: { name: string; description: string; body: string; dir: string }[] },
   ): Launched {
+    if (this.shutDown) throw new RpcError('conflict', 'CIC is stopping.');
+    if (!this.deps.current(project.id)?.trusted) throw new RpcError('forbidden', 'Trust this project before starting agents in it.');
     const { id, cwd } = at;
     const token = crypto.randomBytes(32).toString('hex');
     const stateDir = path.join(this.deps.cicHome, 'panes', id);
@@ -309,9 +327,12 @@ export class PaneManager {
       // Exit events can arrive after the daemon shut down (state already closed).
       if (this.shutDown) return;
       if (live.pending) this.deps.hub.broadcast(Topics.paneOutput, { paneId: id, data: live.pending, start: live.total - live.pending.length });
+      // Its project was removed from CIC, and everything known about the pane with it.
+      if (!this.deps.store.pane(id)) return;
       let gone = this.deps.store.setPaneStatus(id, 'exited', exitCode);
-      // Continuing again would fail the same way: next time it starts clean.
-      if (gone.spoken && exitCode !== 0 && NO_CONVERSATION.test(live.buffer.slice(-4000))) gone = this.deps.store.setPaneSpoken(id, false);
+      // Continuing again would fail the same way: next time it starts clean. (Not when it merely printed these words some time.)
+      const atOnce = !live.stopping && Date.now() - live.startedAt < AT_ONCE_MS;
+      if (gone.spoken && exitCode !== 0 && atOnce && NO_CONVERSATION.test(live.buffer.slice(-4000))) gone = this.deps.store.setPaneSpoken(id, false);
       this.publish(gone);
       this.deps.onExited?.(gone);
     });
@@ -389,7 +410,10 @@ export class PaneManager {
     const l = this.live.get(paneId);
     if (l) l.typedAt = Date.now();
     // Answering a start-up question with Enter is not yet a conversation; text in the input box is.
-    if (l && data.includes('\r') && screenState(l.pane.agent, l.screen.text()) === 'ready') this.spoken(paneId);
+    if (l && data.includes('\r') && screenState(l.pane.agent, l.screen.text()) === 'ready') {
+      l.toldAt = Date.now();
+      this.spoken(paneId);
+    }
     return this.write(paneId, data);
   }
 
@@ -401,9 +425,9 @@ export class PaneManager {
     this.publish(l.pane);
   }
 
-  /** Give the agent a message as soon as its input box is ready. Resolves false if it stopped before that. */
-  deliver(paneId: string, text: string): Promise<boolean> {
-    return this.deliveries.send(paneId, text).then((sent) => {
+  /** Give the agent a message as soon as its input box is ready. Resolves false if it stopped before that, or if it was no longer `wanted`. */
+  deliver(paneId: string, text: string, wanted?: () => boolean): Promise<boolean> {
+    return this.deliveries.send(paneId, text, wanted).then((sent) => {
       if (sent && !this.shutDown) this.spoken(paneId);
       return sent;
     });
@@ -467,6 +491,16 @@ export class PaneManager {
 
   livePanes(): Pane[] {
     return [...this.live.values()].map((l) => l.pane);
+  }
+
+  /** Told to stop, but its program has not ended yet. */
+  isStopping(paneId: string): boolean {
+    return this.live.get(paneId)?.stopping ?? false;
+  }
+
+  /** Resolves once a pane that was told to stop has stopped (or won't). */
+  async stopped(paneId: string): Promise<void> {
+    for (let i = 0; i < 200 && this.isStopping(paneId); i++) await new Promise((r) => setTimeout(r, 50));
   }
 
   /** Daemon shutdown: stop every pane; their exit events are ignored from now on. */

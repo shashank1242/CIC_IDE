@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { PartLevel, SnippetSummary } from '@cic/protocol';
 import { MAX_ON_LEVEL, PartTree, type FileMap } from '../src/parts.js';
+import { duty } from '../src/agents/profiles.js';
 import { world, type World } from './harness.js';
 
 const snippet = (file: string, n: number): SnippetSummary => ({
@@ -28,6 +29,7 @@ describe('the parts of a project', () => {
     // "apps" and "packages" say nothing by themselves, and stray files share one place.
     expect(ids(origin)).toEqual(['apps/server', 'apps/web', 'packages/core/src', 'packages/ui/src', '//files']);
     expect(origin.children.at(-1)).toMatchObject({ kind: 'group', label: '2 files', holds: ['package.json', 'README.md'] });
+    expect(duty('//files')).toMatch(/^You look after the loose files at the top in this project/);
     expect(origin.links).toEqual([['apps/web', 'apps/server', 2], ['packages/core/src', 'apps/server', 1]]);
   });
 
