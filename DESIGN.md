@@ -13,6 +13,15 @@ People work in CIC for hours, talking to agents and judging what they did. The i
 - **Say what it means for the person**, in plain words and sentence case: "Edited after the checks", not `checked_then_edited`. Buttons name what they do. Errors say what happened and what to do next.
 - **Empty pages teach**: what will be here, why it matters, how to start.
 
+## Without a mouse, or without seeing it
+
+- **Focus never gets lost.** Where you go, it goes along. What replaces a thing that had focus gets it (`lib/focus.ts`); mark places worth returning to with `data-home`.
+- **Whatever takes the Tab key says how to leave it.** Terminals and code: Ctrl+`. Text fields never do.
+- **A key held down counts once.** Enter on a card must not also answer what the agent behind it asks.
+- **Only news is said aloud** (`agents/news.ts`): an agent needs you, something was handed over or arrived, checks finished, work is ready. Never what a terminal prints; that can be read as ordinary text next to it (`agents/readout.ts`).
+- What a card shows with a dot, a colour or a line is also in its name or description.
+- Touch, zoom up to 400% and high contrast have their rules in `styles/access.css`.
+
 ## Motion
 
 Things move when they go somewhere, and at no other time.
@@ -35,6 +44,7 @@ Two curves: `SETTLE` for arriving, `TRAVEL` for being on the way (`universe/flig
 | What a card shows of a terminal | `gist` in `universe/level.ts` |
 | Icons, logo, ring | `ui/Icon.tsx` (16px grid, 1.4px rounded stroke). No emoji or text symbols as icons |
 | Dialogs, menus | `ui/Dialog.tsx`, `ui/Menu.tsx`, built on the browser's own `<dialog>` and popover |
+| Touch, small and zoomed-in windows, high contrast | `apps/web/src/styles/access.css` |
 | Keeping a crash inside one panel | `ui/Guard.tsx` |
 
 ## Numbers

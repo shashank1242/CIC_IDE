@@ -62,7 +62,9 @@ function paletteColour(n: number): string {
 export class Screen {
   private readonly term: HeadlessTerminal;
   constructor(cols: number, rows: number, reply: (data: string) => void = () => undefined) {
-    this.term = new Terminal({ cols, rows, scrollback: 0, allowProposedApi: true });
+    // Never 0: without any, xterm loses a row when a terminal becomes narrower and lower at once, and the next line
+    // feed throws, in a timer nobody can catch. That stopped all of CIC, and every agent with it.
+    this.term = new Terminal({ cols, rows, scrollback: 100, allowProposedApi: true });
     this.term.onData(reply);
     for (const [code, colour] of Object.entries(COLOURS)) {
       this.term.parser.registerOscHandler(Number(code), (data) => {

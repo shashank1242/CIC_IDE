@@ -6,6 +6,7 @@ import { useAgents } from '../agents/store';
 import { loadMonaco } from '../universe/monaco';
 import { renderMarkdown } from './markdown';
 import { Icon } from '../ui/Icon';
+import { tabKeys } from '../ui/tabs';
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
@@ -185,7 +186,7 @@ export function SkillsPage({ projectId }: { projectId: string }) {
             </label>
             <div className="field">
               <div className="row">
-                <div className="segmented" role="tablist" aria-label="Instructions">
+                <div className="segmented" role="tablist" aria-label="Instructions" onKeyDown={tabKeys}>
                   <button role="tab" aria-selected={tab === 'edit'} onClick={() => setTab('edit')}>Instructions</button>
                   <button role="tab" aria-selected={tab === 'preview'} onClick={() => setTab('preview')}>Preview</button>
                 </div>
@@ -261,6 +262,9 @@ function MarkdownEditor({ value, onChange }: { value: string; onChange: (v: stri
         wordWrap: 'on',
         fontSize: 13,
         scrollBeyondLastLine: false,
+        // This is a text field in a form: Tab goes on to the next one, as everywhere else.
+        tabFocusMode: true,
+        ariaLabel: 'Instructions, in Markdown',
       });
       editor.current.onDidChangeModelContent(() => changeRef.current(editor.current!.getValue()));
     });

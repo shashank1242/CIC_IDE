@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import type { ChecksConfig, GitProvider } from '@cic/protocol';
 import { connection, message, useApp } from '../store';
 import { useAgents } from '../agents/store';
+import { setLetters, useLetters } from '../lib/keys';
 import { setMotion, useMotion } from '../lib/motion';
 import { signOut } from '../lib/session';
 import { Icon } from '../ui/Icon';
@@ -57,7 +58,7 @@ export function SettingsPage({ projectId }: { projectId: string }) {
     }
   }
 
-  if (!cfg) return <div className="skeleton" aria-label="Loading"><i style={{ width: '20%' }} /><i style={{ width: '60%' }} /><i style={{ width: '60%' }} /></div>;
+  if (!cfg) return <div className="skeleton" role="status" aria-label="Loading"><i style={{ width: '20%' }} /><i style={{ width: '60%' }} /><i style={{ width: '60%' }} /></div>;
   const readOnly = cfg.source === 'repo';
   const row = (i: number, change: Partial<{ name: string; command: string }>) => setRows(rows.map((x, j) => (j === i ? { ...x, ...change } : x)));
   return (
@@ -117,6 +118,7 @@ export function SettingsPage({ projectId }: { projectId: string }) {
         <section>
           <h2>This browser</h2>
           <MotionSetting />
+          <LetterSetting />
           <p className="hint">Signing out ends this browser's session. CIC and its agents keep running.</p>
           <button
             type="button"
@@ -147,6 +149,16 @@ function MotionSetting() {
         <option value="on">On</option>
         <option value="off">Off</option>
       </select>
+    </label>
+  );
+}
+
+/** Whether N, H, Z, [ and ] do something by themselves. */
+function LetterSetting() {
+  return (
+    <label className="check">
+      <input type="checkbox" checked={useLetters()} onChange={(e) => setLetters(e.target.checked)} />
+      Single keys are shortcuts in the universe: N, H, Z, [ and ]
     </label>
   );
 }

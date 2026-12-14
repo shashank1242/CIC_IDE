@@ -11,6 +11,8 @@ import { Icon, Mark, type IconName } from '../ui/Icon';
 import { Guard } from '../ui/Guard';
 import { Menu } from '../ui/Menu';
 import { useNeedsYou } from '../universe/level';
+import { Announcer } from '../agents/Announcer';
+import { partName } from '../universe/HandoffDialog';
 
 // Loaded when first shown, so signing in over a slow connection doesn't wait for the graph and terminal code.
 const UniversePage = lazy(() => import('../universe/UniversePage').then((m) => ({ default: m.UniversePage })));
@@ -56,6 +58,13 @@ export function Shell() {
     return () => window.removeEventListener('keydown', onKey, true);
   }, []);
 
+  // The window's name says where you are: it is read out first, and tells tabs apart.
+  const part = useApp((s) => s.part);
+  useEffect(() => {
+    const place = page === 'universe' ? partName(part, '') : PAGES.find((p) => p.id === page)?.label;
+    document.title = [place, project?.name, 'CIC'].filter(Boolean).join(' · ');
+  }, [page, part, project?.name]);
+
   const projectId = project?.id;
   useEffect(() => {
     if (!projectId) return;
@@ -73,7 +82,7 @@ export function Shell() {
         {project && <BranchMenu project={project} />}
         <nav className="tabs" aria-label="Pages">
           {PAGES.filter((p) => MAIN.includes(p.id) || p.id === page).map((p) => (
-            <button key={p.id} className="tab" aria-current={page === p.id ? 'page' : undefined} aria-label={p.label} title={p.label} onClick={() => setPage(p.id)}>
+            <button key={p.id} className="tab" aria-current={page === p.id ? 'page' : undefined} aria-label={p.id === 'reports' && toReview > 0 ? `${p.label}, ${toReview} waiting for your review` : p.label} title={p.label} onClick={() => setPage(p.id)}>
               <Icon name={p.icon} />
               <span className="word">{p.label}</span>
               {p.id === 'reports' && toReview > 0 && <span className="n" title={`${toReview} finished, waiting for your review`}>{toReview}</span>}
@@ -83,7 +92,7 @@ export function Shell() {
         </nav>
         <span className="grow" />
         {asking.length > 0 && page !== 'universe' && (
-          <button className="btn small needs-you" onClick={() => useAgents.getState().show(asking[0]!.id)}><Icon name="alert" size={14} /> {asking.length === 1 ? 'An agent needs you' : `${asking.length} agents need you`}</button>
+          <button className="btn small needs-you" onClick={() => useAgents.getState().show(asking[0]!.id)} aria-label={asking.length === 1 ? 'An agent needs you' : `${asking.length} agents need you`}><Icon name="alert" size={14} /> <span className="word">{asking.length === 1 ? 'An agent needs you' : `${asking.length} agents need you`}</span></button>
         )}
         <PresenceBar />
         <button className="btn small find" onClick={() => setPalette(true)} aria-label="Go to a part, snippet, agent or page" title="Go to… (Ctrl+K)">
@@ -95,9 +104,9 @@ export function Shell() {
       <ErrorBanner />
       {project && <TrustBanner project={project} />}
       <main className="workspace">
-        <section className="stage" aria-label={PAGES.find((p) => p.id === page)?.label}>
+        <section className="stage" tabIndex={-1} data-home="page" aria-label={PAGES.find((p) => p.id === page)?.label}>
           <Guard key={`${page}:${project?.id}`} what={PAGES.find((p) => p.id === page)?.label ?? 'This page'}>
-          <Suspense fallback={<div className="skeleton" aria-label="Loading"><i style={{ width: '30%' }} /><i style={{ width: '70%' }} /><i style={{ width: '55%' }} /></div>}>
+          <Suspense fallback={<div className="skeleton" role="status" aria-label="Loading"><i style={{ width: '30%' }} /><i style={{ width: '70%' }} /><i style={{ width: '55%' }} /></div>}>
             {page === 'team' ? (
               <TeamPage />
             ) : !project ? null : page === 'universe' ? (
@@ -116,6 +125,7 @@ export function Shell() {
         </section>
       </main>
       <StatusLine status={status} index={index} />
+      <Announcer />
       {palette && project && <CommandPalette projectId={project.id} onClose={() => setPalette(false)} />}
     </div>
   );
@@ -126,12 +136,12 @@ function StatusLine({ status, index }: { status: ReturnType<typeof useApp.getSta
   const words =
     status === 'connecting' ? 'Connecting…'
     : status !== 'open' ? 'Connection lost. CIC tries again by itself; your agents keep running.'
-    : index?.state === 'indexing' ? (index.phase === 'parse' && index.total ? `Reading files, ${index.done.toLocaleString()} of ${index.total.toLocaleString()}` : 'Reading the code…')
+    : index?.state === 'indexing' ? (index.phase === 'parse' && index.total ? 'Reading files' : 'Reading the code…')
     : index?.state === 'error' ? `Couldn't read the code: ${index.error}`
     : null;
   return (
     <div className="status-line" role="status">
-      {words && <span className={status !== 'open' && status !== 'connecting' || index?.state === 'error' ? 'bad' : ''}>{words}</span>}
+      {words && <span className={status !== 'open' && status !== 'connecting' || index?.state === 'error' ? 'bad' : ''}>{words}{/* Seen, not said: it changes many times a second. */}{words === 'Reading files' && index && <span aria-hidden="true">, {index.done.toLocaleString()} of {index.total.toLocaleString()}</span>}</span>}
     </div>
   );
 }

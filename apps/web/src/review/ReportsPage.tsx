@@ -124,7 +124,7 @@ function ReviewPanel({ paneId }: { paneId: string }) {
 
   if (!pane) return null;
   if (!review && !error) {
-    return <div className="skeleton" aria-label="Loading"><i style={{ width: '45%' }} /><i style={{ width: '25%' }} /><i style={{ width: '80%' }} /><i style={{ width: '65%' }} /></div>;
+    return <div className="skeleton" role="status" aria-label="Loading"><i style={{ width: '45%' }} /><i style={{ width: '25%' }} /><i style={{ width: '80%' }} /><i style={{ width: '65%' }} /></div>;
   }
   const state = review ? STATE_LABEL[review.state] : null;
   const run: CheckRun | null = runTick ?? review?.lastRun ?? null;
