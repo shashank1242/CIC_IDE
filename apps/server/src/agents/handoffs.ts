@@ -421,6 +421,8 @@ export class Handoffs {
         return;
       }
       this.taskChanged(this.d.agents.updateTask(h.taskId, { paneId: to.id, status: 'working' }));
+      // What it meant to do for the last task is not what it does now: the line under its terminal said both.
+      if (this.d.agents.pane(to.id)?.intent) this.d.hub.broadcast(Topics.paneChanged, this.d.agents.setPaneIntent(to.id, null));
     }
     this.set(h.id, { state: 'sending', reason: null, toPane: to.id });
     const another = this.d.agents.listTasks(h.projectId).some((t) => t.paneId === to.id && t.id !== h.taskId && t.status === 'working');

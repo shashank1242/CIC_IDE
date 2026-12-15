@@ -102,7 +102,7 @@ export class AgentStore {
     return this.requirePane(id);
   }
 
-  setPaneIntent(id: string, intent: string): Pane {
+  setPaneIntent(id: string, intent: string | null): Pane {
     this.db.prepare('UPDATE panes SET intent = ? WHERE id = ?').run(intent, id);
     return this.requirePane(id);
   }

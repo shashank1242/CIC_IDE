@@ -176,11 +176,12 @@ describe('handing work between parts', () => {
     const pane = (await at('web/ui.py'))!;
     const done = async (h: Handoff) => asAgent(pane, 'agent.task_complete', { id: (await handoff(h.id)).taskId, summary: 'Done.' });
     fs.writeFileSync(path.join(pane.cwd, 'web/ui.py'), 'def ui():\n    return 2\n');
+    await asAgent(pane, 'agent.intent', { text: 'Make the button blue' });
     await done(first);
     // Not merged: the next job builds on it, and the record of where the work began stays.
     const second = await send({ toPart: 'web/ui.py', work: 'And its colour' });
     await reaches(second.id, 'delivered');
-    expect((await at('web/ui.py'))!.baseRef).toBe(pane.baseRef);
+    expect((await at('web/ui.py'))!).toMatchObject({ baseRef: pane.baseRef, intent: null });
     expect(await told('And its colour')).not.toContain('latest version');
     await done(second);
 
