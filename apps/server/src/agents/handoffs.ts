@@ -12,6 +12,8 @@ import { duty, listProfiles, resolveProfile } from './profiles.js';
 import { reviewFeedbackPrompt } from '../review/skills.js';
 import type { AgentStore } from './store.js';
 
+/** What a woken agent is told of its part, at most: a message, not a manual. The rest is in cic_overview. */
+const BRIEF_MOST = 2000;
 /** Work handed on from work handed on from work…: past this many steps a person should look. */
 const MAX_HOPS = 4;
 /** Handoffs agents may start per project and hour. Enough for real work, not for two agents keeping each other busy. */
@@ -49,7 +51,7 @@ export interface HandoffDeps {
   /** Runs `fn` once nobody is typing in the pane. */
   whenFree: (paneId: string, fn: () => void) => void;
   /** Where a part stands, in lines for an agent that just woke there. `without`: the task it is being given. */
-  brief: (project: Project, part: string, without: string | null) => Promise<string>;
+  brief: (project: Project, part: string, without: string | null, most: number) => Promise<string>;
   /** The review that asks for changes to a task, if that was the last word on it. */
   objection: (task: Task) => Report | null;
   log: { warn(obj: unknown, msg?: string): void };
@@ -468,7 +470,7 @@ export class Handoffs {
 
   /** Nice to know, so never a reason not to deliver. */
   private standing(projectId: string, part: string, without: string | null): Promise<string> {
-    return this.d.brief(this.project(projectId), part, without).then(said).catch((err) => {
+    return this.d.brief(this.project(projectId), part, without, BRIEF_MOST).then(said).catch((err) => {
       this.d.log.warn({ err, part }, 'could not sum up a part');
       return '';
     });

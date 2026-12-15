@@ -159,7 +159,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
     summaries: (projectId, ids) => indexStore.summaries(projectId, ids),
     inUse: (paneId) => live.lockOf(paneId).userId !== null || live.listPresence().some((p) => p.paneId === paneId),
     whenFree: (paneId, fn) => void live.whenFree(paneId, fn),
-    brief: (project, part, without) => briefs.tell(project, part, without),
+    brief: (project, part, without, most) => briefs.tell(project, part, without, most),
     objection: (task) => review.objection(task),
   });
   const history = new History();
