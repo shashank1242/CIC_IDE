@@ -190,6 +190,8 @@ function Asleep({ project, level, session, agent, onWake, code, thread }: { proj
 
   return (
     <div className="asleep">
+      {/* Seen in the header; said to screen readers as the heading of what follows. */}
+      <h2 className="sr-only">{origin ? 'The Origin' : name} is asleep</h2>
       <div className={`asleep-view ${code ? 'shows-code' : ''}`}>
         {thread}
         {code}
