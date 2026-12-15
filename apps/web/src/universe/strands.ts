@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Topics, isOpen, partHolds, strandsOf, type About, type Part, type PartAbout, type Proof, type Strand } from '@cic/protocol';
+import { Topics, isOpen, needsPerson, partHolds, strandsOf, type About, type Part, type PartAbout, type Proof, type Strand } from '@cic/protocol';
 import { connection, useApp } from '../store';
 import { useAgents } from '../agents/store';
 import { isNews, type Visit } from '../lib/away';
@@ -61,6 +61,13 @@ export const within = (part: Part, strands: Strand[]) => strands.filter((s) => s
 /** Unfinished work of other parts that changed something in this one. */
 export const reaching = (part: Part, strands: Strand[]) =>
   strands.filter((s) => isOpen(s) && !s.parts.some((p) => partHolds(part, p)) && s.proof?.files.some((f) => partHolds(part, f.file)));
+
+/** The whole project in one sentence of counts, the part that needs a person first. */
+export function headline(open: Strand[]): { you: number; rest: string[] } {
+  const n = (s: Strand['stand'][]) => open.filter((x) => s.includes(x.stand)).length;
+  const rest = [[n(['checking', 'working', 'stopped']), 'unfinished'], [n(['waiting']), 'not started']] as const;
+  return { you: open.filter(needsPerson).length, rest: rest.filter(([k]) => k > 0).map(([k, w]) => `${k} ${w}`) };
+}
 
 const WEEK = 7 * 86_400_000;
 

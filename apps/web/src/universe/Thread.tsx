@@ -8,7 +8,7 @@ import { moment, useNow } from '../lib/clock';
 import { Knot } from './CardWords';
 import { partName } from './HandoffDialog';
 import { count, sizeOf } from './PartCard';
-import { wordsOf } from './strands';
+import { headline, wordsOf } from './strands';
 
 const OPEN_MOST = 6;
 
@@ -53,6 +53,7 @@ export function Thread({ project, level, strands, about }: Props) {
 
   return (
     <div className="thread" role="group" aria-label={`What is going on in ${origin ? 'the project' : part.label}`}>
+      {origin && <Headline open={open} />}
       <p className="for">{cut(words, origin || open.length > 2 ? 190 : 260)}</p>
       <p className="meta facts">
         <span>{sizeOf(part)}</span>
@@ -80,6 +81,17 @@ export function Thread({ project, level, strands, about }: Props) {
         {!quiet && lastNew === past.length && left}
       </ol>
     </div>
+  );
+}
+
+function Headline({ open }: { open: Strand[] }) {
+  const { you, rest } = headline(open);
+  if (!you && !rest.length) return null;
+  return (
+    <p className="headline">
+      {you > 0 && <><i className="knot needs" aria-hidden="true" /><b className="warn-text">{you} waiting for you</b>{rest.length ? ', ' : ''}</>}
+      {rest.join(', ')}
+    </p>
   );
 }
 
