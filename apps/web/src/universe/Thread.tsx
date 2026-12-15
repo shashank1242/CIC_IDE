@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import { ago, changeWords, cut, isOpen, needsPerson, notesOf, partFile, partHolds, standWord, type Careful, type PartAbout, type PartLevel, type Piece, type Project, type Strand } from '@cic/protocol';
+import { ago, changeWords, clean, cut, isOpen, needsPerson, notesOf, partFile, partHolds, standWord, type Careful, type PartAbout, type PartLevel, type Piece, type Project, type Strand } from '@cic/protocol';
 import { connection, message, useApp } from '../store';
 import { useAgents } from '../agents/store';
 import { creatorName, useTeam } from '../team/store';
@@ -91,7 +91,7 @@ export function Thread({ project, level, strands, about, onLight }: Props) {
             {'strand' in p ? (
               <p className="line"><span className="lead">{standWord(p.strand)}<Where s={p.strand} here={part.id} />:</span><Work s={p.strand} one /></p>
             ) : 'commit' in p ? (
-              <p className="line" title={`Committed by ${p.commit.by}: ${p.commit.title}`}><span className="lead">{p.commit.by}:</span><Fit className="own one" text={p.commit.title} /></p>
+              <p className="line" title={clean(`Committed by ${p.commit.by}: ${p.commit.title}`)}><Fit className="own one" text={p.commit.title} /><span className="by">{cut(p.commit.by, 24)}</span></p>
             ) : (
               <p className="line"><span className="lead">{p.told.fromPart === null ? 'You' : partName(p.told.fromPart, '')} told it:</span><Fit className="own one" text={`“${p.told.context || p.told.title}”`} /></p>
             )}
@@ -119,7 +119,7 @@ function Headline({ open }: { open: Strand[] }) {
 }
 
 const go = (part: string) => useApp.getState().goTo(part);
-const To = ({ part, children }: { part: string; children: ReactNode }) => <button className="link" onClick={() => go(part)} title={part || 'Origin'}>{children}</button>;
+const To = ({ part, children }: { part: string; children: ReactNode }) => <button className="link" onClick={() => go(part)} title={clean(part) || 'Origin'}>{children}</button>;
 
 const Age = ({ at, now, news }: { at: number; now: number; news: boolean }) => (
   <span className={`age ${news ? 'news' : ''}`} title={new Date(at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}>{news && <><b>new</b>{' '}</>}{ago(at, now)}</span>
@@ -131,7 +131,7 @@ const Where = ({ s, here }: { s: Strand; here: string }) => (s.parts[0] === here
 /** The name of a piece of work. Leads to its change when it has one, else to the board. */
 function Work({ s, one }: { s: Strand; one?: boolean }) {
   const open = () => (s.pane && s.stand !== 'working' ? useAgents.getState().openReview(s.pane.id) : useApp.getState().setPage('tasks'));
-  if (one) return <button className="link own one-line" onClick={open} title={s.title}><Fit className="one" text={s.title || 'its work'} /></button>;
+  if (one) return <button className="link own one-line" onClick={open} title={clean(s.title)}><Fit className="one" text={s.title || 'its work'} /></button>;
   return <button className="link own" onClick={open} title={s.task ? `T-${s.task.number}: ${s.pane ? 'show the change' : 'show it on the board'}` : 'Show the change'}>{cut(s.title, 110) || (s.proof ? count(s.proof.files.length, 'file') : 'its work')}</button>;
 }
 
