@@ -69,6 +69,8 @@ export const PresenceState = z.object({
   editingSnippetId: z.string().nullable(),
   /** Agent pane in view. */
   paneId: z.string().nullable(),
+  /** The universe as terminals, or as a picture of the code. */
+  look: z.enum(['terminals', 'code']).nullable().optional(),
 });
 export type PresenceState = z.infer<typeof PresenceState>;
 

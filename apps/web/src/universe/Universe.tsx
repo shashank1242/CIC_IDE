@@ -10,9 +10,9 @@ import { setMotion, useMotion } from '../lib/motion';
 import { Guard } from '../ui/Guard';
 import { Icon } from '../ui/Icon';
 import { Center } from './Center';
-import { HandoffDialog, HandoffLog } from './HandoffDialog';
+import { HandoffDialog, HandoffLog, partName } from './HandoffDialog';
 import { CodeLegend, CodeMap, CodeThumb, type Lit, type Picked } from './CodeMap';
-import { PartCard, StateMark } from './PartCard';
+import { People, PartCard, StateMark, type Folk } from './PartCard';
 import { usePicture, useProofs, useWork } from './picture';
 import { reaching, tipOf, useAbout, useEdited, useStrands, within } from './strands';
 import { isNews, useVisit, watchVisit } from '../lib/away';
@@ -23,6 +23,7 @@ import { fly, receive, survey, travel, type Seen } from './flight';
 import { PENDING, STATE_WORD, linkedTo, loadLevel, mainSession, sessionsHere, standsFor, stateOf, surroundings, useLevel, useNeedsYou } from './level';
 import { arrange, cable, neighbour, route, type Direction, type Rect } from './layout';
 
+const placeName = (id: string) => (id === '' ? 'the Origin' : partName(id, ''));
 const FULL_KEY = 'cic.universe.full';
 const typing = (t: EventTarget | null) => t instanceof HTMLElement && t.closest('input, textarea, select, .monaco-editor, .xterm, dialog, .menu, .branch-pop') !== null;
 /** When a field goes away while someone types in it (its agent started, or stopped), the next letters were still meant for it. */
@@ -174,6 +175,8 @@ export function Universe({ project, onList }: { project: Project; onList(): void
     if (!level) return;
     const underWay = (h: Handoff) => h.state !== 'writing' && h.state !== 'cancelled' && h.state !== 'failed';
     // What was already under way when the page opened is not news.
+    // Out of touch: what happened meanwhile is told by the states it left, not flown all at once.
+    if (!loaded) flown.current = null;
     if (!flown.current) {
       if (loaded) flown.current = new Set(handoffs.filter(underWay).map((h) => h.id));
       return;
@@ -323,8 +326,9 @@ export function Universe({ project, onList }: { project: Project; onList(): void
   useEffect(() => {
     const inView = asCode ? null : (session?.id ?? null);
     // On the way somewhere else: the one asked for there is not on this level yet.
-    if (level && level.part.id === wanted && inView !== activePane && (inView || asCode)) useAgents.setState({ activePane: inView });
-  }, [level, wanted, session, activePane, asCode]);
+    // Somewhere without a terminal, too: whatever terminal was in front of you before is not any more.
+    if (level && level.part.id === wanted && inView !== activePane && (inView || asCode || loaded)) useAgents.setState({ activePane: inView });
+  }, [level, wanted, session, activePane, asCode, loaded]);
 
   const findings = useMemo(() => reports.flatMap((r) => r.findings.filter((f) => f.file && (f.severity === 'blocker' || f.severity === 'major')).map((f) => f.file!)), [reports]);
   const pending = handoffs.filter((h) => PENDING.includes(h.state));
@@ -339,17 +343,32 @@ export function Universe({ project, onList }: { project: Project; onList(): void
       // Not what is merged already: that is no longer a change.
       changed: [...work.files.keys()].filter((f) => partHolds(c, f)).length,
       problems: findings.filter((f) => partHolds(c, f)).length,
-      people: presence.filter((p) => p.userId !== me && p.projectId === project.id && p.part !== null && partHolds(c, p.part)),
+      people: folks.filter((f) => partHolds(c, f.part)),
       arriving: pending.filter((h) => partHolds(c, h.toPart)).at(-1),
     };
   };
+
+  /** Teammates in this project, and in words where each is. */
+  const folks = presence.flatMap((p) => {
+    if (p.userId === me || p.projectId !== project.id || p.part === null || !level) return [];
+    const at = p.part === level.part.id ? 'here' : `at ${placeName(p.part)}`;
+    const how = p.look === 'code' ? ', looking at the code' : p.paneId && p.part === level.part.id ? ', at its terminal' : '';
+    return [{ userId: p.userId, name: p.name, color: p.color, part: p.part, says: `${p.name} is ${at}${how}` }];
+  });
+  /** Whoever isn't in one of the parts around: at this place, or on the way back to the Origin. */
+  const onTrail = new Map<string, Folk[]>();
+  for (const f of folks) {
+    if (level?.children.some((c) => partHolds(c, f.part))) continue;
+    const stop = !level || f.part === level.part.id || partHolds(level.part, f.part) ? (level?.part.id ?? '') : ([...level.trail].reverse().find((t) => t.id === '' || f.part === t.id || f.part.startsWith(`${t.id}/`) || f.part.startsWith(`${t.id}#`))?.id ?? '');
+    onTrail.set(stop, [...(onTrail.get(stop) ?? []), f]);
+  }
 
   /** On the picture, who is at work in an area stands next to its name. */
   const beside = (c: Part) => {
     const f = facts(c);
     const awake = [...(f.state === 'asleep' ? [] : [f.state]), ...f.inside.map((x) => x.state).filter((s) => s !== 'asleep')];
     const state = awake.includes('asking') ? 'asking' : awake.includes('working') ? 'working' : awake[0];
-    return state ? <StateMark state={state} /> : null;
+    return <><People people={f.people} />{state && <StateMark state={state} />}</>;
   };
 
   if (!level) {
@@ -374,7 +393,7 @@ export function Universe({ project, onList }: { project: Project; onList(): void
   return (
     <div className="universe">
       <div className="universe-bar">
-        <Trail level={level} siblings={siblings} asking={asking.filter((p) => p.id !== session?.id).length} onGo={go} onNextAsking={nextAsking} />
+        <Trail level={level} siblings={siblings} asking={asking.filter((p) => p.id !== session?.id).length} onGo={go} onNextAsking={nextAsking} people={onTrail} />
         <div className="segmented" role="radiogroup" aria-label="What to look at">
           <button role="radio" aria-checked={!asCode} onClick={() => setLook('terminals')} title="The agents (M)">Terminals</button>
           <button role="radio" aria-checked={asCode} onClick={() => setLook('code')} title="The code itself (M)">Code</button>
@@ -425,7 +444,7 @@ export function Universe({ project, onList }: { project: Project; onList(): void
               session={session}
               state={state}
               screen={session && screens[session.id]}
-              arriving={pending.filter((h) => h.toPart === level.part.id && h.state !== 'sending')}
+              arriving={pending.filter((h) => h.toPart === level.part.id && (h.state !== 'sending' || h.reason === 'typing'))}
               full={full}
               onFull={setFull}
               onHandOff={() => setHanding({ from: level.part.id, to: null })}

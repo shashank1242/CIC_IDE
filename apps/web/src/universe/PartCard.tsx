@@ -39,6 +39,25 @@ export function Listing({ part }: { part: Part }) {
   );
 }
 
+/** A teammate, as a dot in their colour, and where exactly they are. */
+export interface Folk {
+  userId: string;
+  name: string;
+  color: string;
+  says: string;
+}
+
+/** Teammates at a place. Hovering a dot, or a screen reader, says where they are. */
+export function People({ people }: { people: Folk[] }) {
+  if (people.length === 0) return null;
+  return (
+    <span className="people">
+      {people.slice(0, 3).map((p) => <i key={p.userId} role="img" aria-label={p.says} title={p.says} style={{ background: p.color }} />)}
+      {people.length > 3 && <span className="meta" title={people.slice(3).map((p) => p.says).join('\n')}>+{people.length - 3}</span>}
+    </span>
+  );
+}
+
 export function StateMark({ state }: { state: AgentState }) {
   return <span className={`mark ${state}`}><i aria-hidden="true" />{STATE_WORD[state]}</span>;
 }
@@ -51,7 +70,7 @@ interface Props {
   inside: { pane: Pane; state: AgentState }[];
   changed: number;
   problems: number;
-  people: { name: string; color: string }[];
+  people: Folk[];
   arriving: Handoff | undefined;
   /** Other parts its code is linked to. */
   links: string[];
@@ -79,7 +98,7 @@ export const PartCard = memo(function PartCard({ part, state, screen, inside, ch
     changed > 0 && { text: `${count(changed, 'file')} changed`, tone: '' },
   ].filter((x) => x !== false && x !== undefined);
   // Everything the card shows with colours, dots and lines, in words.
-  const more = [people.length > 0 && `${people.map((p) => p.name).join(' and ')} ${people.length === 1 ? 'is' : 'are'} here.`, links.length > 0 && `Linked to ${links.slice(0, 4).join(', ')}${links.length > 4 ? ` and ${links.length - 4} more` : ''}.`].filter(Boolean).join(' ');
+  const more = [people.length > 0 && `${people.map((p) => p.says).join('. ')}.`, links.length > 0 && `Linked to ${links.slice(0, 4).join(', ')}${links.length > 4 ? ` and ${links.length - 4} more` : ''}.`].filter(Boolean).join(' ');
   if (state === 'asleep') {
     // Findings are told by the work they are about.
     const said = notes.filter((n) => n.tone !== 'bad' || arriving);
@@ -90,7 +109,7 @@ export const PartCard = memo(function PartCard({ part, state, screen, inside, ch
         <header>
           <Icon name={KIND_ICON[part.kind]} size={14} />
           <button className="node-open" onClick={onOpen} aria-label={[`${part.label}: asleep`, word ?? said[0]?.text].filter(Boolean).join(', ')} aria-description={more || undefined}><span className="clip">{part.label}</span></button>
-          {people.length > 0 && <span className="people">{people.slice(0, 3).map((p) => <i key={p.name} title={`${p.name} is here`} style={{ background: p.color }} />)}</span>}
+          <People people={people} />
           {at !== undefined && <span className={`age ${news ? 'news' : ''}`}>{news && <b>new</b>} {ago(at, now)}</span>}
         </header>
         <div className="node-body">
@@ -108,7 +127,7 @@ export const PartCard = memo(function PartCard({ part, state, screen, inside, ch
       <header>
         <Icon name={KIND_ICON[part.kind]} size={14} />
         <button className="node-open" onClick={onOpen} aria-label={[`${part.label}: ${STATE_WORD[state]}`, ...(notes.length ? notes.map((n) => n.text) : [sizeOf(part)])].join(', ')} aria-description={more || undefined}><span className="clip">{part.label}</span></button>
-        {people.length > 0 && <span className="people">{people.slice(0, 3).map((p) => <i key={p.name} title={`${p.name} is here`} style={{ background: p.color }} />)}</span>}
+        <People people={people} />
         <StateMark state={state} />
       </header>
       <div className="node-body">{lines.length ? <Picture lines={lines} /> : (code ?? <Listing part={part} />)}</div>
@@ -123,7 +142,7 @@ export const PartCard = memo(function PartCard({ part, state, screen, inside, ch
 /** Why something handed over has not arrived, in a few words. */
 export function waitingWord(h: Handoff): string {
   if (h.state === 'writing') return 'putting it into words';
-  if (h.state === 'sending') return 'arriving';
+  if (h.state === 'sending') return h.reason === 'typing' ? 'waits until nobody types there' : 'arriving';
   if (h.state === 'failed') return 'did not arrive';
   if (h.state === 'queued') return h.reason === 'limit' ? 'waiting for a free place' : h.reason === 'busy' ? 'waiting its turn' : h.reason === 'asleep' ? 'read when it wakes' : 'on its way';
   return h.state === 'cancelled' ? 'cancelled' : 'delivered';

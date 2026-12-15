@@ -32,6 +32,8 @@ export async function follow(p: Presence): Promise<void> {
   if (p.part !== null && p.page === 'universe') {
     // A place can have several terminals: the one they are looking at.
     if (p.paneId) useAgents.setState({ activePane: p.paneId });
+    // And see it the way they do: as terminals, or as the code.
+    if (p.look) app.setLook(p.look);
     app.goTo(p.part);
   }
 }

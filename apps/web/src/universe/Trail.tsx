@@ -1,5 +1,6 @@
 import type { PartLevel } from '@cic/protocol';
 import { Icon } from '../ui/Icon';
+import { People, type Folk } from './PartCard';
 
 interface Props {
   level: PartLevel;
@@ -8,6 +9,8 @@ interface Props {
   /** Agents that are asking something, anywhere. */
   asking: number;
   onGo(part: string): void;
+  /** Teammates by the stop they are at, or nearest to ('' the Origin; this place by its own id). */
+  people?: Map<string, Folk[]>;
   onNextAsking(): void;
 }
 
@@ -15,7 +18,7 @@ interface Props {
  * The way through the project: a line from the Origin to where you are. Every stop is a terminal you
  * can go back to, and the arrows step to the next one on the same level without going up first.
  */
-export function Trail({ level, siblings, asking, onGo, onNextAsking }: Props) {
+export function Trail({ level, siblings, asking, onGo, onNextAsking, people }: Props) {
   const at = siblings.findIndex((s) => s.id === level.part.id);
   const step = (by: number) => siblings[(at + by + siblings.length) % siblings.length]!;
   const depth = level.trail.length;
@@ -27,11 +30,13 @@ export function Trail({ level, siblings, asking, onGo, onNextAsking }: Props) {
             <button className="stop" onClick={() => onGo(t.id)} title={i === depth - 1 ? `Back to ${t.label} (Esc)` : `Back to ${t.label}`}>
               <i aria-hidden="true" /><span className="clip">{t.label}</span>
             </button>
+            <People people={people?.get(t.id) ?? []} />
           </li>
         ))}
         {/* Remade for each place, so the light runs up to it every time you arrive. */}
         <li key={`here:${level.part.id}`} className="here" aria-current="location">
           <span className="stop"><i aria-hidden="true" /><span className="clip">{level.part.label}</span></span>
+          <People people={people?.get(level.part.id) ?? []} />
         </li>
       </ol>
       {at >= 0 && siblings.length > 1 && (

@@ -7,6 +7,7 @@ import { setMotion, useMotion } from '../lib/motion';
 import { signOut } from '../lib/session';
 import { Icon } from '../ui/Icon';
 import { incompleteCheck } from './checkRows';
+import { useTeam } from '../team/store';
 
 const SOURCE_TEXT: Record<ChecksConfig['source'], string> = {
   repo: 'These come from cic.config.json in the repository. Edit that file to change them.',
@@ -210,6 +211,8 @@ function GitHubSettings() {
   const [provider, setProvider] = useState<GitProvider | null>(null);
   const [token, setToken] = useState('');
   const fail = (e: unknown) => useApp.getState().setError(message(e));
+  // The credentials are the owner's.
+  const member = useTeam((s) => s.me?.role === 'member');
   useEffect(() => {
     connection.request('git.provider', {}).then(setProvider, fail);
   }, []);
@@ -217,15 +220,16 @@ function GitHubSettings() {
   return (
     <section>
       <h2>GitHub</h2>
+      {member && <p className="hint">Only the owner of this CIC can change how pull requests are opened.</p>}
       <label className="field">
         <span className="label">Open pull requests with</span>
-        <select className="input" value={provider.kind} onChange={(e) => connection.request('git.setProvider', { kind: e.target.value as GitProvider['kind'] }).then(setProvider, fail)}>
+        <select className="input" value={provider.kind} disabled={member} onChange={(e) => connection.request('git.setProvider', { kind: e.target.value as GitProvider['kind'] }).then(setProvider, fail)}>
           <option value="gh">GitHub CLI (recommended)</option>
           <option value="api">A GitHub token</option>
         </select>
       </label>
       <p className="row small"><Icon name={provider.ready ? 'check' : 'alert'} className={provider.ready ? 'ok' : 'warn-text'} />{provider.detail}</p>
-      {provider.kind === 'api' && (
+      {provider.kind === 'api' && !member && (
         <>
           <div className="row">
             <input

@@ -3,18 +3,27 @@ import type { MethodResult, Project } from '@cic/protocol';
 import { connection, message, useApp } from '../store';
 import { Dialog } from '../ui/Dialog';
 import { Icon } from '../ui/Icon';
+import { useTeam } from '../team/store';
 
 type TrustInfo = MethodResult<'projects.trustInfo'>;
 
 export function TrustBanner({ project }: { project: Project }) {
   const [open, setOpen] = useState(false);
+  // What runs on this computer is for its owner to decide.
+  const member = useTeam((s) => s.me?.role === 'member');
   if (project.trusted) return null;
   return (
     <>
       <div className="notice flat" role="status">
         <Icon name="lock" />
-        <span className="grow"><b>Read only.</b> CIC reads this project but runs nothing in it. Agents and checks need your trust.</span>
-        <button className="btn small" onClick={() => setOpen(true)}>Review and trust…</button>
+        {member ? (
+          <span className="grow"><b>Read only.</b> CIC reads this project but runs nothing in it. Agents and checks start once the owner of this CIC trusts it.</span>
+        ) : (
+          <>
+            <span className="grow"><b>Read only.</b> CIC reads this project but runs nothing in it. Agents and checks need your trust.</span>
+            <button className="btn small" onClick={() => setOpen(true)}>Review and trust…</button>
+          </>
+        )}
       </div>
       {open && <TrustDialog project={project} onClose={() => setOpen(false)} />}
     </>
