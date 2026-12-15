@@ -69,6 +69,14 @@ describe('handing work between parts', () => {
     expect([a.paneId, b.paneId]).toEqual([pane.id, pane.id]);
   }, 30_000);
 
+  it('reminds the Origin, with every job, to hand the pieces to the parts', async () => {
+    const h = await send({ toPart: '', work: 'Make the whole thing faster' });
+    await reaches(h.id, 'delivered');
+    expect(await told('Make the whole thing faster')).toContain("As the Origin: if this changes more than one or two files, don't edit them yourself.");
+    await w.ok('tasks.update', { id: h.taskId, status: 'cancelled' });
+    await w.ok('panes.close', { paneId: (await at(''))!.id });
+  }, 30_000);
+
   it('lets an agent hand work to another part, and brings the result back', async () => {
     const server = (await at('server'))!;
     const h: Handoff = (await asAgent(server, 'agent.handoff', { to: 'web', title: 'Show the health', context: 'The route is /health and answers {ok}.' })) as Handoff;

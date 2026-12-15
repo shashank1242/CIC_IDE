@@ -513,7 +513,13 @@ export class Handoffs {
     if (h.kind === 'work') {
       // Claude is told at start what it looks after; the others read it here.
       if (to.agent !== 'claude') out.push(duty(to.part));
-      if (tools) {
+      // What the work says outweighs what an agent was told at start: the Origin did every job itself while this said "call cic_intent before editing".
+      if (tools && to.part === '') {
+        out.push(
+          `As the Origin: if this changes more than one or two files, don't edit them yourself. Find the parts with cic_parts, settle what the pieces share, and hand each piece to its part with cic_handoff (startFrom for changes one needs from another). ` +
+            `Call cic_task_complete with task id ${h.taskId} when the whole job is done: your own changes, if any, and a summary of what came back.`,
+        );
+      } else if (tools) {
         out.push(
           `Use the cic tools for context (cic_snippet, cic_neighbors, cic_impact). Call cic_intent before editing, cic_claim for snippets you change, ` +
             `and cic_task_complete with task id ${h.taskId} when done.${h.fromPart === null ? '' : ` Your summary goes back to ${from}.`}`,
