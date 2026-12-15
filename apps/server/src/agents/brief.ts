@@ -74,13 +74,17 @@ export class Briefs {
     const unix = (s: string) => s.replace(/\r\n/g, '\n');
     const code = this.d.index.wholeFile(project.id, file);
     for (const proof of await this.d.proofs(project.id)) {
-      const pane = proof.files.some((f) => f.file === file) ? this.d.agents.pane(proof.paneId) : null;
+      const change = proof.files.find((f) => f.file === file);
+      const pane = change ? this.d.agents.pane(proof.paneId) : null;
       if (!pane) continue;
+      // Deleted there: all of it changed. Unreadable for another reason: nothing can be said.
       let text = '';
-      try {
-        text = unix(fs.readFileSync(insideProject(pane.cwd, file), 'utf8'));
-      } catch {
-        // Deleted there: all of it changed.
+      if (change!.status !== 'deleted') {
+        try {
+          text = unix(fs.readFileSync(insideProject(pane.cwd, file), 'utf8'));
+        } catch {
+          continue;
+        }
       }
       for (const s of code) if (!text.includes(unix(s.code))) (out[s.id] ??= []).push(pane.id);
     }
