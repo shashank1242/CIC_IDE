@@ -292,6 +292,8 @@ button.stop:hover > i, li[data-drop] .stop > i { border-color: var(--text); back
 /* The whole card opens its part: the picture lets the click through */
 .code-thumb { pointer-events: none; }
 .code-map > canvas { cursor: crosshair; touch-action: manipulation; }
+.code-map.lit > canvas:not(.shine) { opacity: 0.4; }
+.code-map > .shine { pointer-events: none; z-index: 1; animation-duration: 0.16s; }
 .area { position: absolute; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-3); transition: border-color 0.15s var(--ease), background-color 0.15s var(--ease); }
 .area[data-drop] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, var(--panel)); }
 .area:has(.node-open:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }

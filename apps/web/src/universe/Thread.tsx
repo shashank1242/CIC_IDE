@@ -1,11 +1,12 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import { ago, changeWords, cut, isOpen, needsPerson, notesOf, partFile, partHolds, standWord, type PartAbout, type PartLevel, type Project, type Strand } from '@cic/protocol';
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { ago, changeWords, cut, isOpen, needsPerson, notesOf, partFile, partHolds, standWord, type Careful, type PartAbout, type PartLevel, type Piece, type Project, type Strand } from '@cic/protocol';
 import { connection, message, useApp } from '../store';
 import { useAgents } from '../agents/store';
 import { creatorName, useTeam } from '../team/store';
 import { isNews, seePart, useVisit } from '../lib/away';
 import { moment, useNow } from '../lib/clock';
 import { Knot } from './CardWords';
+import type { Lit } from './CodeMap';
 import { Fit } from '../ui/Fit';
 import { partName } from './HandoffDialog';
 import { count, sizeOf } from './PartCard';
@@ -19,13 +20,26 @@ interface Props {
   /** The work of this part and those inside it, then what others are changing here. */
   strands: Strand[];
   about: PartAbout | null;
+  /** Light up the lines that the words pointed at are about; null: none. */
+  onLight?(lit: Lit[] | null): void;
 }
+
+const Light = createContext<(lit: Lit[] | null) => void>(() => undefined);
+/** Pointing at, or moving the keyboard to, these words lights their lines in the picture. */
+function useLight(spots: Lit[]) {
+  const light = useContext(Light);
+  const on = () => spots.length && light(spots);
+  const off = () => light(null);
+  return { onPointerEnter: on, onPointerLeave: off, onFocus: on, onBlur: off };
+}
+/** The lines an agent changed. */
+const changed = (s: Strand): Lit[] => (s.proof?.files ?? []).flatMap((f) => (f.lines.length ? f.lines.map(([from, to]) => ({ file: f.file, from, to })) : [{ file: f.file, from: 0, to: 1e6 }])).slice(0, 60);
 
 /**
  * What a sleeping terminal tells someone who comes back: what the part is for, the open ends (the first
  * is the thread to pick up), then what is done, with a line where they left.
  */
-export function Thread({ project, level, strands, about }: Props) {
+export function Thread({ project, level, strands, about, onLight }: Props) {
   const { part } = level;
   const origin = part.kind === 'origin';
   const now = useNow();
@@ -53,6 +67,7 @@ export function Thread({ project, level, strands, about }: Props) {
   const words = about ? wordsOf(part, about.here) : '';
 
   return (
+    <Light.Provider value={onLight ?? (() => undefined)}>
     <div className="thread" role="group" aria-label={`What is going on in ${origin ? 'the project' : part.label}`}>
       {origin && <Headline open={open} />}
       <p className="for">{cut(words, origin || open.length > 2 ? 190 : 260)}</p>
@@ -88,6 +103,7 @@ export function Thread({ project, level, strands, about }: Props) {
       <Notes project={project} level={level} strands={strands} />
       <Expert about={about} />
     </div>
+    </Light.Provider>
   );
 }
 
@@ -144,14 +160,13 @@ function Notes({ project, level, strands }: { project: Project; level: PartLevel
   const shown = more ? notes : notes.slice(0, 2);
   return (
     <section className="known" aria-label="Worth knowing">
-      <h3 className="meta row">Worth knowing<span className="grow" />{!writing && <button className="link" onClick={() => setWriting({ part: part.id, text: '' })}>Write a note</button>}</h3>
+      <h3 className="meta row" title="What agents find out when they finish a task is kept here, and so is what you write.">{notes.length ? 'Worth knowing' : 'No notes here yet'}<span className="grow" />{!writing && <button className="link" onClick={() => setWriting({ part: part.id, text: '' })}>Write a note</button>}</h3>
       {writing && (
         <form className="note-form" onSubmit={(e) => (e.preventDefault(), void save())}>
           <textarea className="input" rows={3} maxLength={4000} aria-label="The note" value={writing.text} onChange={(e) => setWriting({ ...writing, text: e.target.value })} data-autofocus />
           <div className="row"><button className="btn small" disabled={!writing.text.trim()}>Keep it</button><button type="button" className="btn ghost small" onClick={() => setWriting(null)}>Cancel</button></div>
         </form>
       )}
-      {!notes.length && !writing && <p className="meta">What agents find out when they finish a task is kept here, and so is what you write.</p>}
       {shown.map((n) => (
         <div key={n.id} className="note">
           <p>{cut(n.text, more ? 2000 : 320)}</p>
@@ -170,34 +185,43 @@ function Notes({ project, level, strands }: { project: Project; level: PartLevel
 /** What someone who looks after this part knows without reading all of it: its warnings, and what others use of it. */
 function Expert({ about }: { about: PartAbout | null }) {
   if (!about || (!about.careful.length && !about.pieces.length)) return null;
-  const base = (f: string) => f.slice(f.lastIndexOf('/') + 1);
   return (
     <>
       {about.careful.length > 0 && (
         <section className="known" aria-label="What its code warns about">
           <h3 className="meta">Careful</h3>
-          {about.careful.map((c) => (
-            <p key={`${c.file}:${c.from}`}>
-              “{cut(c.text, 220)}” <span className="meta">In the code of {c.name ?? base(c.file)}, <To part={c.file}>{base(c.file)}:{c.from + 1}</To></span>
-            </p>
-          ))}
+          {about.careful.map((c) => <Warning key={`${c.file}:${c.from}`} c={c} />)}
         </section>
       )}
       {about.pieces.length > 0 && (
         <section className="known" aria-label="Used most in here">
           <h3 className="meta">Used most in here</h3>
           <ul>
-            {about.pieces.map((p) => (
-              <li key={p.id}>
-                <To part={p.id}><span className="mono">{p.name}</span></To>
-                <Fit className="says one" text={p.says ?? ''} />
-                <span className="meta">{p.users}{p.more ? '+' : ''} {p.users === 1 && !p.more ? 'file' : 'files'}</span>
-              </li>
-            ))}
+            {about.pieces.map((p) => <Used key={p.id} p={p} />)}
           </ul>
         </section>
       )}
     </>
+  );
+}
+
+const base = (f: string) => f.slice(f.lastIndexOf('/') + 1);
+
+function Warning({ c }: { c: Careful }) {
+  return (
+    <p {...useLight([c])}>
+      “{cut(c.text, 220)}” <span className="meta">In the code of {c.name ?? base(c.file)}, <To part={c.file}>{base(c.file)}:{c.from + 1}</To></span>
+    </p>
+  );
+}
+
+function Used({ p }: { p: Piece }) {
+  return (
+    <li {...useLight([p])}>
+      <To part={p.id}><span className="mono">{p.name}</span></To>
+      <Fit className="says one" text={p.says ?? ''} />
+      <span className="meta">{p.users}{p.more ? '+' : ''} {p.users === 1 && !p.more ? 'file' : 'files'}</span>
+    </li>
   );
 }
 
@@ -210,9 +234,10 @@ function Ties({ label, ties }: { label: string; ties: PartAbout['uses'] | undefi
 function Open({ s, first, news, level, trusted, now }: { s: Strand; first: boolean; news: boolean; level: PartLevel; trusted: boolean; now: number }) {
   const here = level.part.id;
   // For the others a title will do, unless somebody objects.
+  const light = useLight(changed(s));
   const quote = s.said && (first || !s.title || s.stand === 'changes' || s.stand === 'lost') && cut(s.said, first ? 330 : 120);
   return (
-    <li className={`open ${needsPerson(s) ? 'needs' : ''} ${first ? 'first' : ''}`}>
+    <li className={`open ${needsPerson(s) ? 'needs' : ''} ${first ? 'first' : ''}`} {...light}>
       <Knot s={s} />
       <p className="stand"><b>{standWord(s)}</b><Where s={s} here={here} /></p>
       <Age at={s.at} now={now} news={news} />

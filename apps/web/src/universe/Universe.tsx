@@ -11,7 +11,7 @@ import { Guard } from '../ui/Guard';
 import { Icon } from '../ui/Icon';
 import { Center } from './Center';
 import { HandoffDialog, HandoffLog } from './HandoffDialog';
-import { CodeLegend, CodeMap, CodeThumb, type Picked } from './CodeMap';
+import { CodeLegend, CodeMap, CodeThumb, type Lit, type Picked } from './CodeMap';
 import { PartCard, StateMark } from './PartCard';
 import { usePicture, useProofs, useWork } from './picture';
 import { reaching, tipOf, useAbout, useStrands, within } from './strands';
@@ -80,6 +80,9 @@ export function Universe({ project, onList }: { project: Project; onList(): void
   useEffect(() => watchVisit(project.id), [project.id]);
   const [picked, setPicked] = useState<Picked | null>(null);
   useEffect(() => setPicked(null), [level?.part.id, look]);
+  // The lines that what you point at in the words is about.
+  const [lit, setLit] = useState<Lit[] | null>(null);
+  useEffect(() => setLit(null), [level?.part.id]);
   const [handing, setHanding] = useState<{ from: string; to: string | null } | null>(null);
   const [log, setLog] = useState(false);
   const [hover, setHover] = useState<string | null>(null);
@@ -425,9 +428,9 @@ export function Universe({ project, onList }: { project: Project; onList(): void
               onFull={setFull}
               onHandOff={() => setHanding({ from: level.part.id, to: null })}
               onGrab={(e) => grab(level.part.id, e)}
-              thread={<Thread project={project} level={level} strands={here} about={about} />}
+              thread={<Thread project={project} level={level} strands={here} about={about} onLight={setLit} />}
               open={here.find(isOpen)}
-              code={level.part.kind === 'snippet' || picture?.files.length === 0 ? undefined : !picture ? <div className="code-map" /> : <CodeMap projectId={project.id} part={level.part} picture={picture} regions={level.children} work={work} picked={picked} onPick={setPicked} onGo={go} />}
+              code={level.part.kind === 'snippet' || picture?.files.length === 0 ? undefined : !picture ? <div className="code-map" /> : <CodeMap projectId={project.id} part={level.part} picture={picture} regions={level.children} work={work} picked={picked} onPick={setPicked} onGo={go} lit={lit} />}
             />
           </Guard>
         </section>}
