@@ -172,6 +172,8 @@ export const PartAbout = z.object({
   /** What its comments warn about, and what the rest of the project uses most of it (after idle-c). */
   careful: z.array(Careful),
   pieces: z.array(Piece),
+  /** For the snippets on its level: how many other files use each (outermost ones only). */
+  usedIn: z.record(z.string(), z.number()),
 });
 export type PartAbout = z.infer<typeof PartAbout>;
 

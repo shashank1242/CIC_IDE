@@ -526,7 +526,7 @@ export class PartsService {
   }
 
   /** What the part's comments warn about, and what of it the project uses most. Reads the files: in the background. */
-  expert(project: { id: string; root: string }, tree: PartTree, part: Part): Promise<{ careful: Careful[]; pieces: Piece[] }> {
+  expert(project: { id: string; root: string }, tree: PartTree, part: Part, children: Part[] = []): Promise<{ careful: Careful[]; pieces: Piece[]; usedIn: Record<string, number> }> {
     const key = `${project.id}:${tree.version}:${part.id}`;
     let p = this.experts.get(key);
     if (!p) {
@@ -534,6 +534,7 @@ export class PartsService {
       p = this.workers.run('expert', {
         dbFile: this.store.file(), projectId: project.id, root: project.root, version: tree.version,
         files: s ? [s.file] : tree.filesIn(part.id).map((f) => f.path), snippet: s ? { file: s.file, from: s.startLine, to: s.endLine } : null,
+        count: children.flatMap((c) => (c.snippet ? [c.snippet.id] : [])),
       });
       p.catch(() => this.experts.delete(key));
       if (this.experts.size > 100) this.experts.clear();
@@ -542,7 +543,7 @@ export class PartsService {
     return p;
   }
 
-  private readonly experts = new Map<string, Promise<{ careful: Careful[]; pieces: Piece[] }>>();
+  private readonly experts = new Map<string, Promise<{ careful: Careful[]; pieces: Piece[]; usedIn: Record<string, number> }>>();
 
   /** What a snippet really uses, and what really uses it. Reads the files: in the background. */
   snippetTies(project: { id: string; root: string }, snippetId: string): Promise<{ uses: Tie[]; usedBy: Tie[] }> {

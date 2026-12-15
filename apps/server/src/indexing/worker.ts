@@ -31,7 +31,7 @@ export interface WorkerTasks {
   files: { input: DbInput; output: FileMap };
   picture: { input: PictureInput; output: DrawnFile[] };
   about: { input: AboutInput; output: (Words | null)[] };
-  expert: { input: ExpertInput; output: { careful: Careful[]; pieces: Piece[] } };
+  expert: { input: ExpertInput; output: { careful: Careful[]; pieces: Piece[]; usedIn: Record<string, number> } };
   ties: { input: TiesInput; output: { uses: { id: string; label: string }[]; usedBy: { id: string; label: string }[] } };
 }
 

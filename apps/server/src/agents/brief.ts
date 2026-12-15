@@ -38,7 +38,7 @@ export class Briefs {
     const [words, all, ties, expert] = await Promise.all([
       this.d.parts.wordsOn(project, tree, level), this.d.history.of(project),
       part.snippet ? this.d.parts.snippetTies(project, part.snippet.id) : tree.ties(part.id),
-      this.d.parts.expert(project, tree, part),
+      this.d.parts.expert(project, tree, part, level.children),
     ]);
     const shipped = new Set(this.d.agents.listTasks(project.id).filter((t) => t.status === 'shipped').map((t) => t.paneId));
     const agents = broughtIn(all, this.d.agents.listPanes(project.id).filter((p) => shipped.has(p.id)));
@@ -62,6 +62,7 @@ export class Briefs {
       ...ties,
       careful: expert.careful,
       pieces: expert.pieces,
+      usedIn: expert.usedIn,
     };
   }
 

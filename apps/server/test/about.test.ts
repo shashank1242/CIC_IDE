@@ -139,5 +139,11 @@ describe('what someone who looks after a part knows', () => {
     expect(codes).toMatchObject({ file: 'lib/codes.ts', users: 2, more: false, says: 'The codes the server sends.' });
     // three.ts imports another start: it doesn't count for this one.
     expect(a.pieces.find((p) => p.name === 'start' && p.file === 'lib/codes.ts')?.users).toBe(1);
+    // A file's snippets each say how many other files use them.
+    const file: PartAbout = await w.ok('parts.about', { projectId: w.projectId, part: 'lib/codes.ts' });
+    const level = await w.ok('parts.level', { projectId: w.projectId, part: 'lib/codes.ts' });
+    const codesId = level.children.find((c: { label: string }) => c.label === 'Codes').snippet.id;
+    expect(file.usedIn[codesId]).toBe(2);
+    expect(file.children.find((c) => c.part.endsWith(codesId))?.words).toBe('The codes the server sends. Keep stable: the UI switches on them.');
   });
 });

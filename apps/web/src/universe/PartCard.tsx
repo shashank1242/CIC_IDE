@@ -64,10 +64,12 @@ interface Props {
   tip: { strand: Strand; more: number; by?: string } | null;
   news: boolean;
   now: number;
+  /** A snippet: how many other files use it. */
+  used?: number | undefined;
 }
 
 /** One terminal around the one you are at. */
-export const PartCard = memo(function PartCard({ part, state, screen, inside, changed, problems, people, arriving, links, onOpen, onGrab, code, about, tip, news, now }: Props) {
+export const PartCard = memo(function PartCard({ part, state, screen, inside, changed, problems, people, arriving, links, onOpen, onGrab, code, about, tip, news, now, used }: Props) {
   const lines = screen && state !== 'asleep' ? gist(screen, 8) : [];
   const asking = inside.filter((x) => x.state === 'asking').length;
   const awake = inside.filter((x) => x.state !== 'asleep').length;
@@ -96,7 +98,9 @@ export const PartCard = memo(function PartCard({ part, state, screen, inside, ch
         <div className="node-body">
           {/* First whether it needs you, then what it is for (a snippet's code says that itself), then the code. */}
           {tip && (asking === 0 || !said.length) ? <CardTip strand={tip.strand} more={tip.more} word={word} news={news} by={tip.by} /> : said.length > 0 && <p className={`tip-word ${said[0]!.tone}`}>{said[0]!.text}</p>}
-          {part.kind !== 'snippet' && <Fit className={`what ${tip || said.length ? '' : 'roomy'}`} text={about ? wordsOf(part, about) : ''} />}
+          {part.kind !== 'snippet' ? <Fit className={`what ${tip || said.length ? '' : 'roomy'}`} text={about ? wordsOf(part, about) : ''} />
+            : about?.words && <Fit className="what" text={about.words} />}
+          {used !== undefined && used > 0 && <p className="meta used">Used in {used} {used === 1 ? 'other file' : 'other files'}</p>}
           {code ?? <Listing part={part} />}
         </div>
         <button className="port" tabIndex={-1} aria-hidden="true" title="Drag onto another terminal to hand something over" onPointerDown={onGrab} />

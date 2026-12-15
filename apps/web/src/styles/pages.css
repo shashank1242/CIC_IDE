@@ -270,6 +270,7 @@ button.stop:hover > i, li[data-drop] .stop > i { border-color: var(--text); back
 .age.news, .age b { color: var(--text); }
 .what { flex: none; max-height: 1lh; overflow: hidden; margin: 0 0 8px; font-size: var(--t-1); line-height: 1.4; color: var(--text-3); overflow-wrap: anywhere; text-wrap: wrap; min-height: 1lh; }
 .what.roomy { max-height: 2lh; }
+.node-body > .used { flex: none; margin: -4px 0 6px; }
 .tip { flex: none; padding: 0 0 5px; }
 .around.asleep .node-body { padding-bottom: 12px; }
 .around.asleep .node-body > :first-child { margin-top: -3px; }
