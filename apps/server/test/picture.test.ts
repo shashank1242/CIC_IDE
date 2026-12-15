@@ -80,5 +80,8 @@ describe('the code seen from far away', () => {
     await until(() => !w.server.panes.isLive(other.id));
     await until(() => { try { fs.rmSync(other.cwd, { recursive: true, force: true }); return true; } catch { return false; } });
     expect((await proofs()).map((x) => x.paneId)).toEqual([pane.id]);
+    // Its agents' folders are still there once trust is withdrawn, but git runs in none of them.
+    await w.ok('projects.setTrusted', { id: w.projectId, trusted: false });
+    expect(await proofs()).toEqual([]);
   }, 60_000);
 });
