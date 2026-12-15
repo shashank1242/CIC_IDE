@@ -55,10 +55,11 @@ describe('asking what a part is', () => {
   beforeAll(async () => {
     w = await world({
       'README.md': '# Shop\n\nSells things to people.\n\n```\ncore      prices and stock\n```\n',
-      'core/price.ts': "/** What a thing costs. */\nexport function price() {\n  const a = 1;\n  return a;\n}\n",
+      'core/price.ts': "/** What a thing costs. */\nexport function price() {\n  const a = 1;\n  return a;\n}\n\nexport function push(x: number) {\n  return x;\n}\n",
       'core/stock.ts': "// How many are left of everything.\n\nimport { price } from './price';\nexport const stock = () => price();\n",
       'web/package.json': '{ "name": "web", "description": "The page people see" }\n',
       'web/a.ts': "import { price } from '../core/price';\nexport const a = () => price();\n",
+      'web/d.ts': "import { price } from '../core/price';\nconst list: number[] = [];\nexport function d() { list.push(price()); }\n",
       'web/b.ts': 'export function price2() { return 1; }\nexport const b = 2;\n',
       'misc/x.ts': 'export const x = 1;\n',
       'misc/y.ts': 'export const y = 1;\n',
@@ -84,6 +85,13 @@ describe('asking what a part is', () => {
     const price = await about('core/price.ts');
     expect(price.usedBy.map((t) => t.id).sort()).toEqual(['core/stock.ts', 'web']);
     expect((await about('')).uses).toEqual([]);
+    // A snippet is used where its name is imported: list.push() in a file that imports price is no use of push.
+    const level = await w.ok('parts.level', { projectId: w.projectId, part: 'core/price.ts' });
+    const id = (label: string) => level.children.find((c: { label: string }) => c.label === label).id;
+    expect((await about(id('price'))).usedBy.map((t) => t.label).sort()).toEqual(['a', 'd', 'stock']);
+    const named = await w.ok('snippets.get', { projectId: w.projectId, id: id('push').split('#')[1] });
+    expect(named.incoming.map((l: { snippet: { file: string } }) => l.snippet.file)).toContain('web/d.ts');
+    expect((await about(id('push'))).usedBy).toEqual([]);
   });
 
   it('knows the last commits of each part, also right after a new one', async () => {

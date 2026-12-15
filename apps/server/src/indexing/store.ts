@@ -271,7 +271,9 @@ export class IndexStore {
       )
       .all(projectId) as { f: string; t: string; w: number; i: number }[];
     const link = (by: 'w' | 'i') => pairs.filter((r) => r[by] > 0).map((r): [number, number, number] => [at.get(r.f)!, at.get(r.t)!, Number(r[by])]);
-    return { files, links: link('w'), imports: link('i') };
+    // An import names a file; a link by name can be a coincidence. Together they are a use. Weighed by the names used.
+    const imports = pairs.filter((r) => r.i > 0 && r.w > r.i).map((r): [number, number, number] => [at.get(r.f)!, at.get(r.t)!, Number(r.w - r.i)]);
+    return { files, links: link('w'), imports };
   }
 
   /** The snippets of a file that aren't inside another one. */
@@ -294,6 +296,19 @@ export class IndexStore {
          JOIN snippets s ON s.project_id = ? AND s.id = u.dst`,
       )
       .all(projectId, projectId) as { file: string; start_line: number; end_line: number; n: number }[]).map((r) => ({ file: r.file, startLine: Number(r.start_line), endLine: Number(r.end_line), used: Number(r.n) }));
+  }
+
+  /** The files a file imports from. */
+  importsOf(projectId: string, file: string): string[] {
+    return (this.db
+      .prepare(
+        // CROSS JOIN: start from the file, not from every link of the project.
+        `SELECT DISTINCT b.file AS f FROM snippets a
+         CROSS JOIN edges e ON e.project_id = a.project_id AND e.src = a.id
+         CROSS JOIN snippets b ON b.project_id = e.project_id AND b.id = e.dst
+         WHERE a.project_id = ? AND a.file = ? AND e.kind = 'imports' AND b.file != a.file`,
+      )
+      .all(projectId, file) as { f: string }[]).map((r) => r.f);
   }
 
   /** Links between the snippets of one file. */

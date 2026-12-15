@@ -189,3 +189,87 @@ export function wordsFor(ask: Ask, root: string, store: Pick<IndexStore, 'wholeF
 }
 
 export const aboutAll = (store: Pick<IndexStore, 'wholeFile'>, { projectId, root, asks }: AboutInput): (Words | null)[] => asks.map((a) => wordsFor(a, root, store, projectId));
+
+// ---------------------------------------------------------------- what a snippet really uses (after idle-c's rule)
+
+/** What a file takes from others: names, and other files under a name of their own (`import * as x`). */
+export interface Imported {
+  names: Set<string>;
+  spaces: string[];
+}
+export function importedIn(text: string): Imported {
+  const names = new Set<string>();
+  const add = (list: string) => list.match(/[\w$]+/g)?.forEach((n) => names.add(n));
+  for (const m of text.matchAll(/\bimport\s+([^'"();]*?)\sfrom\s*['"]/g)) add(m[1]!);
+  for (const m of text.matchAll(/\{([^{}]*)\}\s*=\s*(?:await\s+import|require)\s*\(/g)) add(m[1]!);
+  for (const m of text.matchAll(/^\s*from\s+\S+\s+import\s+(\([^)]*\)|[^\n]*)/gm)) add(m[1]!);
+  const spaces = [
+    ...text.matchAll(/\*\s+as\s+([\w$]+)/g), ...text.matchAll(/\b(?:const|let|var)\s+([\w$]+)\s*=\s*(?:await\s+import|require)\s*\(/g),
+    ...text.matchAll(/^\s*import\s+(?:[\w.]+\s+as\s+)?(\w+)\s*$/gm),
+  ].map((m) => m[1]!);
+  return { names, spaces };
+}
+const escape = (s: string) => s.replace(/[$.*+?^{}()|[\]\\]/g, '\\$&');
+/** Does this text take the name from another file? `list.push()` is no use of a function called push. */
+export const takes = (text: string, { names, spaces }: Imported, name: string) =>
+  names.has(name) || spaces.some((s) => new RegExp(`(?<![\\w$.])${escape(s)}\\.${escape(name)}(?![\\w$])`).test(text));
+
+/** Files that mostly pass on what other files define. */
+const PASSES_ON = /(^|\/)(index|__init__|mod)\.[^/]+$/;
+/** In these languages a file has to import what it uses from another file; elsewhere an import of the file is all there is to go by. */
+const MUST_NAME = /\.([cm]?[jt]sx?|vue|svelte|py)$/;
+
+export interface TiesInput {
+  dbFile: string;
+  projectId: string;
+  root: string;
+  snippetId: string;
+}
+type Tie = { id: string; label: string };
+
+/**
+ * What one snippet uses and what uses it, told as a fact: the index matches calls by name, so a link only
+ * counts when the one file imports the other (directly or through an index file) and takes that very name.
+ */
+export function snippetTies(store: Pick<IndexStore, 'get' | 'importsOf'>, { projectId, root, snippetId }: TiesInput): { uses: Tie[]; usedBy: Tie[] } {
+  const me = store.get(projectId, snippetId);
+  if (!me) return { uses: [], usedBy: [] };
+  const texts = new Map<string, { text: string; imported: Imported }>();
+  const read = (file: string) => {
+    let t = texts.get(file);
+    if (!t) {
+      let text = '';
+      try {
+        text = fs.readFileSync(path.join(root, file), 'utf8');
+      } catch {
+        // gone: nothing to go by
+      }
+      texts.set(file, (t = { text, imported: importedIn(text) }));
+    }
+    return t;
+  };
+  const reach = (file: string) => {
+    const all = new Set(store.importsOf(projectId, file));
+    for (const t of [...all]) if (PASSES_ON.test(t)) for (const next of store.importsOf(projectId, t)) all.add(next);
+    return all;
+  };
+  const real = (user: string, owner: string, name: string) => {
+    if (!name || !reach(user).has(owner)) return false;
+    if (!MUST_NAME.test(user)) return true;
+    const t = read(user);
+    return takes(t.text, t.imported, name);
+  };
+  const ties = (links: typeof me.outgoing, out: boolean) => {
+    const sum = new Map<string, { tie: Tie; n: number }>();
+    for (const l of links) {
+      const s = l.snippet;
+      if (l.kind === 'contains' || l.kind === 'imports' || s.file === me.file) continue;
+      if (!(out ? real(me.file, s.file, s.name) : real(s.file, me.file, me.name))) continue;
+      const x = sum.get(s.id);
+      if (x) x.n += l.weight;
+      else sum.set(s.id, { tie: { id: `${s.file}#${s.id}`, label: s.name || base(s.file) }, n: l.weight });
+    }
+    return [...sum.values()].sort((a, b) => b.n - a.n).slice(0, 5).map((x) => x.tie);
+  };
+  return { uses: ties(me.outgoing, true), usedBy: ties(me.incoming, false) };
+}

@@ -28,7 +28,10 @@ export class Briefs {
     const tree = await this.d.parts.tree(project);
     const level = tree.level(wanted);
     const { part } = level;
-    const [words, all] = await Promise.all([this.d.parts.wordsOn(project, tree, level), this.d.history.of(project)]);
+    const [words, all, ties] = await Promise.all([
+      this.d.parts.wordsOn(project, tree, level), this.d.history.of(project),
+      part.snippet ? this.d.parts.snippetTies(project, part.snippet.id) : tree.ties(part.id),
+    ]);
     const shipped = new Set(this.d.agents.listTasks(project.id).filter((t) => t.status === 'shipped').map((t) => t.paneId));
     const agents = broughtIn(all, this.d.agents.listPanes(project.id).filter((p) => shipped.has(p.id)));
     const commits = all.filter((c) => c.parents.length < 2);
@@ -41,20 +44,8 @@ export class Briefs {
     const below = tree.touching(level.children, commits, 1, told);
     return {
       here: about(part.id, words[0], here), children: level.children.map((c, i) => about(c.id, words[i + 1], below[i]!)),
-      ...(part.snippet ? this.snippetTies(project.id, part.snippet.id) : tree.ties(part.id)),
+      ...ties,
     };
-  }
-
-  /** A snippet's links are known one by one, not only file by file. */
-  private snippetTies(projectId: string, id: string): Pick<PartAbout, 'uses' | 'usedBy'> {
-    const d = this.d.index.get(projectId, id);
-    const ties = (links: NonNullable<typeof d>['outgoing']) => {
-      const found = new Map<string, number>();
-      for (const l of links) if (l.kind !== 'contains' && l.snippet.id !== id) found.set(l.snippet.id, (found.get(l.snippet.id) ?? 0) + l.weight);
-      const of = new Map(links.map((l) => [l.snippet.id, l.snippet]));
-      return [...found].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([x]) => ({ id: `${of.get(x)!.file}#${x}`, label: of.get(x)!.name || base(of.get(x)!.file) }));
-    };
-    return { uses: ties(d?.outgoing ?? []), usedBy: ties(d?.incoming ?? []) };
   }
 
   private async strands(project: Project, part: Part): Promise<Strand[]> {

@@ -6,7 +6,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { parentPort } from 'node:worker_threads';
 import { resolveProject, type Edge } from '@cic/indexer';
-import { aboutAll, type AboutInput, type Words } from '../about.js';
+import { aboutAll, snippetTies, type AboutInput, type TiesInput, type Words } from '../about.js';
 import { overviewOf, type Overview } from '../graph.js';
 import type { FileMap } from '../parts.js';
 import { drawFiles, type DrawnFile, type PictureInput } from '../picture.js';
@@ -29,6 +29,7 @@ export interface WorkerTasks {
   files: { input: DbInput; output: FileMap };
   picture: { input: PictureInput; output: DrawnFile[] };
   about: { input: AboutInput; output: (Words | null)[] };
+  ties: { input: TiesInput; output: { uses: { id: string; label: string }[]; usedBy: { id: string; label: string }[] } };
 }
 
 /** Read with one consistent view of the database, and let go of the file afterwards. */
@@ -61,6 +62,7 @@ const run: { [K in keyof WorkerTasks]: (input: WorkerTasks[K]['input']) => Worke
   files: (input) => reading(input, (s) => s.fileMap(input.projectId)),
   picture: (input) => reading(input, (s) => drawFiles(s, input)),
   about: (input) => reading(input, (s) => aboutAll(s, input)),
+  ties: (input) => reading(input, (s) => snippetTies(s, input)),
 };
 
 parentPort?.on('message', ({ id, task, input }: { id: number; task: keyof WorkerTasks; input: never }) => {

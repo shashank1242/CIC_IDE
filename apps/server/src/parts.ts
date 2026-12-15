@@ -14,7 +14,7 @@ const TIES = 5;
 export interface FileMap {
   files: { path: string; snippets: number; lines: number }[];
   links: [from: number, to: number, weight: number][];
-  /** Only the links the code states itself, with an import. Calls and references are matched by name, and can be wrong. */
+  /** Files that import from another file and use a name from it. A link by name alone, or an import alone, can be a coincidence. */
   imports: [from: number, to: number, weight: number][];
 }
 
@@ -520,6 +520,11 @@ export class PartsService {
     this.pictures.set(key, p);
     if (this.pictures.size > 24) this.pictures.delete(this.pictures.keys().next().value!);
     return p;
+  }
+
+  /** What a snippet really uses, and what really uses it. Reads the files: in the background. */
+  snippetTies(project: { id: string; root: string }, snippetId: string): Promise<{ uses: Tie[]; usedBy: Tie[] }> {
+    return this.workers.run('ties', { dbFile: this.store.file(), projectId: project.id, root: project.root, snippetId });
   }
 
   private readonly words = new Map<string, Promise<(Words | null)[]>>();
