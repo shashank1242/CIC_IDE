@@ -23,7 +23,9 @@ export function useStrands(projectId: string, proofs: Proof[]): Strand[] {
 /** Which snippets of a file agents changed in their copies: snippet id to panes. Asked again when their changes move. */
 export function useEdited(projectId: string, file: string | null, proofs: Proof[]): Record<string, string[]> {
   const [known, set] = useState<{ file: string; edited: Record<string, string[]> } | null>(null);
-  const touched = file !== null && proofs.some((p) => p.files.some((f) => f.file === file));
+  // Asked again only when what agents changed in this very file moved, not on every refresh of all changes.
+  const here = file === null ? '' : JSON.stringify(proofs.flatMap((p) => p.files.filter((f) => f.file === file).map((f) => [p.paneId, f.status, f.lines])));
+  const touched = here !== '' && here !== '[]';
   useEffect(() => {
     if (!file || !touched) return;
     let cancelled = false;
@@ -31,7 +33,7 @@ export function useEdited(projectId: string, file: string | null, proofs: Proof[
     return () => {
       cancelled = true;
     };
-  }, [projectId, file, touched, proofs]);
+  }, [projectId, file, touched, here]);
   return touched && known?.file === file ? known.edited : {};
 }
 
