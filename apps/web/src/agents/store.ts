@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { Topics, type AgentMessage, type AgentProfile, type CheckRun, type Handoff, type Pane, type PaneActivity, type PaneNotice, type PaneScreen, type Report, type Task } from '@cic/protocol';
 import { connection, message, useApp } from '../store';
 import { RpcFailure } from '../lib/connection';
+import { cancelParams } from './cancel';
 
 interface AgentsState {
   projectId: string | null;
@@ -46,6 +47,8 @@ interface AgentsState {
   createTask(opts: { title: string; body?: string; snippetIds?: string[] }): Promise<Task | null>;
   /** `signature`: when approving from a review, the code that was on screen. */
   setTaskStatus(id: string, status: Task['status'], signature?: string | null): Promise<void>;
+  /** `reason`: why, as typed (blank: none). The server tells the task's running agent. Resolves to the cancelled task, or null when it failed. */
+  cancelTask(id: string, reason: string): Promise<Task | null>;
 }
 
 const fail = (err: unknown) => {
@@ -205,6 +208,15 @@ export const useAgents = create<AgentsState>((set, get) => ({
       set((s) => ({ tasks: upsert(s.tasks, task) }));
     } catch (err) {
       fail(err);
+    }
+  },
+  async cancelTask(id, reason) {
+    try {
+      const task = await connection.request('tasks.update', cancelParams(id, reason));
+      set((s) => ({ tasks: upsert(s.tasks, task) }));
+      return task;
+    } catch (err) {
+      return fail(err);
     }
   },
 }));

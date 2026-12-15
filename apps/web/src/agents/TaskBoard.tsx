@@ -1,12 +1,15 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { SnippetSummary, Task, TaskStatus } from '@cic/protocol';
 import { useApp } from '../store';
 import { useAgents } from './store';
 import { creatorName, useTeam } from '../team/store';
 import { displayName, useSnippets } from '../lib/universe';
+import { focusOn } from '../lib/focus';
+import { Dialog } from '../ui/Dialog';
 import { Icon, Ring, type RingState } from '../ui/Icon';
 import { Menu } from '../ui/Menu';
 import { TaskDialog } from './TaskDialog';
+import { cancelOutcome } from './cancel';
 import { Worked } from './Worked';
 import { usePartChoices } from './PartSelect';
 
@@ -35,6 +38,17 @@ export function TaskBoard({ projectId }: { projectId: string }) {
   const snippets = useSnippets(projectId, useMemo(() => [...new Set(tasks.flatMap((t) => t.snippetIds.slice(0, 6)))], [tasks]));
   const cancelled = byStatus.get('cancelled') ?? [];
   const choices = usePartChoices(projectId);
+  // Kept here, not on the card: the card moves to another column when its agent finishes, and the dialog must not go with it.
+  const [cancelling, setCancelling] = useState<string | null>(null);
+  const cancelTarget = cancelling ? tasks.find((t) => t.id === cancelling) : undefined;
+  // Once cancelled, its card is gone: focus goes to it among the cancelled ones, or else to the column it left.
+  const refocus = useRef<{ id: string; from: TaskStatus } | null>(null);
+  useLayoutEffect(() => {
+    const r = refocus.current;
+    if (!r || cancelling) return;
+    refocus.current = null;
+    focusOn(document.querySelector<HTMLElement>(`[data-home="task ${CSS.escape(r.id)}"]`) ?? document.querySelector<HTMLElement>(`.board-col[data-status="${r.from}"]`));
+  }, [cancelling]);
 
   return (
     <div className="board">
@@ -59,24 +73,64 @@ export function TaskBoard({ projectId }: { projectId: string }) {
           {[...COLUMNS, ...(showCancelled ? [{ status: 'cancelled' as const, label: 'Cancelled', hint: '' }] : [])].map((col) => {
             const list = byStatus.get(col.status) ?? [];
             return (
-              <section key={col.status} className={`board-col ${list.length ? '' : 'none'}`} aria-label={col.label}>
+              <section key={col.status} className={`board-col ${list.length ? '' : 'none'}`} data-status={col.status} aria-label={col.label}>
                 <header title={col.hint}>
                   <Ring state={TASK_RING[col.status]} size={14} />
                   <h2>{col.label}</h2>
                   {list.length > 0 && <span className="n">{list.length}</span>}
                 </header>
                 {list.length === 0 && <p className="meta">{col.hint}</p>}
-                {list.map((t) => <TaskCard key={t.id} task={t} snippets={snippets} choices={choices} trusted={trusted} />)}
+                {list.map((t) => <TaskCard key={t.id} task={t} snippets={snippets} choices={choices} trusted={trusted} onCancel={() => setCancelling(t.id)} />)}
               </section>
             );
           })}
         </div>
       )}
+      {cancelTarget && (
+        <CancelDialog
+          task={cancelTarget}
+          onClose={(done) => {
+            if (done) refocus.current = { id: cancelTarget.id, from: cancelTarget.status };
+            setCancelling(null);
+          }}
+        />
+      )}
     </div>
   );
 }
 
-function TaskCard({ task, snippets, choices, trusted }: { task: Task; snippets: Map<string, SnippetSummary | null>; choices: { id: string; label: string }[]; trusted: boolean }) {
+/** Ask why before cancelling (optional), and say whether an agent is working on it and will be told. */
+function CancelDialog({ task, onClose }: { task: Task; onClose: (cancelled: boolean) => void }) {
+  const panes = useAgents((s) => s.panes);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const outcome = useId();
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    const done = await useAgents.getState().cancelTask(task.id, reason);
+    setBusy(false);
+    if (done) onClose(true);
+  }
+  return (
+    <Dialog title={`Cancel T-${task.number}?`} onClose={() => onClose(false)} keepOnBackdrop>
+      <form onSubmit={submit}>
+        <label className="field">
+          <span className="label">Why? (optional)</span>
+          <textarea className="input" rows={3} maxLength={2000} data-autofocus value={reason} onChange={(e) => setReason(e.target.value)} aria-describedby={outcome} />
+        </label>
+        <p id={outcome}>{cancelOutcome(task, panes)}</p>
+        <div className="dialog-foot">
+          <button type="button" className="btn ghost" onClick={() => onClose(false)}>Keep it</button>
+          <button className="btn primary" disabled={busy}>{busy ? 'Cancelling…' : 'Cancel task'}</button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+function TaskCard({ task, snippets, choices, trusted, onCancel }: { task: Task; snippets: Map<string, SnippetSummary | null>; choices: { id: string; label: string }[]; trusted: boolean; onCancel: () => void }) {
   const panes = useAgents((s) => s.panes);
   const users = useTeam((s) => s.users);
   const me = useTeam((s) => s.me);
@@ -87,7 +141,7 @@ function TaskCard({ task, snippets, choices, trusted }: { task: Task; snippets: 
   const more = task.snippetIds.length - 6;
   const menu = [
     ...(['verifying', 'working', 'cancelled'].includes(task.status) ? [{ label: 'Put back in the queue', onSelect: () => void setTaskStatus(task.id, 'queued') }] : []),
-    ...(task.status !== 'cancelled' && task.status !== 'shipped' ? [{ label: 'Cancel task', onSelect: () => void setTaskStatus(task.id, 'cancelled') }] : []),
+    ...(task.status !== 'cancelled' && task.status !== 'shipped' ? [{ label: 'Cancel task…', onSelect: onCancel }] : []),
   ];
   return (
     <article className="task-card" tabIndex={-1} data-home={`task ${task.id}`} aria-label={`T-${task.number} ${task.title}`}>
@@ -109,6 +163,7 @@ function TaskCard({ task, snippets, choices, trusted }: { task: Task; snippets: 
       )}
       {task.intent && task.status === 'working' && <p className="task-note"><span className="muted">Doing now:</span> {task.intent}</p>}
       {task.summary && <p className="task-note"><span className="muted">Done:</span> {task.summary}</p>}
+      {task.cancelReason && <p className="task-note"><span className="muted">Cancelled:</span> {task.cancelReason}</p>}
       <div className="task-foot">
         <Worked task={task} />
         {pane && <button className="chip" onClick={() => show(pane.id)} title="Go to its terminal"><Icon name="terminal" size={12} /><span className="clip">{pane.title}</span></button>}
