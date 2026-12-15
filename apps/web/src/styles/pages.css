@@ -288,6 +288,7 @@ button.stop:hover > i, li[data-drop] .stop > i { border-color: var(--text); back
 .knot.stopped { border-right-color: transparent; rotate: 45deg; }
 .knot.waiting { border-style: dashed; }
 .knot:is(.working, .checking) { border: none; background: var(--accent); }
+.knot.touched { border-style: dotted; border-color: var(--text-3); }
 .knot.done { border: none; background: var(--text-3); width: 6px; height: 6px; margin: 0 1px; }
 /* The whole card opens its part: the picture lets the click through */
 .code-thumb { pointer-events: none; }

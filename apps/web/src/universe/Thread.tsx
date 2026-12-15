@@ -237,10 +237,13 @@ function Open({ s, first, news, level, trusted, now }: { s: Strand; first: boole
   // For the others a title will do, unless somebody objects.
   const light = useLight(changed(s));
   const quote = s.said && (first || !s.title || s.stand === 'changes' || s.stand === 'lost') && cut(s.said, first ? 330 : 120);
+  // Work of another part that changed code here: whose it is comes first, and it is not this part's to review.
+  const foreign = !s.parts.some((p) => partHolds(level.part, p));
+  const owner = partName(s.parts[0]!, '');
   return (
-    <li className={`open ${needsPerson(s) ? 'needs' : ''} ${first ? 'first' : ''}`} {...light}>
-      <Knot s={s} />
-      <p className="stand"><b>{standWord(s)}</b><Where s={s} here={here} /></p>
+    <li className={`open ${needsPerson(s) && !foreign ? 'needs' : ''} ${first ? 'first' : ''}`} {...light}>
+      <Knot s={s} by={foreign ? owner : undefined} />
+      <p className="stand">{foreign ? <>Changed here for <To part={s.parts[0]!}>{owner}</To>: {standWord(s).toLowerCase()}</> : <><b>{standWord(s)}</b><Where s={s} here={here} /></>}</p>
       <Age at={s.at} now={now} news={news} />
       <div className="told">
         {(s.title || s.proof) && <p><Work s={s} /></p>}

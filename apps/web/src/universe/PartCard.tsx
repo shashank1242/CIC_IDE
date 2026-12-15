@@ -61,7 +61,7 @@ interface Props {
   code?: ReactNode;
   about: About | undefined;
   /** Where the work here stands, if there is any to tell of. */
-  tip: { strand: Strand; more: number } | null;
+  tip: { strand: Strand; more: number; by?: string } | null;
   news: boolean;
   now: number;
 }
@@ -83,7 +83,7 @@ export const PartCard = memo(function PartCard({ part, state, screen, inside, ch
   if (state === 'asleep') {
     // Findings are told by the work they are about.
     const said = notes.filter((n) => n.tone !== 'bad' || arriving);
-    const word = tip && (arriving && arriving.taskId === tip.strand.task?.id ? waitingWord(arriving) : standWord(tip.strand));
+    const word = tip && (arriving && arriving.taskId === tip.strand.task?.id ? waitingWord(arriving) : tip.by ? `Changed for ${tip.by}` : standWord(tip.strand));
     const at = tip?.strand.at ?? about?.commits[0]?.at;
     return (
       <>
@@ -95,7 +95,7 @@ export const PartCard = memo(function PartCard({ part, state, screen, inside, ch
         </header>
         <div className="node-body">
           {/* First whether it needs you, then what it is for (a snippet's code says that itself), then the code. */}
-          {tip && (asking === 0 || !said.length) ? <CardTip strand={tip.strand} more={tip.more} word={word} news={news} /> : said.length > 0 && <p className={`tip-word ${said[0]!.tone}`}>{said[0]!.text}</p>}
+          {tip && (asking === 0 || !said.length) ? <CardTip strand={tip.strand} more={tip.more} word={word} news={news} by={tip.by} /> : said.length > 0 && <p className={`tip-word ${said[0]!.tone}`}>{said[0]!.text}</p>}
           {part.kind !== 'snippet' && <Fit className={`what ${tip || said.length ? '' : 'roomy'}`} text={about ? wordsOf(part, about) : ''} />}
           {code ?? <Listing part={part} />}
         </div>

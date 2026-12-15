@@ -10,7 +10,7 @@ import { setMotion, useMotion } from '../lib/motion';
 import { Guard } from '../ui/Guard';
 import { Icon } from '../ui/Icon';
 import { Center } from './Center';
-import { HandoffDialog, HandoffLog } from './HandoffDialog';
+import { HandoffDialog, HandoffLog, partName } from './HandoffDialog';
 import { CodeLegend, CodeMap, CodeThumb, type Lit, type Picked } from './CodeMap';
 import { PartCard, StateMark } from './PartCard';
 import { usePicture, useProofs, useWork } from './picture';
@@ -441,7 +441,9 @@ export function Universe({ project, onList }: { project: Project; onList(): void
         {!asCode && children.map((c, i) => {
           const f = facts(c);
           const changedIt = c.snippet ? strands.filter((s) => isOpen(s) && s.pane && edited[c.snippet!.id]?.includes(s.pane.id)) : [];
-          const tip = tipOf([...within(c, strands), ...changedIt], visit, now);
+          // Another part's work that changed code here says whose it is and what for, but waits for nobody here.
+          const others = [...new Set([...changedIt, ...reaching(c, strands)])];
+          const tip = tipOf(within(c, strands), visit, now) ?? (others[0] ? { strand: others[0], more: others.length - 1, by: partName(others[0].parts[0]!, '') } : null);
           const a = about?.children.find((x) => x.part === c.id);
           const latest = tip?.strand ?? (a?.commits[0] && { at: a.commits[0].at, parts: [c.id] });
           return (
