@@ -238,6 +238,8 @@ const MIGRATIONS: string[] = [
   // how long agents have worked on a task, and since when the clock runs now
   `ALTER TABLE tasks ADD COLUMN worked_ms INTEGER NOT NULL DEFAULT 0;
    ALTER TABLE tasks ADD COLUMN working_since INTEGER;`,
+  // why a person cancelled a task, if they said
+  `ALTER TABLE tasks ADD COLUMN cancel_reason TEXT;`,
 ];
 
 export type Db = DatabaseSync;

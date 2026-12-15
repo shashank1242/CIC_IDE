@@ -114,6 +114,11 @@ export class Handoffs {
     return (this.d.db.prepare('SELECT * FROM handoffs WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?').all(projectId, limit) as unknown as Row[]).map(toHandoff).reverse();
   }
 
+  /** The text giving this task to that agent is still on its way: the agent has not seen the task yet. */
+  sending(taskId: string, paneId: string): boolean {
+    return !!this.d.db.prepare("SELECT 1 FROM handoffs WHERE task_id = ? AND to_pane = ? AND kind = 'work' AND state = 'sending'").get(taskId, paneId);
+  }
+
   private find(id: string): Handoff | null {
     const r = this.d.db.prepare('SELECT * FROM handoffs WHERE id = ?').get(id) as Row | undefined;
     return r ? toHandoff(r) : null;

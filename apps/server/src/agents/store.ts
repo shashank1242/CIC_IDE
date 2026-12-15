@@ -13,7 +13,7 @@ interface TaskRow {
   id: string; project_id: string; number: number; title: string; body: string; snippet_ids: string;
   pane_id: string | null; status: string; intent: string | null; summary: string | null;
   created_by: string; created_at: number; updated_at: number; pr_url: string | null; approved_by: string | null; approved_signature: string | null;
-  worked_ms: number; working_since: number | null;
+  worked_ms: number; working_since: number | null; cancel_reason: string | null;
 }
 
 const toPane = (r: PaneRow): Pane => ({
@@ -28,7 +28,7 @@ const toTask = (r: TaskRow): Task => ({
   id: r.id, number: Number(r.number), projectId: r.project_id, title: r.title, body: r.body,
   snippetIds: JSON.parse(r.snippet_ids) as string[], paneId: r.pane_id, status: r.status as TaskStatus,
   intent: r.intent, summary: r.summary, prUrl: r.pr_url ?? null, approvedBy: r.approved_by ?? null, approvedSignature: r.approved_signature ?? null,
-  workedMs: Number(r.worked_ms), workingSince: r.working_since === null ? null : Number(r.working_since), createdBy: r.created_by, createdAt: Number(r.created_at), updatedAt: Number(r.updated_at),
+  workedMs: Number(r.worked_ms), workingSince: r.working_since === null ? null : Number(r.working_since), cancelReason: r.cancel_reason ?? null, createdBy: r.created_by, createdAt: Number(r.created_at), updatedAt: Number(r.updated_at),
 });
 
 /** Distinct pane colours on a dark background. */
@@ -143,7 +143,7 @@ export class AgentStore {
     const row = this.db.prepare('SELECT COALESCE(MAX(number), 0) + 1 AS n FROM tasks WHERE project_id = ?').get(t.projectId) as { n: number };
     const task: Task = {
       id: crypto.randomUUID(), number: Number(row.n), projectId: t.projectId, title: t.title, body: t.body,
-      snippetIds: t.snippetIds, paneId: null, status: 'queued', intent: null, summary: null, prUrl: null, approvedBy: null, approvedSignature: null, workedMs: 0, workingSince: null, createdBy: t.createdBy,
+      snippetIds: t.snippetIds, paneId: null, status: 'queued', intent: null, summary: null, prUrl: null, approvedBy: null, approvedSignature: null, workedMs: 0, workingSince: null, cancelReason: null, createdBy: t.createdBy,
       createdAt: this.now(), updatedAt: this.now(),
     };
     this.db
@@ -178,7 +178,7 @@ export class AgentStore {
     return r ? toTask(r) : null;
   }
 
-  updateTask(id: string, patch: Partial<Pick<Task, 'title' | 'body' | 'status' | 'paneId' | 'intent' | 'summary' | 'prUrl' | 'approvedBy' | 'approvedSignature'>>): Task {
+  updateTask(id: string, patch: Partial<Pick<Task, 'title' | 'body' | 'status' | 'paneId' | 'intent' | 'summary' | 'prUrl' | 'approvedBy' | 'approvedSignature' | 'cancelReason'>>): Task {
     const cur = this.requireTask(id);
     const next = { ...cur, ...patch, updatedAt: this.now() };
     // Moving a task back out of "approved" takes the approval with it.
@@ -186,6 +186,8 @@ export class AgentStore {
       next.approvedBy = null;
       next.approvedSignature = null;
     }
+    // Why it was cancelled only stays while it is cancelled (e.g. "Put back in the queue" forgets it).
+    if (next.status !== 'cancelled') next.cancelReason = null;
     // Its clock runs while it is being worked on by an agent that is awake.
     if (next.status === 'working' && next.paneId && this.pane(next.paneId)?.status === 'running') next.workingSince ??= next.updatedAt;
     else if (next.workingSince !== null) {
@@ -193,8 +195,8 @@ export class AgentStore {
       next.workingSince = null;
     }
     this.db
-      .prepare('UPDATE tasks SET title = ?, body = ?, status = ?, pane_id = ?, intent = ?, summary = ?, pr_url = ?, approved_by = ?, approved_signature = ?, worked_ms = ?, working_since = ?, updated_at = ? WHERE id = ?')
-      .run(next.title, next.body, next.status, next.paneId, next.intent, next.summary, next.prUrl, next.approvedBy, next.approvedSignature, next.workedMs, next.workingSince, next.updatedAt, id);
+      .prepare('UPDATE tasks SET title = ?, body = ?, status = ?, pane_id = ?, intent = ?, summary = ?, pr_url = ?, approved_by = ?, approved_signature = ?, worked_ms = ?, working_since = ?, cancel_reason = ?, updated_at = ? WHERE id = ?')
+      .run(next.title, next.body, next.status, next.paneId, next.intent, next.summary, next.prUrl, next.approvedBy, next.approvedSignature, next.workedMs, next.workingSince, next.cancelReason, next.updatedAt, id);
     return next;
   }
 
