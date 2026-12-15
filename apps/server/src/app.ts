@@ -210,7 +210,8 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
   });
   hub.onConnClosed((conn) => {
     coedit.leave(conn);
-    viewers.left(conn);
+    // A closed tab no longer holds a keyboard, even while the same person has CIC open elsewhere.
+    for (const { paneId, userId } of viewers.left(conn)) if (!viewers.watches(userId, paneId)) live.release(paneId, userId);
   });
   const handlers = {
     ...createHandlers({

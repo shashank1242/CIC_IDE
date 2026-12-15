@@ -199,7 +199,7 @@ function goToAddress() {
     if (projects.some((p) => p.id === at.projectId)) void openProject(at.projectId, at.page);
     return;
   }
-  useApp.setState({ page: at.page, ...(at.page === 'universe' ? { part: at.part } : {}) });
+  useApp.setState({ page: at.page, list: false, ...(at.page === 'universe' ? { part: at.part } : {}) });
   if (at.snippetId) useApp.getState().showSnippet(at.snippetId);
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { standWord, type Handoff, type Pane, type PaneScreen, type PartLevel, type Project, type Strand } from '@cic/protocol';
 import { useApp } from '../store';
 import { useAgents } from '../agents/store';
@@ -9,6 +9,7 @@ import { Icon } from '../ui/Icon';
 import { tabKeys } from '../ui/tabs';
 import { Menu, type MenuItem } from '../ui/Menu';
 import { Inspector } from './Inspector';
+import { useTeam } from '../team/store';
 import { Knot, gistOf } from './CardWords';
 import { KIND_ICON, Picture, StateMark, count, waitingWord } from './PartCard';
 import { TRAVEL_MS } from './flight';
@@ -39,6 +40,23 @@ export function Center({ project, level, sessions, session, state, screen, arriv
   const { part } = level;
   const profiles = useAgents((s) => s.profiles);
   const [starting, setStarting] = useState(false);
+  // What is being written to a sleeping agent. Kept here, so a teammate waking it meanwhile doesn't throw it away.
+  const [draft, setDraft] = useState('');
+  const [telling, setTelling] = useState(false);
+  const wrote = useRef(0);
+  /** The box to write to it has the keyboard (a box taken away says nothing of losing it). */
+  const writing = useRef(false);
+  async function tell(text: string) {
+    if (!text.trim() || telling) return;
+    setTelling(true);
+    // The first line is the task; the rest are details.
+    const [first = '', ...more] = text.trim().split('\n');
+    const h = await useAgents.getState().handOff({
+      from: null, to: part.id, work: first.slice(0, 200), note: [first.slice(200), ...more].join('\n').trim(), ...(part.snippet ? { snippetIds: [part.snippet.id] } : {}),
+    });
+    setTelling(false);
+    if (h) setDraft('');
+  }
   const snippet = part.snippet;
   const running = session?.status === 'running';
   // A snippet opens on its code, unless someone is at work there.
@@ -125,13 +143,13 @@ export function Center({ project, level, sessions, session, state, screen, arriv
         <>
           <div className="screen">
             {settled ? <TerminalView key={`${session.id}:${session.launches}`} paneId={session.id} name={part.kind === 'origin' ? 'Origin' : part.label} active running /> : screen && <Picture lines={screen.lines} />}
-            <PaneLockBar paneId={session.id} />
           </div>
           <PaneNoticeBar pane={session} />
+          {draft.trim() && !telling && <Unsent text={draft} onText={setDraft} onSend={() => void tell(draft)} focus={writing.current || Date.now() - wrote.current < 3000} />}
           <Doing pane={session} />
         </>
       ) : (
-        <Asleep project={project} level={level} session={session} agent={usual ? usual.label : null} onWake={() => void wake(part.id)} code={code} thread={thread} />
+        <Asleep project={project} level={level} session={session} agent={usual ? usual.label : null} onWake={() => void wake(part.id)} code={code} thread={thread} text={draft} onText={(t) => { wrote.current = Date.now(); setDraft(t); }} busy={telling} onTell={() => void tell(draft)} onWriting={(w) => (writing.current = w)} />
       )}
       {starting && <StartDialog part={part.id} where={part.kind === 'origin' ? 'the Origin' : part.label} onClose={() => setStarting(false)} />}
       {dialog}
@@ -147,7 +165,7 @@ function Arriving({ h }: { h: Handoff }) {
       <Icon name="handoff" />
       <span className="grow clip"><b>{h.title || 'Shared knowledge'}</b> <span className="muted">{h.state === 'failed' && h.reason ? h.reason : waitingWord(h)}</span></span>
       {(h.state === 'queued' || h.state === 'writing' || h.state === 'failed') && <button className="btn small" onClick={() => act('handoffs.now')}>{h.state === 'failed' ? 'Send again' : 'Send now'}</button>}
-      {h.state !== 'sending' && <button className="btn ghost small" onClick={() => act('handoffs.cancel')}>{h.state === 'failed' ? 'Dismiss' : 'Cancel'}</button>}
+      {(h.state !== 'sending' || h.reason === 'typing') && <button className="btn ghost small" onClick={() => act('handoffs.cancel')}>{h.state === 'failed' ? 'Dismiss' : 'Cancel'}</button>}
     </div>
   );
 }
@@ -158,6 +176,8 @@ function Doing({ pane }: { pane: Pane }) {
   const files = useAgents((s) => s.activity[pane.id]?.changedFiles.length ?? 0);
   return (
     <footer className="doing">
+      {/* Down here, not over the terminal: its bottom lines are the agent's input box. */}
+      <PaneLockBar paneId={pane.id} />
       {task ? <span className="clip" title={task.title}><span className="muted">T-{task.number}&nbsp;</span> {task.title}</span> : <span className="muted">No task</span>}
       {task && <Worked key={task.id} task={task} />}
       {pane.intent && <span className="clip muted" title={pane.intent}>{pane.intent}</span>}
@@ -170,24 +190,38 @@ function Doing({ pane }: { pane: Pane }) {
 }
 
 /** A terminal whose agent isn't running: what it looks after, and one line to put it to work. */
-function Asleep({ project, level, session, agent, onWake, code, thread }: { project: Project; level: PartLevel; session: Pane | undefined; agent: string | null; onWake: () => void; code?: ReactNode; thread?: ReactNode }) {
+/** Words written to an agent that a teammate woke up meanwhile: still there to send, or to drop. */
+function Unsent({ text, onText, onSend, focus }: { text: string; onText: (t: string) => void; onSend: () => void; focus: boolean }) {
+  const box = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const t = box.current;
+    if (!focus || !t) return;
+    t.focus();
+    t.setSelectionRange(t.value.length, t.value.length);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return (
+    <form className="pane-notice unsent" onSubmit={(e) => (e.preventDefault(), onSend())}>
+      <span className="label">It woke up while you were writing:</span>
+      <textarea ref={box} className="input grow" rows={1} aria-label="What you were writing to this agent" value={text} onChange={(e) => onText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) (e.preventDefault(), onSend());
+        }} />
+      <button className="btn primary small">Give it to the agent</button>
+      <button type="button" className="btn ghost small" onClick={() => onText('')}>Drop it</button>
+    </form>
+  );
+}
+
+function Asleep({ project, level, session, agent, onWake, code, thread, text, onText: setText, busy, onTell, onWriting }: { project: Project; level: PartLevel; session: Pane | undefined; agent: string | null; onWake: () => void; code?: ReactNode; thread?: ReactNode; text: string; onText: (t: string) => void; busy: boolean; onTell: () => void; onWriting: (w: boolean) => void }) {
   const { part } = level;
-  const [text, setText] = useState('');
-  const [busy, setBusy] = useState(false);
   const origin = part.kind === 'origin';
   const name = origin ? project.name : part.label;
+  const owner = useTeam((s) => s.me?.role !== 'member');
 
-  async function submit(e: FormEvent) {
+  function submit(e: FormEvent) {
     e.preventDefault();
-    if (!text.trim() || busy) return;
-    setBusy(true);
-    // The first line is the task; the rest are details.
-    const [first = '', ...more] = text.trim().split('\n');
-    const h = await useAgents.getState().handOff({
-      from: null, to: part.id, work: first.slice(0, 200), note: [first.slice(200), ...more].join('\n').trim(), ...(part.snippet ? { snippetIds: [part.snippet.id] } : {}),
-    });
-    setBusy(false);
-    if (h) setText('');
+    onTell();
   }
 
   return (
@@ -199,7 +233,7 @@ function Asleep({ project, level, session, agent, onWake, code, thread }: { proj
         {code}
       </div>
       {!project.trusted ? (
-        <p className="notice"><Icon name="lock" />Agents can run commands, so they only start in a project you trust. Use “Review and trust” above.</p>
+        <p className="notice"><Icon name="lock" />Agents can run commands, so they only start in a project {owner ? 'you trust. Use “Review and trust” above.' : 'the owner of this CIC trusts. Ask them to.'}</p>
       ) : !agent ? (
         <p className="notice warn"><Icon name="alert" />No agent was found on this computer. Install Claude Code or Codex, then reload this page.</p>
       ) : (
@@ -211,6 +245,8 @@ function Asleep({ project, level, session, agent, onWake, code, thread }: { proj
             placeholder={origin ? 'What do you want done?' : `What should change in ${name}?`}
             value={text}
             onChange={(e) => setText(e.target.value)}
+            onFocus={() => onWriting(true)}
+            onBlur={() => onWriting(false)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) void submit(e);
             }}

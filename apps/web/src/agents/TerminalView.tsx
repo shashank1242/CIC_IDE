@@ -11,6 +11,9 @@ import { isPassingBy, swallowQueries } from './quiet';
 import { readable, show } from './readout';
 
 const READOUT_LINES = 200;
+const FONT = 13;
+/** Smaller than this nobody reads it: the terminal is cut off instead. */
+const SMALLEST_FONT = 7;
 const READOUT_MS = 1000;
 
 /** Keys a phone's keyboard doesn't have, and agents can't do without. */
@@ -52,6 +55,7 @@ export function TerminalView({ paneId, name, active, running }: { paneId: string
   const readout = useRef<HTMLDivElement>(null);
   const term = useRef<Terminal | null>(null);
   const fit = useRef<FitAddon | null>(null);
+  const fitNow = useRef<() => void>(() => undefined);
   // Someone else holds this pane's keyboard: watch only (the server refuses input anyway).
   const lockedByOther = useTeam((s) => {
     const l = s.locks[paneId];
@@ -65,7 +69,7 @@ export function TerminalView({ paneId, name, active, running }: { paneId: string
     const t = new Terminal({
       // Agents draw boxes: the computer's own terminal fonts have those characters in the right width.
       fontFamily: "'JetBrains Mono', 'Cascadia Mono', 'Cascadia Code', 'SF Mono', Menlo, Consolas, monospace",
-      fontSize: 13,
+      fontSize: FONT,
       cursorBlink: true,
       scrollback: 10_000,
       allowProposedApi: false,
@@ -112,6 +116,45 @@ export function TerminalView({ paneId, name, active, running }: { paneId: string
       t.write(c.start >= written ? c.data : c.data.slice(written - c.start));
       written = end;
     };
+    // A terminal has one size for everybody who looks at it (see the daemon's Viewers): ours only counts while we type
+    // there or were first. Until then the picture is fitted into our window by drawing it smaller.
+    let size: { cols: number; rows: number } | null = null;
+    let told = '';
+    /** How many columns and rows fit here at the usual font size. */
+    const room = () => {
+      const was = t.options.fontSize;
+      if (was !== FONT) t.options.fontSize = FONT;
+      const d = f.proposeDimensions();
+      if (was !== FONT) t.options.fontSize = was;
+      return d && d.cols > 0 && d.rows > 0 ? { cols: Math.max(20, Math.min(500, d.cols)), rows: Math.max(5, Math.min(200, d.rows)) } : null;
+    };
+    const fitIn = () => {
+      if (!size || !host.current || host.current.offsetWidth === 0) return;
+      if (t.cols !== size.cols || t.rows !== size.rows) t.resize(size.cols, size.rows);
+      const r = room();
+      const scale = r ? Math.min(1, r.cols / size.cols, r.rows / size.rows) : 1;
+      const font = scale < 1 ? Math.max(SMALLEST_FONT, Math.floor(FONT * scale * 0.97 * 2) / 2) : FONT;
+      if (t.options.fontSize !== font) t.options.fontSize = font;
+    };
+    /** Tell the daemon how much room this tab has (again after a lost connection: it forgot). */
+    let resizeTimer: ReturnType<typeof setTimeout> | null = null;
+    const tell = (again = false) => {
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        const r = room();
+        const key = r ? `${r.cols}x${r.rows}` : '';
+        if (!r || (key === told && !again)) return;
+        told = key;
+        void connection.request('panes.resize', { paneId, ...r }).catch(() => (told = ''));
+      }, 120);
+    };
+    const offSize = connection.on(Topics.paneSize, (data) => {
+      const d = data as { paneId: string; cols: number; rows: number };
+      if (d.paneId !== paneId) return;
+      size = { cols: d.cols, rows: d.rows };
+      fitIn();
+    });
+
     const off = connection.on(Topics.paneOutput, (data) => {
       const d = data as { paneId: string; data: string; start: number };
       if (d.paneId !== paneId) return;
@@ -127,7 +170,10 @@ export function TerminalView({ paneId, name, active, running }: { paneId: string
       connection
         .request('panes.attach', { paneId })
         .then(
-          ({ buffer, end }) => {
+          ({ buffer, end, cols, rows }) => {
+            // What it printed was drawn for its size: replay it in that size.
+            size = { cols, rows };
+            fitIn();
             const start = end - buffer.length;
             if (written < 0 || end < written || start > written) {
               // First time, the pane started over, or we missed more than it still remembers: redraw it all.
@@ -151,7 +197,12 @@ export function TerminalView({ paneId, name, active, running }: { paneId: string
         });
     };
     attach();
-    const offStatus = connection.onStatus((st) => st === 'open' && attach());
+    tell(true);
+    const offStatus = connection.onStatus((st) => {
+      if (st !== 'open') return;
+      attach();
+      tell(true);
+    });
     const input = t.onData((data) => {
       if (lockedRef.current || isPassingBy(data)) return;
       void connection.request('panes.input', { paneId, data }).catch((err) => {
@@ -159,26 +210,28 @@ export function TerminalView({ paneId, name, active, running }: { paneId: string
         if (err instanceof RpcFailure && err.code === 'pane_in_use') void useTeam.getState().load().catch(() => undefined);
       });
     });
-    let resizeTimer: ReturnType<typeof setTimeout> | null = null;
-    const resize = t.onResize(({ cols, rows }) => {
-      if (resizeTimer) clearTimeout(resizeTimer);
-      resizeTimer = setTimeout(() => void connection.request('panes.resize', { paneId, cols, rows }).catch(() => undefined), 120);
-    });
     const observer = new ResizeObserver(() => {
-      if (host.current && host.current.offsetWidth > 0) {
-        try {
-          f.fit();
-        } catch {
-          // not laid out yet
-        }
+      if (!host.current || host.current.offsetWidth === 0) return;
+      try {
+        fitIn();
+        tell();
+      } catch {
+        // not laid out yet
       }
     });
     observer.observe(host.current);
+    fitNow.current = () => {
+      fitIn();
+      tell();
+    };
     return () => {
       off();
+      offSize();
       offStatus();
+      // Not looking any more: our window stops counting, and the keyboard is let go.
+      void connection.request('panes.detach', { paneId }).catch(() => undefined);
+      fitNow.current = () => undefined;
       input.dispose();
-      resize.dispose();
       read.dispose();
       if (reading) clearTimeout(reading);
       observer.disconnect();
@@ -201,7 +254,7 @@ export function TerminalView({ paneId, name, active, running }: { paneId: string
     if (!active) return;
     requestAnimationFrame(() => {
       try {
-        fit.current?.fit();
+        fitNow.current();
       } catch {
         // hidden
       }

@@ -114,7 +114,7 @@ export function HandoffLog({ open: first, onGo, onClose }: { open: string | null
                 <div className="row wrap">
                   <button className="btn small" onClick={() => onGo(h.toPart)}>Go to {partName(h.toPart, '')}</button>
                   {(h.state === 'queued' || h.state === 'writing' || h.state === 'failed') && <button className="btn small" onClick={() => void act('handoffs.now', h.id)}>{h.state === 'failed' ? 'Send again' : 'Send now'}</button>}
-                  {(h.state === 'queued' || h.state === 'writing') && <button className="btn ghost small" onClick={() => void act('handoffs.cancel', h.id)}>Cancel it</button>}
+                  {(h.state === 'queued' || h.state === 'writing' || (h.state === 'sending' && h.reason === 'typing')) && <button className="btn ghost small" onClick={() => void act('handoffs.cancel', h.id)}>Cancel it</button>}
                 </div>
               </div>
             </details>

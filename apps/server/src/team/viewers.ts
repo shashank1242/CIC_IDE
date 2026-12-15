@@ -40,16 +40,19 @@ export class Viewers {
     this.resize(paneId, v!.cols, v!.rows);
   }
 
-  /** A tab no longer shows this terminal (or any, when its connection closed). */
-  left(conn: string, paneId?: string): void {
+  /** A tab no longer shows this terminal (or any, when its connection closed). Returns what it showed, and whose it was. */
+  left(conn: string, paneId?: string): { paneId: string; userId: string }[] {
+    const gone: { paneId: string; userId: string }[] = [];
     for (const [id, here] of this.panes) {
       if (paneId !== undefined && id !== paneId) continue;
       const i = here.findIndex((x) => x.conn === conn);
       if (i === -1) continue;
+      gone.push({ paneId: id, userId: here[i]!.userId });
       here.splice(i, 1);
       if (here.length === 0) this.panes.delete(id);
       else if (i === 0) this.resize(id, here[0]!.cols, here[0]!.rows);
     }
+    return gone;
   }
 
   /** Does this person still have the terminal open in some tab? */

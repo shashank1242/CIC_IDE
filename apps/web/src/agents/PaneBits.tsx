@@ -25,7 +25,7 @@ export function useDiscard(pane: Pane | undefined) {
 const DELIVERY_TEXT = {
   starting: 'CIC has instructions for this agent and will send them once it has started.',
   question: 'This agent is asking you something. Answer it above; CIC sends its instructions afterwards.',
-  typing: 'CIC has instructions for this agent and will send them when you stop typing.',
+  typing: 'CIC has instructions for this agent and will send them when nobody is typing here.',
   unsure: "CIC has instructions for this agent but can't tell whether it is ready. Is its input box empty and waiting?",
 } as const;
 

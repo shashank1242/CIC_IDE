@@ -111,6 +111,8 @@ button.stop:hover > i, li[data-drop] .stop > i { border-color: var(--text); back
 .around:is(:hover, :focus-within) .node-open { color: var(--text); }
 .people { display: flex; gap: 3px; }
 .people i { width: 8px; height: 8px; border-radius: 50%; }
+.line li > .people { margin-left: 6px; }
+.area-name > .people { flex: none; }
 .port {
   position: absolute; z-index: 1; right: 4px; bottom: 4px; width: 28px; height: 28px; padding: 0; border: none; background: none; cursor: grab; touch-action: none; opacity: 0;
   transition: opacity 0.15s var(--ease);
@@ -376,8 +378,10 @@ button.stop:hover > i, li[data-drop] .stop > i { border-color: var(--text); back
 .agent-choice:has(:checked) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--panel)); }
 .agent-choice.missing { color: var(--text-3); border-style: dashed; cursor: not-allowed; background: none; }
 .agent-choice .tag { margin-left: auto; }
-.pane-lock { position: absolute; left: 8px; right: 8px; bottom: 8px; z-index: 3; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 10px; border-radius: var(--r-2); font-size: var(--t-2); background: var(--raised); border: 1px solid var(--line-2); box-shadow: var(--shadow); }
-.pane-lock.other { border-color: color-mix(in srgb, var(--warn) 60%, transparent); }
+.pane-lock { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: 8px; font-size: var(--t-2); color: var(--text); }
+.pane-lock.other > .icon { color: var(--warn); }
+.doing:has(.pane-lock) .leave, .doing:has(.pane-lock.other) > .clip { display: none; }
+.unsent textarea { min-height: 32px; resize: none; field-sizing: content; max-height: 30vh; }
 .pane-notice { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 12px; font-size: var(--t-2); border-top: 1px solid var(--line); color: var(--text-2); }
 .pane-notice.attention { background: color-mix(in srgb, var(--warn) 11%, var(--panel)); color: var(--text); }
 .pane-notice.attention > .icon { color: var(--warn); }
