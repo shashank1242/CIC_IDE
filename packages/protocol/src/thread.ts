@@ -166,13 +166,18 @@ export function cut(text: string, max: number): string {
 }
 
 /**
- * The notes worth reading about a part: those of it and of what is in it. A note an agent left when it
- * finished a task is left out while that task is still open, because the open end tells the same, and
- * while a reviewer wants changes to it.
+ * The notes worth reading about a part: those of it and of what is in it. What an agent said when it
+ * finished a task waits while that task is still open (the open end quotes it) unless a person corrected
+ * it, and is left out when the work was called off: what it claimed was not taken.
  */
-export function notesOf(part: { id: string; kind: Part['kind']; holds: string[] }, notes: Note[], strands: Strand[]): Note[] {
-  const open = new Set(strands.filter((s) => s.stand !== 'done' && s.task).map((s) => s.task!.id));
-  return notes.filter((n) => partHolds(part, n.part) && !(n.taskId && open.has(n.taskId)));
+export function notesOf(part: { id: string; kind: Part['kind']; holds: string[] }, notes: Note[], tasks: Pick<Task, 'id' | 'status'>[]): Note[] {
+  const status = new Map(tasks.map((t) => [t.id, t.status]));
+  return notes.filter((n) => {
+    if (!partHolds(part, n.part)) return false;
+    const s = n.taskId ? status.get(n.taskId) : undefined;
+    if (s === 'cancelled') return false;
+    return n.editedBy !== null || s === undefined || s === 'shipped';
+  });
 }
 
 const MINUTE = 60_000;

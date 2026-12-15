@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ago, changeWords, cut, quoted, isOpen, needsPerson, standWord, strandsOf, type Handoff, type Pane, type Proof, type Records, type Report, type Task } from '../src/index.js';
+import { ago, changeWords, cut, notesOf, quoted, type Note, isOpen, needsPerson, standWord, strandsOf, type Handoff, type Pane, type Proof, type Records, type Report, type Task } from '../src/index.js';
 
 const task = (number: number, t: Partial<Task>): Task => ({
   id: `t${number}`, number, projectId: 'p', title: `Task ${number}`, body: '', snippetIds: [], paneId: null, status: 'queued', intent: null, summary: null, prUrl: null,
@@ -123,5 +123,14 @@ describe('how long ago', () => {
     expect(ago(at(0, 10, 14), now)).toBe('5 months ago');
     // Past midnight, an hour ago is still an hour ago.
     expect(ago(at(5, 9, 23, 30), at(5, 10, 0, 45))).toBe('1 h ago');
+  });
+});
+
+describe('which notes are worth reading', () => {
+  const note = (id: string, n: Partial<Note>): Note => ({ id, projectId: 'p', part: 'web', text: id, by: 'a', editedBy: null, taskId: null, createdAt: 1, updatedAt: 1, ...n });
+  it('waits for open work unless a person corrected it, and drops work that was called off', () => {
+    const notes = [note('free', {}), note('open', { taskId: 't1' }), note('fixed', { taskId: 't2', editedBy: 'user:me' }), note('shipped', { taskId: 't3' }), note('off', { taskId: 't4' }), note('elsewhere', { part: 'server' })];
+    const tasks = [{ id: 't1', status: 'verifying' }, { id: 't2', status: 'working' }, { id: 't3', status: 'shipped' }, { id: 't4', status: 'cancelled' }] as Task[];
+    expect(notesOf({ id: 'web', kind: 'folder', holds: [] }, notes, tasks).map((n) => n.id)).toEqual(['free', 'fixed', 'shipped']);
   });
 });

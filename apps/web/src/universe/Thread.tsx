@@ -146,7 +146,8 @@ function Notes({ project, level, strands }: { project: Project; level: PartLevel
   const now = useNow();
   const [writing, setWriting] = useState<{ id?: string; part: string; text: string } | null>(null);
   const [more, setMore] = useState(false);
-  const notes = notesOf(part, all, strands);
+  const tasks = useAgents((s) => s.tasks);
+  const notes = notesOf(part, all, tasks);
   const who = (by: string) => {
     if (by === `user:${me?.id}`) return 'you';
     if (by.startsWith('user:')) return creatorName(by, users) ?? 'someone';

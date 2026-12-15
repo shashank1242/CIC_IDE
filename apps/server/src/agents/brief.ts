@@ -123,7 +123,7 @@ export class Briefs {
       ...a.here.commits.slice(0, 2).map((c) => `- ${c.by} committed "${c.title}", ${ago(c.at, now)}.`),
       a.uses.length > 0 && `- Its code uses: ${names(a.uses)}`,
       a.usedBy.length > 0 && `- Used by: ${names(a.usedBy)}`,
-      ...notesOf(part, this.d.notes.list(project.id), strands).slice(0, 4).map((n) => `- A note${n.part !== part.id ? ` from ${n.part ? partFile(n.part) : 'the Origin'}` : ''}, ${ago(n.updatedAt, now)}: "${cut(n.text, 360)}"`),
+      ...notesOf(part, this.d.notes.list(project.id), this.d.agents.listTasks(project.id)).slice(0, 4).map((n) => `- A note${n.part !== part.id ? ` from ${n.part ? partFile(n.part) : 'the Origin'}` : ''}, ${ago(n.updatedAt, now)}: "${cut(n.text, 360)}"`),
       ...a.careful.map((c) => `- Its code warns: "${cut(c.text, 220)}" (${c.file}:${c.from + 1})`),
     ].filter((l): l is string => Boolean(l));
     if (!lines.length) return '';
