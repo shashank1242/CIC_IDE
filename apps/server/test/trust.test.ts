@@ -112,6 +112,85 @@ describe('approval belongs to the exact code that was approved', () => {
   }, 60_000);
 });
 
+describe("whether a verifier's pass counts as approval", () => {
+  const config = () => w.ok('checks.config', { projectId: w.projectId });
+  const passCounts = async (verifierApproves: boolean) => {
+    const { checks, setup, timeoutSec, autoRun, autoVerifier } = await config();
+    return w.ok('checks.setConfig', { projectId: w.projectId, checks, setup, timeoutSec, autoRun, autoVerifier, verifierApproves });
+  };
+  const waits = async (paneId: string) => (await w.ok('ship.waiting', { projectId: w.projectId })).includes(paneId);
+  afterAll(() => passCounts(true));
+
+  it('does until someone turns it off, and other settings leave the choice alone', async () => {
+    expect((await config()).verifierApproves).toBe(true);
+    expect((await passCounts(false)).verifierApproves).toBe(false);
+    expect((await setChecks('npm run test')).verifierApproves).toBe(false);
+    expect((await passCounts(true)).verifierApproves).toBe(true);
+  });
+
+  it('keeps the gate closed until a person approves when it is off', async () => {
+    const j = await job('Only a person');
+    j.edit(`${ADD}# mine to approve\n`);
+    await check(j.pane.id);
+    await j.report('pass');
+    await j.report('pass', j.verifier('reviewer'));
+    expect(await gate(j.pane.id)).toMatchObject({ ok: true, needsApproval: false });
+
+    await passCounts(false);
+    const closed = await gate(j.pane.id);
+    expect(closed).toMatchObject({ ok: false, checks: 'verified', approved: false, approvedBy: null, needsApproval: true });
+    expect(closed.reasons).toEqual([expect.stringMatching(/agent passed this code, but in this project only a person can approve/)]);
+    expect(await w.call('ship.push', { paneId: j.pane.id })).toMatchObject({ ok: false, error: { code: 'forbidden', message: expect.stringMatching(/only a person can approve/) } });
+
+    await approve(j.task.id);
+    expect(await gate(j.pane.id)).toMatchObject({ ok: true, approvedBy: w.server.team.owner().name, needsApproval: false });
+  }, 60_000);
+
+  it('says a person has to approve when no agent looked, or one found problems', async () => {
+    await passCounts(false);
+    const j = await job('No pass');
+    j.edit(`${ADD}# unseen\n`);
+    await check(j.pane.id);
+    expect((await gate(j.pane.id)).reasons).toEqual([expect.stringMatching(/only a person can approve/)]);
+    await j.report('needs_changes');
+    expect((await gate(j.pane.id)).reasons).toEqual([expect.stringMatching(/did not pass this code.*only a person can approve/)]);
+  }, 60_000);
+
+  it('decides which finished work is listed as waiting', async () => {
+    await passCounts(true);
+    const j = await job('Listed');
+    expect(await waits(j.pane.id)).toBe(false); // nothing changed, so nothing to approve
+    j.edit(`${ADD}# listed\n`);
+    await check(j.pane.id);
+    expect(await waits(j.pane.id)).toBe(true);
+    await j.report('pass');
+    expect(await waits(j.pane.id)).toBe(false);
+    await passCounts(false);
+    expect(await waits(j.pane.id)).toBe(true);
+
+    await approve(j.task.id);
+    expect(await waits(j.pane.id)).toBe(false);
+    j.edit(`${ADD}# changed after approval\n`);
+    expect(await waits(j.pane.id)).toBe(true);
+
+    // Back with the agent: not finished any more.
+    await w.ok('tasks.update', { id: j.task.id, status: 'working' });
+    expect(await waits(j.pane.id)).toBe(false);
+  }, 60_000);
+
+  it("lists work that always needs a person, even after a verifier's pass", async () => {
+    await passCounts(true);
+    const j = await job('Touches the checks');
+    j.edit(JSON.stringify({ name: 'demo', scripts: { test: 'node -e 0', docs: 'echo docs' } }, null, 2), 'package.json');
+    await check(j.pane.id);
+    await j.report('pass');
+    expect(await gate(j.pane.id)).toMatchObject({ ok: false, checks: 'checks_altered', needsApproval: true });
+    expect(await waits(j.pane.id)).toBe(true);
+    await approve(j.task.id);
+    expect(await waits(j.pane.id)).toBe(false);
+  }, 60_000);
+});
+
 describe('changing how the checks run', () => {
   it('needs a person when the test command is replaced', async () => {
     const j = await job('Neuter the tests');

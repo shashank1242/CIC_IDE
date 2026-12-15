@@ -27,6 +27,8 @@ export const Pane = z.object({
   isolated: z.boolean(),
   branch: z.string().nullable(),
   baseRef: z.string().nullable(),
+  /** The task whose changes, not merged yet, this copy started from (then `baseRef` is that work). That one ships first. */
+  buildsOn: z.string().nullable(),
   color: z.string(),
   status: PaneStatus,
   exitCode: z.number().nullable(),
@@ -92,6 +94,12 @@ export const Task = z.object({
   approvedBy: z.string().nullable(),
   /** Signature of the exact code that was approved; the approval covers nothing else. */
   approvedSignature: z.string().nullable(),
+  /** How long agents have worked on it, not counting the time since `workingSince`. */
+  workedMs: z.number(),
+  /** Since when its clock runs; null while no agent is at it. */
+  workingSince: z.number().nullable(),
+  /** Why a person cancelled it, if they said. Null for any other status. */
+  cancelReason: z.string().nullable(),
   createdBy: z.string(),
   createdAt: z.number(),
   updatedAt: z.number(),
@@ -189,6 +197,8 @@ export const PaneMethods = {
       status: TaskStatus.optional(),
       /** When approving: the Review.signature you looked at. Refused if the code changed since. */
       signature: z.string().max(100).nullable().optional(),
+      /** When cancelling (status 'cancelled' only): why. Kept with the task and told to its agent if it is running. */
+      reason: z.string().max(2000).optional(),
     }).strict(),
     result: Task,
   },
