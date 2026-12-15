@@ -337,12 +337,15 @@ describe('handing work between parts', () => {
       w.server.db.prepare("UPDATE tasks SET status = 'queued', snippet_ids = '[]' WHERE id = ?").run(t.id);
       w.server.db.prepare("INSERT INTO handoffs (id, project_id, kind, from_part, to_part, title, context, snippet_ids, task_id, by_whom, state, reason, created_at, updated_at) VALUES (?, ?, 'work', NULL, 'web/page.py', ?, '', '[]', ?, 'user:x', 'failed', ?, ?, ?)").run(`x${t.number}`, w.projectId, t.title, t.id, 'It went wrong. '.repeat(30), Date.now(), Date.now());
     }
+    await w.ok('notes.save', { ...pid(), part: 'web/page.py', text: 'Keep page.py free of state: it is imported twice.' });
     const h = await send({ toPart: 'web/page.py', work: 'Tidy up' });
     await reaches(h.id, 'delivered');
     const told = prompts().at(-1)!;
     const brief = told.slice(told.indexOf('Where web/page.py stands'), told.indexOf('Use the cic tools'));
     expect(brief.length).toBeLessThanOrEqual(2000);
     expect(brief).toContain('- More: cic_overview has all of it.');
+    // What it can't learn from its task stays; what matters least goes first.
+    expect(brief).toContain('Keep page.py free of state: it is imported twice.');
     expect(told.match(/\[CIC/g)).toHaveLength(1);
     const overview = (await asAgent((await at('web/page.py'))!, 'agent.overview', {})) as { standing: string };
     expect(overview.standing.length).toBeGreaterThan(2000);
