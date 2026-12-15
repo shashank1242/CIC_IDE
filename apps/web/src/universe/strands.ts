@@ -74,4 +74,7 @@ export function tipOf(strands: Strand[], visit: Visit, now: number): { strand: S
 
 /** What a part is for, or else what is in it. */
 export const wordsOf = (part: Part, about: About | undefined): string =>
-  about?.words ? `${about.of ? `${about.of}: ` : ''}${about.words}` : part.inside.filter((n) => n !== 'imports' && !/[<>({]/.test(n)).map((n) => n.replace(/\/$/, '')).join(', ');
+  about?.words ? `${about.of ? `${about.of}: ` : ''}${about.words}`
+  // The keys of a settings file say nothing about what it is for.
+  : part.kind === 'file' && /\.(json|ya?ml|toml|lock|ini)$/i.test(part.path) ? ''
+  : part.inside.filter((n) => n !== 'imports' && !/[<>({]/.test(n)).map((n) => n.replace(/\/$/, '')).join(', ');

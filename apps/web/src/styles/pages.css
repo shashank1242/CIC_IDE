@@ -251,20 +251,22 @@ button.stop:hover > i, li[data-drop] .stop > i { border-color: var(--text); back
 .age { flex: none; font-size: var(--t-1); color: var(--text-3); white-space: nowrap; }
 .age.news, .age b { color: var(--text); }
 .past .age { font-size: inherit; }
-.what { flex: none; max-height: 1lh; overflow: hidden; margin: -3px 0 8px; font-size: var(--t-1); line-height: 1.4; color: var(--text-3); overflow-wrap: anywhere; text-wrap: wrap; min-height: 1lh; }
+.what { flex: none; max-height: 1lh; overflow: hidden; margin: 0 0 8px; font-size: var(--t-1); line-height: 1.4; color: var(--text-3); overflow-wrap: anywhere; text-wrap: wrap; min-height: 1lh; }
 .what.roomy { max-height: 2lh; }
-.tip { flex: none; padding: 8px 0 11px; }
-.around.asleep .node-body:not(:has(.tip-word)) { padding-bottom: 12px; }
+.tip { flex: none; padding: 0 0 5px; }
+.around.asleep .node-body { padding-bottom: 12px; }
+.around.asleep .node-body > :first-child { margin-top: -3px; }
 .tip-word { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: var(--t-1); line-height: 1.45; color: var(--text-2); }
 .tip-word .meta { margin-left: auto; flex: none; }
-.node-body > .tip-word { flex: none; padding: 8px 0 11px; }
+.node-body > .tip-word { flex: none; padding: 0 0 5px; }
 .tip.needs .tip-word > .clip, .tip-word.warn { color: var(--warn); }
 .tip-word.live { color: var(--accent); }
 .tip-gist { max-height: 2lh; overflow: hidden; margin-top: 1px; font-size: var(--t-1); line-height: 1.4; color: var(--text-2); overflow-wrap: anywhere; text-wrap: wrap; }
 .tip.needs .tip-gist, .tip.news .tip-gist { color: var(--text); }
 .around { container-type: size; }
-@container (max-height: 150px) { .tip-gist { max-height: 1lh; } .what.roomy { max-height: 1lh; } .what { margin-bottom: 5px; } .tip { padding: 5px 0 8px; } }
-@container (max-height: 134px) { .tip-gist { display: none; } }
+/* Small cards keep whether it needs you and what about; what the part is for gives way first */
+@container (max-height: 150px) { .tip-gist { max-height: 1lh; } .what.roomy { max-height: 1lh; } .what { margin-bottom: 5px; } .tip { padding-bottom: 3px; } }
+@container (max-height: 134px) { .tip ~ .what, .tip-word ~ .what { display: none; } }
 /* How work stands, as a shape: a diamond asks for you, an open ring is unfinished, a dashed one not begun, a dot is done */
 .knot { flex: none; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--text-2); }
 .knot.needs { width: 7px; height: 7px; border: none; background: var(--warn); border-radius: 1px; rotate: 45deg; }

@@ -94,10 +94,10 @@ export const PartCard = memo(function PartCard({ part, state, screen, inside, ch
           {at !== undefined && <span className={`age ${news ? 'news' : ''}`}>{news && <b>new</b>} {ago(at, now)}</span>}
         </header>
         <div className="node-body">
-          {/* A snippet's code starts with what it is for. */}
-          {part.kind !== 'snippet' && <Fit className={`what ${tip ? '' : 'roomy'}`} text={about ? wordsOf(part, about) : ''} />}
-          {code ?? <Listing part={part} />}
+          {/* First whether it needs you, then what it is for (a snippet's code says that itself), then the code. */}
           {tip && (asking === 0 || !said.length) ? <CardTip strand={tip.strand} more={tip.more} word={word} news={news} /> : said.length > 0 && <p className={`tip-word ${said[0]!.tone}`}>{said[0]!.text}</p>}
+          {part.kind !== 'snippet' && <Fit className={`what ${tip || said.length ? '' : 'roomy'}`} text={about ? wordsOf(part, about) : ''} />}
+          {code ?? <Listing part={part} />}
         </div>
         <button className="port" tabIndex={-1} aria-hidden="true" title="Drag onto another terminal to hand something over" onPointerDown={onGrab} />
       </>
