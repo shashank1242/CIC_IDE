@@ -62,6 +62,8 @@ describe('asking what a part is', () => {
       'web/d.ts': "import { price } from '../core/price';\nconst list: number[] = [];\nexport function d() { list.push(price()); }\n",
       'web/b.ts': 'export function price2() { return 1; }\nexport const b = 2;\n',
       'misc/x.ts': 'export const x = 1;\n',
+      'core/index.ts': "export { price } from './price';\n",
+      'shop/buy.ts': "import { price } from '../core';\nexport const buy = () => price();\n",
       'misc/y.ts': 'export const y = 1;\n',
     });
   }, 60_000);
@@ -81,14 +83,16 @@ describe('asking what a part is', () => {
 
   it('names what the code imports and what imports it, from near or far', async () => {
     expect(await about('web')).toMatchObject({ uses: [{ id: 'core', label: 'core' }], usedBy: [] });
-    expect((await about('core')).usedBy).toEqual([{ id: 'web', label: 'web' }]);
+    // shop imports core through its index file, and uses a name that lives behind it.
+    expect((await about('core')).usedBy.map((t) => t.id).sort()).toEqual(['shop', 'web']);
+    expect((await about('shop')).uses).toEqual([{ id: 'core', label: 'core' }]);
     const price = await about('core/price.ts');
-    expect(price.usedBy.map((t) => t.id).sort()).toEqual(['core/stock.ts', 'web']);
+    expect(price.usedBy.map((t) => t.id).sort()).toEqual(['core/stock.ts', 'shop', 'web']);
     expect((await about('')).uses).toEqual([]);
     // A snippet is used where its name is imported: list.push() in a file that imports price is no use of push.
     const level = await w.ok('parts.level', { projectId: w.projectId, part: 'core/price.ts' });
     const id = (label: string) => level.children.find((c: { label: string }) => c.label === label).id;
-    expect((await about(id('price'))).usedBy.map((t) => t.label).sort()).toEqual(['a', 'd', 'stock']);
+    expect((await about(id('price'))).usedBy.map((t) => t.label).sort()).toEqual(['a', 'buy', 'd', 'stock']);
     const named = await w.ok('snippets.get', { projectId: w.projectId, id: id('push').split('#')[1] });
     expect(named.incoming.map((l: { snippet: { file: string } }) => l.snippet.file)).toContain('web/d.ts');
     expect((await about(id('push'))).usedBy).toEqual([]);
