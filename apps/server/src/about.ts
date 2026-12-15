@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { cut } from '@cic/protocol';
+import { clean, cut } from '@cic/protocol';
 import type { IndexStore } from './indexing/store.js';
 
 /**
@@ -50,7 +50,7 @@ function head(root: string, rel: string): string {
 
 /** Markdown and doc-comment marks off, words untouched. */
 export function plain(s: string): string {
-  return s
+  return clean(s)
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
     .replace(/\[([^\]]+)\](?:\([^)]*\)|\[[^\]]*\])/g, '$1')
     .replace(/\{@(?:link|linkcode|code)\s+([^}|]+)(?:\|[^}]*)?\}/g, '$1')

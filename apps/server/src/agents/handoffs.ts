@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { Topics, partSnippet, type Handoff, type Pane, type Project, type Report, type SnippetSummary, type Task } from '@cic/protocol';
+import { Topics, partSnippet, quoted, type Handoff, type Pane, type Project, type Report, type SnippetSummary, type Task } from '@cic/protocol';
 import type { Db } from '../db.js';
 import { RpcError } from '../errors.js';
 import type { Hub } from '../hub.js';
@@ -33,7 +33,7 @@ const toHandoff = (r: Row): Handoff => ({
 });
 
 /** Words that come from an agent or a file: only CIC's own lines may start the way CIC's lines do. */
-const said = (text: string) => text.replace(/\[(?=\s*CIC\b)/gi, '(');
+const said = quoted;
 
 export interface HandoffDeps {
   db: Db;

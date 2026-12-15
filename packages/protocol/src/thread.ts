@@ -132,19 +132,36 @@ export function changeWords(p: Proof): string {
 }
 
 /**
+ * Without what can't be seen: characters that change how text reads (right-to-left marks, zero-width ones)
+ * and control characters. Shown or told, a line then says what it seems to say. Line breaks and tabs stay.
+ */
+export const clean = (text: string): string => text.replace(/\p{Cf}+/gu, '').replace(/[\p{Cc}\u2028\u2029]/gu, (c) => (c === '\n' || c === '\t' ? c : ' '));
+
+/** Words from files, agents and people, to be told to an agent: clean, and never able to pass as CIC's own lines. */
+export const quoted = (text: string): string => clean(text).replace(/\[(?=\s*CIC\b)/gi, '(');
+
+/** Abbreviations whose dot ends no sentence. */
+const SHORT = /\b(e\.g|i\.e|etc|vs|cf|approx|no|mr|mrs|ms|dr|st)\.$/i;
+
+/**
  * Someone's words, short enough: whole when they fit, else up to the end of a sentence, else up to the end
- * of a word with "…" to show that there is more. Never longer than `max`.
+ * of a word with "…" to show that there is more. Only a single word longer than all the room is cut inside.
+ * Never longer than `max`.
  */
 export function cut(text: string, max: number): string {
-  const t = text.replace(/\s+/g, ' ').trim();
+  const t = clean(text).replace(/\s+/g, ' ').trim();
   if (t.length <= max) return t;
-  // A dot inside a name ("a.ts", "e.g. this") doesn't end a sentence: what follows must look like a new one.
+  if (max < 2) return '';
+  // A dot inside a name ("a.ts") doesn't end a sentence: what follows must look like a new one.
   let end = 0;
-  for (const m of t.slice(0, max + 2).matchAll(/[.!?][)"”’]?(?= [\p{Lu}\p{N}"“`(])/gu)) if (m.index + m[0].length <= max) end = m.index + m[0].length;
+  for (const m of t.slice(0, max + 2).matchAll(/[.!?][)"”’]?(?= [\p{Lu}\p{N}"“`(])/gu)) {
+    if (m.index + m[0].length <= max && !SHORT.test(t.slice(Math.max(0, m.index - 8), m.index + 1))) end = m.index + m[0].length;
+  }
   if (end >= max * 0.2) return t.slice(0, end);
   const room = t.slice(0, max);
   const space = room.lastIndexOf(' ');
-  return space > 0 ? `${room.slice(0, space).replace(/[\s,;:.–—-]+$/, '')}…` : '';
+  const words = space > 0 ? room.slice(0, space).replace(/[\s,;:.–—-]+$/, '') : '';
+  return `${words || t.slice(0, max - 1)}…`;
 }
 
 const MINUTE = 60_000;

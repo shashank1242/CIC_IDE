@@ -9,7 +9,7 @@ export function Fit({ text, className }: { text: string; className: string }) {
     let width = -1;
     const fit = () => {
       width = p.clientWidth;
-      p.textContent = text;
+      p.textContent = cut(text, text.length);
       const over = () => p.scrollHeight > p.clientHeight + 1;
       if (!width || !over()) return;
       let fits = 0;
