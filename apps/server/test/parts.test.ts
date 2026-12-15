@@ -10,7 +10,7 @@ const snippet = (file: string, n: number): SnippetSummary => ({
 /** A tree over made-up files; every file has `per` snippets. */
 function tree(paths: string[], per = 3, links: FileMap['links'] = []) {
   const all = (file: string) => Array.from({ length: per }, (_, i) => snippet(file, paths.indexOf(file) * 1000 + i));
-  return new PartTree(1, { files: paths.map((path) => ({ path, snippets: per, lines: 50 })), links }, {
+  return new PartTree(1, { files: paths.map((path) => ({ path, snippets: per, lines: 50 })), links, imports: links }, {
     topLevel: (_p, file) => all(file),
     wholeFile: (_p, file) => all(file).map((s) => ({ ...s, code: `function ${s.name}() {}` })),
     linksWithin: () => [],

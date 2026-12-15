@@ -19,6 +19,9 @@ import { CloneManager } from './repos/clone.js';
 import { GraphService } from './graph.js';
 import { PartsService } from './parts.js';
 import { Handoffs } from './agents/handoffs.js';
+import { Briefs } from './agents/brief.js';
+import { History } from './history.js';
+import { Notes } from './agents/notes.js';
 import { dispatch, type Scope } from './rpc.js';
 import { createRequire } from 'node:module';
 import { ActivityTracker } from './agents/activity.js';
@@ -163,6 +166,14 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
     summaries: (projectId, ids) => indexStore.summaries(projectId, ids),
     inUse: (paneId) => live.lockOf(paneId).userId !== null || live.listPresence().some((p) => p.paneId === paneId),
     whenFree: (paneId, fn) => void live.whenFree(paneId, fn),
+    brief: (project, part, without, most) => briefs.tell(project, part, without, most),
+    objection: (task) => review.objection(task),
+  });
+  const history = new History();
+  const notes = new Notes({ db, hub });
+  const briefs = new Briefs({
+    agents, parts, history, notes, index: indexStore,
+    handoffs: (id) => handoffs.list(id), reports: (id) => review.listReports(id), proofs: (id) => review.proofs(id),
   });
   const sharing = new SharingService({
     db,
@@ -198,13 +209,16 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
   const handlers = {
     ...createHandlers({
       version: VERSION, startedAt, audit: (userId, action, detail) => team.audit(userId, action, detail), cicHome: config.cicHome, projects, hub, index, indexStore, clones, graph, parts,
+      about: (project, part) => briefs.about(project, part),
+      edited: (project, file) => briefs.edited(project, file),
       onAgentsChanged: (id) => void handoffs.pump(id),
       stopAgents: (id) => {
+        history.forget(id);
         for (const pane of agents.listPanes(id)) panes.close(pane.id);
       },
     }),
     ...createAgentHandlers({
-      projects, hub, panes, agents, index, indexStore, graph, parts, handoffs, activity, live, notices,
+      projects, hub, panes, agents, index, indexStore, graph, parts, briefs, notes, handoffs, activity, live, notices,
       signature: (pane) => review.signature(pane),
       onTaskComplete: (task, again) => {
         review.onTaskComplete(task);

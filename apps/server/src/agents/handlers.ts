@@ -1,5 +1,7 @@
-import { Topics, type Pane, type Project, type SnippetSummary, type Task } from '@cic/protocol';
+import { Topics, cut, type Pane, type Project, type SnippetSummary, type Task } from '@cic/protocol';
 import type { PartsService } from '../parts.js';
+import type { Briefs } from './brief.js';
+import type { Notes } from './notes.js';
 import type { Handoffs } from './handoffs.js';
 import { RpcError } from '../errors.js';
 import type { GraphService } from '../graph.js';
@@ -26,6 +28,8 @@ export interface AgentHandlerDeps {
   indexStore: IndexStore;
   graph: GraphService;
   parts: PartsService;
+  briefs: Briefs;
+  notes: Notes;
   handoffs: Handoffs;
   activity: ActivityTracker;
   /** Presence and pane keyboard locks. */
@@ -42,7 +46,7 @@ export interface AgentHandlerDeps {
 type PaneAndAgentHandlers = Pick<
   Handlers,
   Exclude<
-    Extract<keyof Handlers, `agents.${string}` | `panes.${string}` | `tasks.${string}` | `messages.${string}` | `handoffs.${string}` | `agent.${string}`> | 'parts.wake',
+    Extract<keyof Handlers, `agents.${string}` | `panes.${string}` | `tasks.${string}` | `messages.${string}` | `handoffs.${string}` | `agent.${string}` | `notes.${string}`> | 'parts.wake',
     'agent.checks_run' | 'agent.verification_status' | 'agent.diff' | 'agent.report_submit' | 'agent.skills' | 'agent.skill' | 'panes.locks' | 'panes.release' | 'panes.takeover'
   >
 >;
@@ -78,7 +82,7 @@ const endedMessage = (task: Task) =>
     : `T-${task.number} is already ${task.status}.`;
 
 export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandlers {
-  const { projects, hub, panes, agents, indexStore, graph, activity, live, parts, handoffs } = deps;
+  const { projects, hub, panes, agents, indexStore, graph, activity, live, parts, briefs, notes, handoffs } = deps;
 
   const project = (id: string): Project => {
     const p = projects.get(id);
@@ -234,6 +238,15 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
       return taskChanged(agents.updateTask(id, { ...patch, approvedBy: person(scope).name, approvedSignature: current }));
     },
     'tasks.assign': ({ id, paneId }, scope) => assign(agents.requireTask(id), paneId, person(scope).userId),
+    'notes.list': ({ projectId }) => notes.list(project(projectId).id),
+    'notes.save': ({ projectId, id, part, text }, scope) => ({ id: notes.save(project(projectId).id, `user:${person(scope).userId}`, { id, part, text }) }),
+    'notes.remove': ({ projectId, id }) => ({ removed: notes.remove(project(projectId).id, id) }),
+    'agent.note': ({ text }, scope) => {
+      const { paneId, projectId } = agentScope(scope);
+      const { part } = agents.requirePane(paneId);
+      return { id: notes.add({ projectId, part, text, by: paneId }), part };
+    },
+    'tasks.pickUp': async ({ id }) => ({ paneId: (await handoffs.pickUp(id)).id }),
     'messages.list': ({ projectId }) => agents.listMessages(project(projectId).id),
 
     // ------------------------------------------------------------ agent tools
@@ -242,7 +255,7 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
       const p = project(projectId);
       const pane = agents.requirePane(paneId);
       const status = deps.index.status(p);
-      const shape = await graph.overview(projectId, version(p));
+      const [shape, standing] = await Promise.all([graph.overview(projectId, version(p)), briefs.tell(p, pane.part, agents.activeTask(paneId)?.id)]);
       return {
         project: p.name,
         workingDirectory: pane.cwd,
@@ -256,6 +269,7 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
         task: agents.activeTask(paneId),
         setup: deps.notices.get(paneId)?.setup?.state ?? null,
         part: pane.part,
+        standing,
       };
     },
     'agent.search': ({ query, limit }, scope) => indexStore.search(agentScope(scope).projectId, { query, limit: limit ?? 20 }).items,
@@ -320,6 +334,8 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
       mayMove(task, paneId);
       if (task.status === 'shipped' || task.status === 'cancelled') throw new RpcError('forbidden', endedMessage(task));
       const done = taskChanged(agents.updateTask(id, { status: 'verifying', summary, paneId }));
+      // What it says when it is done is what the next agent here should know.
+      notes.finished(done, agents.requirePane(paneId).part);
       deps.onTaskComplete?.(done, task.status === 'verifying');
       return done;
     },
@@ -358,15 +374,19 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
     },
     'agent.parts': async ({ part }, scope) => {
       const { paneId, projectId } = agentScope(scope);
-      const tree = await parts.tree(project(projectId));
+      const p = project(projectId);
+      const tree = await parts.tree(p);
       const yours = agents.requirePane(paneId).part;
       const level = tree.level(part === undefined ? '' : (tree.named(part) ?? part));
+      const [words, standing] = await Promise.all([parts.wordsOn(p, tree, level), briefs.tell(p, level.part.id)]);
       return {
         part: level.part.id,
         yours,
-        parts: level.children.map((c) => {
+        standing,
+        parts: level.children.map((c, i) => {
           const a = handoffs.agentOf(projectId, c.id);
-          return { id: c.id, kind: c.kind, label: c.label, files: c.files, snippets: c.snippets, inside: c.inside, agent: !a ? ('asleep' as const) : agents.activeTask(a.id) ? ('working' as const) : ('idle' as const) };
+          const about = words[i + 1];
+          return { id: c.id, kind: c.kind, label: c.label, about: about ? `${about.of ? `${about.of}: ` : ''}${cut(about.words, 140)}` : null, files: c.files, snippets: c.snippets, inside: c.inside, agent: !a ? ('asleep' as const) : agents.activeTask(a.id) ? ('working' as const) : ('idle' as const) };
         }),
       };
     },

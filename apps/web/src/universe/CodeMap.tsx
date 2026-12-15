@@ -36,7 +36,7 @@ function prepare(canvas: HTMLCanvasElement, { w, h }: { w: number; h: number }):
 }
 
 /** Lines of code as they look from far away: where they start, how long they are, and bright where much else relies on them. */
-function drawCode(g: CanvasRenderingContext2D, picture: Picture, pieces: Piece[], work: Work, dim: number) {
+function drawCode(g: CanvasRenderingContext2D, picture: Picture, pieces: Piece[], work: Work, dim: number, least = 0.17) {
   for (const p of pieces) {
     const f = picture.files[p.i]!;
     const known = f.rows.length / 3;
@@ -61,7 +61,7 @@ function drawCode(g: CanvasRenderingContext2D, picture: Picture, pieces: Piece[]
         g.fillStyle = TONE[tone];
       } else {
         g.globalAlpha = dim;
-        g.fillStyle = `rgba(${INK},${(0.17 + (0.72 * f.rows[k + 2]!) / 255).toFixed(3)})`;
+        g.fillStyle = `rgba(${INK},${Math.max(least, 0.17 + (0.72 * f.rows[k + 2]!) / 255).toFixed(3)})`;
       }
       g.fillRect(p.x + indent * ch, p.y + r * rowH, Math.max(1, Math.min(WIDE - indent, length) * ch), Math.max(0.8, rowH * 0.62));
     }
@@ -80,7 +80,10 @@ function drawWords(g: CanvasRenderingContext2D, picture: Picture, plan: Poured &
     g.beginPath();
     g.rect(x, y - 12, w, 16);
     g.clip();
-    g.fillText(text, x, y);
+    // A name that doesn't fit says so.
+    let shown = text;
+    while (shown.length > 1 && g.measureText(shown === text ? text : `${shown}…`).width > w) shown = shown.slice(0, -1);
+    g.fillText(shown === text ? text : `${shown}…`, x, y);
     g.restore();
   };
   g.globalAlpha = dim;
@@ -129,10 +132,19 @@ interface Props {
   /** The areas stand for their parts on this screen: things fly to them, and arrow keys reach them. */
   anchors?: boolean;
   onGrab?(part: string, e: React.PointerEvent): void;
+  /** Lines to light up, with the rest held back: what the words beside the picture are about (after idle-c). */
+  lit?: Lit[] | null;
+}
+
+/** Lines of a file, both ends included, counted from 0. */
+export interface Lit {
+  file: string;
+  from: number;
+  to: number;
 }
 
 /** The code of a part, large: an area for everything inside it. Point at code to see what it is, click to see what it is connected to. */
-export const CodeMap = memo(function CodeMap({ projectId, part, picture, regions, work, picked, onPick, onGo, beside, anchors, onGrab }: Props) {
+export const CodeMap = memo(function CodeMap({ projectId, part, picture, regions, work, picked, onPick, onGo, beside, anchors, onGrab, lit }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const size = useSize(host);
@@ -227,6 +239,31 @@ export const CodeMap = memo(function CodeMap({ projectId, part, picture, regions
     if (over?.snippet && over.snippet.id !== picked?.snippet.id) for (const r of spots(over.snippet)) ring(r, `rgb(${INK})`, 0.1);
   }, [picture, plan, work, size, picked, links, over?.snippet, fonts]);
 
+  const shine = useRef<HTMLCanvasElement>(null);
+  const shining = useMemo(() => {
+    const files = new Set<number>();
+    const boxes = (picked ? [] : (lit ?? [])).flatMap((s) => {
+      const i = picture.at.get(s.file);
+      if (i === undefined) return [];
+      files.add(i);
+      return where(plan.pieces, i, s.from, s.to);
+    });
+    return boxes.length ? { boxes, pieces: plan.pieces.filter((p) => files.has(p.i)) } : null;
+  }, [lit, picked, picture, plan]);
+  useEffect(() => {
+    const g = shining && shine.current && prepare(shine.current, size);
+    if (!g) return;
+    g.save();
+    g.beginPath();
+    // A single line among thousands would be too thin to find.
+    for (const r of shining.boxes) g.rect(r.x - 5, r.y - 1, r.w + 8, Math.max(3, r.h) + 2);
+    g.fillStyle = `rgba(${INK},.1)`;
+    g.fill();
+    g.clip();
+    drawCode(g, picture, shining.pieces, work, 1, 0.8);
+    g.restore();
+  }, [shining, picture, work, size]);
+
   // ---------------------------------------------------------------- pointing and clicking
 
   const asked = useRef(0);
@@ -268,7 +305,8 @@ export const CodeMap = memo(function CodeMap({ projectId, part, picture, regions
   const file = over && picture.files[over.i];
   const tone = file && work.files.get(file.path);
   return (
-    <div className="code-map" ref={host} role="group" aria-label={`The code of ${part.kind === 'origin' ? 'the project' : part.label}`}>
+    <div className={`code-map ${shining ? 'lit' : ''}`} ref={host} role="group" aria-label={`The code of ${part.kind === 'origin' ? 'the project' : part.label}`}>
+      {shining && <canvas ref={shine} className="shine" aria-hidden="true" />}
       {plan.boxes.map((b, i) => {
         const r = regions[i]!;
         return (

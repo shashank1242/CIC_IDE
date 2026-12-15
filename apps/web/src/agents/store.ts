@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { Topics, type AgentMessage, type AgentProfile, type CheckRun, type Handoff, type Pane, type PaneActivity, type PaneNotice, type PaneScreen, type Report, type Task } from '@cic/protocol';
+import { Topics, type AgentMessage, type AgentProfile, type CheckRun, type Handoff, type Note, type Pane, type PaneActivity, type PaneNotice, type PaneScreen, type Report, type Task } from '@cic/protocol';
 import { connection, message, useApp } from '../store';
 import { RpcFailure } from '../lib/connection';
 import { cancelParams } from './cancel';
@@ -17,6 +17,8 @@ interface AgentsState {
   /** What each running terminal shows, for the cards. */
   screens: Record<string, PaneScreen>;
   handoffs: Handoff[];
+  /** What agents and people wrote down about parts. */
+  notes: Note[];
   messages: AgentMessage[];
   reports: Report[];
   /** Latest check run per pane (or "project" for runs in the project folder). */
@@ -36,6 +38,8 @@ interface AgentsState {
   createPane(opts: { agent: string; part: string; title?: string; isolate?: boolean }): Promise<Pane | null>;
   /** Start a part's agent, or continue where it stopped. */
   wake(part: string): Promise<void>;
+  /** Have the agent that stopped in the middle of a task go on with it. */
+  pickUp(taskId: string): Promise<void>;
   /** Hand work or knowledge to a part. `from` null: it comes from you. */
   handOff(h: { from: string | null; to: string; work: string; note?: string; snippetIds?: string[]; ask?: boolean; taskId?: string }): Promise<Handoff | null>;
   handoffAct(what: 'handoffs.now' | 'handoffs.cancel', id: string): Promise<void>;
@@ -74,6 +78,7 @@ export const useAgents = create<AgentsState>((set, get) => ({
   notices: {},
   screens: {},
   handoffs: [],
+  notes: [],
   messages: [],
   reports: [],
   runs: {},
@@ -82,9 +87,9 @@ export const useAgents = create<AgentsState>((set, get) => ({
   focusPane: null,
   reviewing: null,
   async load(projectId, keep = false) {
-    if (!keep) set({ projectId, loaded: false, panes: [], tasks: [], activity: {}, notices: {}, screens: {}, handoffs: [], messages: [], reports: [], runs: {}, snapshotTick: {}, activePane: null, reviewing: null });
+    if (!keep) set({ projectId, loaded: false, panes: [], tasks: [], activity: {}, notices: {}, screens: {}, handoffs: [], notes: [], messages: [], reports: [], runs: {}, snapshotTick: {}, activePane: null, reviewing: null });
     try {
-      const [profiles, panes, tasks, activity, messages, reports, notices, screens, handoffs] = await Promise.all([
+      const [profiles, panes, tasks, activity, messages, reports, notices, screens, handoffs, notes] = await Promise.all([
         connection.request('agents.profiles', {}),
         connection.request('panes.list', { projectId }),
         connection.request('tasks.list', { projectId }),
@@ -94,6 +99,7 @@ export const useAgents = create<AgentsState>((set, get) => ({
         connection.request('panes.notices', { projectId }),
         connection.request('panes.screens', { projectId }),
         connection.request('handoffs.list', { projectId }),
+        connection.request('notes.list', { projectId }),
       ]);
       if (get().projectId !== projectId) return;
       set({
@@ -106,6 +112,7 @@ export const useAgents = create<AgentsState>((set, get) => ({
         notices: Object.fromEntries(notices.map((n) => [n.paneId, n])),
         screens: Object.fromEntries(screens.map((x) => [x.paneId, x])),
         handoffs,
+        notes,
         loaded: true,
       });
     } catch (err) {
@@ -146,6 +153,9 @@ export const useAgents = create<AgentsState>((set, get) => ({
     } catch (err) {
       fail(err);
     }
+  },
+  async pickUp(taskId) {
+    await connection.request('tasks.pickUp', { id: taskId }, 180_000).catch(fail);
   },
   async handOff({ from, to, work, note = '', snippetIds, ask, taskId }) {
     const projectId = get().projectId;
@@ -256,6 +266,11 @@ export function wireAgentEvents(): void {
     const h = data as Handoff;
     if (h.projectId !== useAgents.getState().projectId) return;
     useAgents.setState((s) => ({ handoffs: upsert(s.handoffs, h).slice(-100) }));
+  });
+  connection.on(Topics.notesChanged, (data) => {
+    const projectId = (data as { projectId: string }).projectId;
+    if (projectId !== useAgents.getState().projectId) return;
+    void connection.request('notes.list', { projectId }).then((notes) => useAgents.getState().projectId === projectId && useAgents.setState({ notes }), () => undefined);
   });
   connection.on(Topics.taskChanged, (data) => {
     const task = data as Task;

@@ -33,6 +33,8 @@ export const Pane = z.object({
   status: PaneStatus,
   exitCode: z.number().nullable(),
   createdAt: z.number(),
+  /** When its agent last stopped. Null while it runs, or when CIC wasn't there to see it. */
+  stoppedAt: z.number().nullable(),
   /** Latest intent the agent declared with cic_intent. */
   intent: z.string().nullable(),
   /** worker: does tasks; verifier/reviewer: checks another pane's work. */
@@ -204,6 +206,8 @@ export const PaneMethods = {
   },
   /** Give a task to a pane: the task text is pasted into the agent's terminal. */
   'tasks.assign': { params: z.object({ id: Id, paneId: Id }).strict(), result: Task },
+  /** Wake the agent that stopped in the middle of a task (or that a reviewer wants changes from) and tell it where things stand. */
+  'tasks.pickUp': { params: z.object({ id: Id }).strict(), result: z.object({ paneId: z.string() }) },
   'messages.list': { params: z.object({ projectId: Id }).strict(), result: z.array(AgentMessage) },
 } as const;
 
@@ -230,6 +234,8 @@ export const AgentMethods = {
       setup: z.enum(['running', 'ok', 'failed']).nullable(),
       /** The part of the project this agent looks after ('' is everything). */
       part: z.string(),
+      /** What that part is for, what is open there and what was done lately, in words. */
+      standing: z.string(),
     }),
   },
   'agent.search': {

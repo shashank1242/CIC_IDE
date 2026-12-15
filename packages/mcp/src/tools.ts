@@ -35,6 +35,7 @@ export const TOOLS: ToolDef[] = [
         `Working directory: ${r.workingDirectory}${r.isolated ? ` (isolated worktree on branch ${r.branch})` : ' (shared project folder)'}`,
         r.setup === 'running' ? "CIC is installing this worktree's dependencies; don't install them yourself. cic_checks_run waits for it." : r.setup === 'failed' ? "Installing this worktree's dependencies failed: run cic_checks_run to see why." : '',
         r.part ? `You look after: ${r.part}` : 'You are the Origin, the project\'s main agent.',
+        r.standing ? `\n${r.standing}\n` : '',
         `Index: ${r.snippets} snippets, ${r.links} links. Languages: ${r.languages.map((l: any) => `${l.lang} ${l.files}f`).join(', ')}`,
         r.task ? `\nYour task T-${r.task.number} [${r.task.status}] ${r.task.title}\n${r.task.body}\nSnippets in scope: ${r.task.snippetIds.join(', ') || 'none'}` : '\nNo task assigned yet.',
         `\nClusters of related code:\n${r.clusters.map((g: any) => `- ${g.label} (${g.size} snippets, mostly ${g.area})`).join('\n')}`,
@@ -136,12 +137,12 @@ export const TOOLS: ToolDef[] = [
   {
     name: 'cic_parts',
     method: 'agent.parts',
-    description: 'The parts of the project, each looked after by its own agent: what is in them and whether their agent is asleep, idle or working. Pass a part to see the smaller parts inside it.',
+    description: 'The parts of the project, each looked after by its own agent: what they are for and whether their agent is asleep, idle or working. Pass a part to see the smaller parts inside it, and what is open and was done lately there.',
     input: { part: z.string().optional().describe('A part id or folder/file path; leave out for the top level') },
     readOnly: true,
     render: (r) =>
-      `${r.part || 'Origin'}${r.part === r.yours ? ' (you)' : ''} holds:\n` +
-      (r.parts.map((p: any) => `- ${p.id}  [${p.kind}, ${p.files} files, ${p.snippets} snippets, agent ${p.agent}]${p.id === r.yours ? ' (you)' : ''}${p.inside.length ? ` ${p.inside.join(', ')}` : ''}`).join('\n') || '- nothing smaller'),
+      `${r.standing ? `${r.standing}\n\n` : ''}${r.part || 'Origin'}${r.part === r.yours ? ' (you)' : ''} holds:\n` +
+      (r.parts.map((p: any) => `- ${p.id}  [${p.kind}, ${p.files} files, ${p.snippets} snippets, agent ${p.agent}]${p.id === r.yours ? ' (you)' : ''}${p.about ? ` ${p.about}` : p.inside.length ? ` ${p.inside.join(', ')}` : ''}`).join('\n') || '- nothing smaller'),
   },
   {
     name: 'cic_handoff',
@@ -170,6 +171,15 @@ export const TOOLS: ToolDef[] = [
     render: (r) =>
       (r.merged ? `T-${r.number} is merged already: your copy now starts from the latest code, with your own changes on top.` : `Your copy now starts from T-${r.number} "${r.title}", with your own changes on top. Leave its changes to its agent. Files may differ from what you read earlier.`) +
       (r.clash.length ? `\nYou both changed the same lines in: ${r.clash.join(', ')}. Those files now hold conflict markers, with the other task's version first and yours second: settle them before you go on.` : ''),
+  },
+  {
+    name: 'cic_note',
+    method: 'agent.note',
+    description:
+      'Leave a short note with the part you look after, for the people and agents who come after you: something you found out that the code does not show, such as a decision and its reason, an order that matters, a trap, or what is not covered. One thought per note, in plain words. Not for progress: your task summary is kept as a note by itself.',
+    input: { text: z.string().max(600).describe('One to three sentences') },
+    readOnly: false,
+    render: (r) => `Kept with ${r.part || 'the Origin'}.`,
   },
   {
     name: 'cic_message',

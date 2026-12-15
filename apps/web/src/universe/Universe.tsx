@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Handoff, Part, PartLevel, Project } from '@cic/protocol';
-import { partHolds } from '@cic/protocol';
+import { isOpen, partFile, partHolds } from '@cic/protocol';
 import { useApp } from '../store';
 import { useAgents } from '../agents/store';
 import { useTeam } from '../team/store';
@@ -11,9 +11,13 @@ import { Guard } from '../ui/Guard';
 import { Icon } from '../ui/Icon';
 import { Center } from './Center';
 import { HandoffDialog, HandoffLog } from './HandoffDialog';
-import { CodeLegend, CodeMap, CodeThumb, type Picked } from './CodeMap';
+import { CodeLegend, CodeMap, CodeThumb, type Lit, type Picked } from './CodeMap';
 import { PartCard, StateMark } from './PartCard';
-import { usePicture, useWork } from './picture';
+import { usePicture, useProofs, useWork } from './picture';
+import { reaching, tipOf, useAbout, useEdited, useStrands, within } from './strands';
+import { isNews, useVisit, watchVisit } from '../lib/away';
+import { useNow } from '../lib/clock';
+import { Thread } from './Thread';
 import { Trail } from './Trail';
 import { fly, receive, survey, travel, type Seen } from './flight';
 import { PENDING, STATE_WORD, linkedTo, loadLevel, mainSession, sessionsHere, standsFor, stateOf, surroundings, useLevel, useNeedsYou } from './level';
@@ -66,9 +70,21 @@ export function Universe({ project, onList }: { project: Project; onList(): void
   const setLook = useApp((s) => s.setLook);
   const asCode = look === 'code' && level !== null && level.part.kind !== 'snippet';
   const picture = usePicture(project.id, level && level.part.kind !== 'snippet' ? level.part.id : null);
-  const work = useWork(project.id);
+  const proofs = useProofs(project.id);
+  const work = useWork(proofs);
+  // What became of the work here, what the parts are for, and which of it is news to this person.
+  const strands = useStrands(project.id, proofs);
+  const about = useAbout(project.id, level?.part.id ?? null);
+  // A file's snippets are told apart by their code in each agent's copy.
+  const edited = useEdited(project.id, level && (level.part.kind === 'file' || level.part.kind === 'snippet') ? partFile(level.part.id) : null, proofs);
+  const visit = useVisit(project.id);
+  const now = useNow();
+  useEffect(() => watchVisit(project.id), [project.id]);
   const [picked, setPicked] = useState<Picked | null>(null);
   useEffect(() => setPicked(null), [level?.part.id, look]);
+  // The lines that what you point at in the words is about.
+  const [lit, setLit] = useState<Lit[] | null>(null);
+  useEffect(() => setLit(null), [level?.part.id]);
   const [handing, setHanding] = useState<{ from: string; to: string | null } | null>(null);
   const [log, setLog] = useState(false);
   const [hover, setHover] = useState<string | null>(null);
@@ -344,6 +360,7 @@ export function Universe({ project, onList }: { project: Project; onList(): void
     );
   }
 
+  const here = [...within(level.part, strands), ...reaching(level.part, strands)];
   const links = new Map<string, number>();
   for (const [a, b, w] of hover ? level.links : []) {
     if (a === hover) links.set(b, (links.get(b) ?? 0) + w);
@@ -413,7 +430,9 @@ export function Universe({ project, onList }: { project: Project; onList(): void
               onFull={setFull}
               onHandOff={() => setHanding({ from: level.part.id, to: null })}
               onGrab={(e) => grab(level.part.id, e)}
-              code={picture && picture.files.length > 0 ? <CodeMap projectId={project.id} part={level.part} picture={picture} regions={level.children} work={work} picked={picked} onPick={setPicked} onGo={go} /> : undefined}
+              thread={<Thread project={project} level={level} strands={here} about={about} onLight={setLit} />}
+              open={here.find(isOpen)}
+              code={level.part.kind === 'snippet' || picture?.files.length === 0 ? undefined : !picture ? <div className="code-map" /> : <CodeMap projectId={project.id} part={level.part} picture={picture} regions={level.children} work={work} picked={picked} onPick={setPicked} onGo={go} lit={lit} />}
             />
           </Guard>
         </section>}
@@ -421,6 +440,10 @@ export function Universe({ project, onList }: { project: Project; onList(): void
         <p className="sr-only" id="surroundings">{surroundings(level, siblings)}</p>
         {!asCode && children.map((c, i) => {
           const f = facts(c);
+          const changedIt = c.snippet ? strands.filter((s) => isOpen(s) && s.pane && edited[c.snippet!.id]?.includes(s.pane.id)) : [];
+          const tip = tipOf([...within(c, strands), ...changedIt], visit, now);
+          const a = about?.children.find((x) => x.part === c.id);
+          const latest = tip?.strand ?? (a?.commits[0] && { at: a.commits[0].at, parts: [c.id] });
           return (
             <article
               key={c.id}
@@ -432,7 +455,7 @@ export function Universe({ project, onList }: { project: Project; onList(): void
               onFocus={() => setHover(c.id)}
               onBlur={() => setHover(null)}
             >
-              <PartCard part={c} {...f} links={linkedTo(level, c.id)} onOpen={() => go(c.id)} onGrab={(e) => grab(c.id, e)} code={picture && c.kind !== 'snippet' ? <CodeThumb picture={picture} child={i} work={work} /> : undefined} />
+              <PartCard part={c} {...f} links={linkedTo(level, c.id)} onOpen={() => go(c.id)} onGrab={(e) => grab(c.id, e)} code={picture && c.kind !== 'snippet' ? <CodeThumb picture={picture} child={i} work={work} /> : undefined} about={a} tip={tip} news={Boolean(latest && isNews(visit, latest.parts[0]!, latest.at))} now={now} />
             </article>
           );
         })}

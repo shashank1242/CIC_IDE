@@ -262,15 +262,18 @@ export class IndexStore {
       .prepare('SELECT file, COUNT(*) AS n, MAX(end_line) + 1 AS lines FROM snippets WHERE project_id = ? GROUP BY file ORDER BY file')
       .all(projectId) as { file: string; n: number; lines: number }[]).map((r) => ({ path: r.file, snippets: Number(r.n), lines: Number(r.lines) }));
     const at = new Map(files.map((f, i) => [f.path, i]));
-    const links = (this.db
+    const pairs = this.db
       .prepare(
-        `SELECT a.file AS f, b.file AS t, SUM(e.weight) AS w FROM edges e
+        `SELECT a.file AS f, b.file AS t, SUM(e.weight) AS w, SUM(CASE WHEN e.kind = 'imports' THEN e.weight ELSE 0 END) AS i FROM edges e
          JOIN snippets a ON a.project_id = e.project_id AND a.id = e.src
          JOIN snippets b ON b.project_id = e.project_id AND b.id = e.dst
          WHERE e.project_id = ? AND e.kind != 'contains' AND a.file != b.file GROUP BY a.file, b.file`,
       )
-      .all(projectId) as { f: string; t: string; w: number }[]).map((r): [number, number, number] => [at.get(r.f)!, at.get(r.t)!, Number(r.w)]);
-    return { files, links };
+      .all(projectId) as { f: string; t: string; w: number; i: number }[];
+    const link = (by: 'w' | 'i') => pairs.filter((r) => r[by] > 0).map((r): [number, number, number] => [at.get(r.f)!, at.get(r.t)!, Number(r[by])]);
+    // An import names a file; a link by name can be a coincidence. Together they are a use. Weighed by the names used.
+    const imports = pairs.filter((r) => r.i > 0 && r.w > r.i).map((r): [number, number, number] => [at.get(r.f)!, at.get(r.t)!, Number(r.w - r.i)]);
+    return { files, links: link('w'), imports };
   }
 
   /** The snippets of a file that aren't inside another one. */
@@ -293,6 +296,50 @@ export class IndexStore {
          JOIN snippets s ON s.project_id = ? AND s.id = u.dst`,
       )
       .all(projectId, projectId) as { file: string; start_line: number; end_line: number; n: number }[]).map((r) => ({ file: r.file, startLine: Number(r.start_line), endLine: Number(r.end_line), used: Number(r.n) }));
+  }
+
+  /** Which files import which, for the whole project. Reads a lot: for the background worker. */
+  imports(projectId: string): [from: string, to: string][] {
+    return (this.db
+      .prepare(
+        `SELECT DISTINCT a.file AS f, b.file AS t FROM edges e
+         JOIN snippets a ON a.project_id = e.project_id AND a.id = e.src
+         JOIN snippets b ON b.project_id = e.project_id AND b.id = e.dst
+         WHERE e.project_id = ? AND e.kind = 'imports' AND a.file != b.file`,
+      )
+      .all(projectId) as { f: string; t: string }[]).map((r) => [r.f, r.t]);
+  }
+
+  /** Every outermost snippet that code in other files seems to use, and which files those are. Reads a lot: for the background worker. */
+  users(projectId: string): { id: string; name: string; file: string; from: number; to: number; users: string[] }[] {
+    const rows = this.db
+      .prepare(
+        `SELECT b.id, b.name, b.file, b.start_line AS s, b.end_line AS t, a.file AS user FROM edges e
+         JOIN snippets a ON a.project_id = e.project_id AND a.id = e.src
+         JOIN snippets b ON b.project_id = e.project_id AND b.id = e.dst
+         WHERE e.project_id = ? AND e.kind NOT IN ('contains', 'imports') AND a.file != b.file AND b.parent_id IS NULL AND b.kind NOT IN ('block', 'section', 'rule') AND b.name != '' GROUP BY b.id, a.file`,
+      )
+      .all(projectId) as { id: string; name: string; file: string; s: number; t: number; user: string }[];
+    const out = new Map<string, { id: string; name: string; file: string; from: number; to: number; users: string[] }>();
+    for (const r of rows) {
+      const u = out.get(r.id);
+      if (u) u.users.push(r.user);
+      else out.set(r.id, { id: r.id, name: r.name, file: r.file, from: Number(r.s), to: Number(r.t), users: [r.user] });
+    }
+    return [...out.values()];
+  }
+
+  /** The files a file imports from. */
+  importsOf(projectId: string, file: string): string[] {
+    return (this.db
+      .prepare(
+        // CROSS JOIN: start from the file, not from every link of the project.
+        `SELECT DISTINCT b.file AS f FROM snippets a
+         CROSS JOIN edges e ON e.project_id = a.project_id AND e.src = a.id
+         CROSS JOIN snippets b ON b.project_id = e.project_id AND b.id = e.dst
+         WHERE a.project_id = ? AND a.file = ? AND e.kind = 'imports' AND b.file != a.file`,
+      )
+      .all(projectId, file) as { f: string }[]).map((r) => r.f);
   }
 
   /** Links between the snippets of one file. */
