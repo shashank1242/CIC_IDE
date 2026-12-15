@@ -319,6 +319,8 @@ details.pane-notice summary { cursor: pointer; }
 .task-foot { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; font-size: var(--t-2); }
 .task-foot .btn, .task-foot .input { min-height: 26px; font-size: var(--t-1); padding-inline: 8px; }
 .task-foot .btn.icon-only { padding: 0; width: 26px; }
+.worked { flex: none; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.task-foot .worked { margin-right: 4px; }
 .new-task { display: flex; gap: 6px; flex: 0 1 460px; min-width: 0; }
 
 /* --------------------------------------------------------------- review */

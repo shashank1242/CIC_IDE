@@ -235,6 +235,9 @@ const MIGRATIONS: string[] = [
   `ALTER TABLE panes ADD COLUMN builds_on TEXT;
    ALTER TABLE handoffs ADD COLUMN builds_on TEXT;
    ALTER TABLE handoffs ADD COLUMN start_commit TEXT;`,
+  // how long agents have worked on a task, and since when the clock runs now
+  `ALTER TABLE tasks ADD COLUMN worked_ms INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE tasks ADD COLUMN working_since INTEGER;`,
 ];
 
 export type Db = DatabaseSync;

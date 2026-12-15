@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { Topics } from '@cic/protocol';
+import { Topics, type Pane } from '@cic/protocol';
 import path from 'node:path';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
@@ -124,6 +124,10 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
   let boundPort = config.port;
   const skills = new SkillStore(db, config.cicHome);
   const notices = new PaneNotices(hub);
+  /** Waking or stopping an agent starts or stops the clock of what it works on. */
+  const clocksChanged = (pane: Pane) => {
+    for (const t of agents.listTasks(pane.projectId)) if (t.paneId === pane.id && t.status === 'working') hub.broadcast(Topics.taskChanged, t);
+  };
   const panes = new PaneManager({
     store: agents,
     hub,
@@ -136,6 +140,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
     current: (id) => projects.get(id),
     // Install dependencies right away, so the agent can run the project's tests.
     onStarted: (project, pane) => {
+      clocksChanged(pane);
       void review.prepare(project, pane).catch((err) => app.log.warn({ err, pane: pane.id }, 'worktree setup failed'));
       void handoffs.pump(project.id);
     },
@@ -145,6 +150,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
       void activity.refresh(pane.id).catch(() => undefined);
     },
     onExited: (pane) => {
+      clocksChanged(pane);
       live.forgetPane(pane.id);
       void handoffs.pump(pane.projectId);
     },
@@ -400,6 +406,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
   let tidying: Promise<void> = Promise.resolve();
   const alive = new WeakMap<WebSocket, boolean>();
   const heartbeat = setInterval(() => {
+    agents.saveClocks();
     for (const ws of wss.clients) {
       if (alive.get(ws) === false) {
         ws.terminate();
@@ -474,6 +481,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
       handoffs.close();
       await activity.stop();
       panes.closeAll();
+      agents.saveClocks();
       await review.close();
       hub.closeAll();
       clearInterval(heartbeat);

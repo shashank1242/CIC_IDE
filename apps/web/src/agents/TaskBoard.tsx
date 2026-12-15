@@ -7,6 +7,7 @@ import { displayName, useSnippets } from '../lib/universe';
 import { Icon, Ring, type RingState } from '../ui/Icon';
 import { Menu } from '../ui/Menu';
 import { TaskDialog } from './TaskDialog';
+import { Worked } from './Worked';
 import { usePartChoices } from './PartSelect';
 
 export const TASK_RING: Record<TaskStatus, RingState> = {
@@ -109,6 +110,7 @@ function TaskCard({ task, snippets, choices, trusted }: { task: Task; snippets: 
       {task.intent && task.status === 'working' && <p className="task-note"><span className="muted">Doing now:</span> {task.intent}</p>}
       {task.summary && <p className="task-note"><span className="muted">Done:</span> {task.summary}</p>}
       <div className="task-foot">
+        <Worked task={task} />
         {pane && <button className="chip" onClick={() => show(pane.id)} title="Go to its terminal"><Icon name="terminal" size={12} /><span className="clip">{pane.title}</span></button>}
         {createdByAgent && <span className="meta">from {createdByAgent.title}</span>}
         {createdByPerson && <span className="meta">from {createdByPerson}</span>}

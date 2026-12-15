@@ -94,6 +94,10 @@ export const Task = z.object({
   approvedBy: z.string().nullable(),
   /** Signature of the exact code that was approved; the approval covers nothing else. */
   approvedSignature: z.string().nullable(),
+  /** How long agents have worked on it, not counting the time since `workingSince`. */
+  workedMs: z.number(),
+  /** Since when its clock runs; null while no agent is at it. */
+  workingSince: z.number().nullable(),
   createdBy: z.string(),
   createdAt: z.number(),
   updatedAt: z.number(),

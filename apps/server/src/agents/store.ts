@@ -13,6 +13,7 @@ interface TaskRow {
   id: string; project_id: string; number: number; title: string; body: string; snippet_ids: string;
   pane_id: string | null; status: string; intent: string | null; summary: string | null;
   created_by: string; created_at: number; updated_at: number; pr_url: string | null; approved_by: string | null; approved_signature: string | null;
+  worked_ms: number; working_since: number | null;
 }
 
 const toPane = (r: PaneRow): Pane => ({
@@ -26,7 +27,8 @@ const toPane = (r: PaneRow): Pane => ({
 const toTask = (r: TaskRow): Task => ({
   id: r.id, number: Number(r.number), projectId: r.project_id, title: r.title, body: r.body,
   snippetIds: JSON.parse(r.snippet_ids) as string[], paneId: r.pane_id, status: r.status as TaskStatus,
-  intent: r.intent, summary: r.summary, prUrl: r.pr_url ?? null, approvedBy: r.approved_by ?? null, approvedSignature: r.approved_signature ?? null, createdBy: r.created_by, createdAt: Number(r.created_at), updatedAt: Number(r.updated_at),
+  intent: r.intent, summary: r.summary, prUrl: r.pr_url ?? null, approvedBy: r.approved_by ?? null, approvedSignature: r.approved_signature ?? null,
+  workedMs: Number(r.worked_ms), workingSince: r.working_since === null ? null : Number(r.working_since), createdBy: r.created_by, createdAt: Number(r.created_at), updatedAt: Number(r.updated_at),
 });
 
 /** Distinct pane colours on a dark background. */
@@ -81,12 +83,14 @@ export class AgentStore {
 
   setPaneStatus(id: string, status: Pane['status'], exitCode: number | null): Pane {
     this.db.prepare('UPDATE panes SET status = ?, exit_code = ? WHERE id = ?').run(status, exitCode, id);
+    this.setClocks(id, status === 'running');
     return this.requirePane(id);
   }
 
   /** The pane's agent was started again. */
   setPaneRelaunched(id: string, sessionId: string | null, continued: boolean): Pane {
     this.db.prepare("UPDATE panes SET status = 'running', exit_code = NULL, launches = launches + 1, session_id = ?, spoken = spoken AND ? WHERE id = ?").run(sessionId, continued ? 1 : 0, id);
+    this.setClocks(id, true);
     return this.requirePane(id);
   }
 
@@ -113,9 +117,24 @@ export class AgentStore {
     this.db.prepare('DELETE FROM panes WHERE id = ?').run(id);
   }
 
-  /** Panes cannot outlive the daemon process: mark leftovers as exited at startup. */
+  /** Panes cannot outlive the daemon process: mark leftovers as exited at startup. Nobody worked while CIC was off. */
   markAllExited(): void {
     this.db.prepare("UPDATE panes SET status = 'exited' WHERE status = 'running'").run();
+    this.db.prepare('UPDATE tasks SET working_since = NULL WHERE working_since IS NOT NULL').run();
+  }
+
+  // ---------------------------------------------------------------- how long tasks take
+
+  /** An agent woke up or stopped: the clocks of the tasks it is working on do the same. */
+  private setClocks(paneId: string, running: boolean): void {
+    if (running) this.db.prepare("UPDATE tasks SET working_since = ? WHERE pane_id = ? AND status = 'working' AND working_since IS NULL").run(this.now(), paneId);
+    else this.db.prepare('UPDATE tasks SET worked_ms = worked_ms + MAX(0, ? - working_since), working_since = NULL WHERE pane_id = ? AND working_since IS NOT NULL').run(this.now(), paneId);
+  }
+
+  /** Save what the running clocks show so far. Called now and then, so little is lost if CIC is killed. */
+  saveClocks(): void {
+    const now = this.now();
+    this.db.prepare('UPDATE tasks SET worked_ms = worked_ms + MAX(0, ? - working_since), working_since = ? WHERE working_since IS NOT NULL').run(now, now);
   }
 
   // ---------------------------------------------------------------- tasks
@@ -124,7 +143,7 @@ export class AgentStore {
     const row = this.db.prepare('SELECT COALESCE(MAX(number), 0) + 1 AS n FROM tasks WHERE project_id = ?').get(t.projectId) as { n: number };
     const task: Task = {
       id: crypto.randomUUID(), number: Number(row.n), projectId: t.projectId, title: t.title, body: t.body,
-      snippetIds: t.snippetIds, paneId: null, status: 'queued', intent: null, summary: null, prUrl: null, approvedBy: null, approvedSignature: null, createdBy: t.createdBy,
+      snippetIds: t.snippetIds, paneId: null, status: 'queued', intent: null, summary: null, prUrl: null, approvedBy: null, approvedSignature: null, workedMs: 0, workingSince: null, createdBy: t.createdBy,
       createdAt: this.now(), updatedAt: this.now(),
     };
     this.db
@@ -167,9 +186,15 @@ export class AgentStore {
       next.approvedBy = null;
       next.approvedSignature = null;
     }
+    // Its clock runs while it is being worked on by an agent that is awake.
+    if (next.status === 'working' && next.paneId && this.pane(next.paneId)?.status === 'running') next.workingSince ??= next.updatedAt;
+    else if (next.workingSince !== null) {
+      next.workedMs += Math.max(0, next.updatedAt - next.workingSince);
+      next.workingSince = null;
+    }
     this.db
-      .prepare('UPDATE tasks SET title = ?, body = ?, status = ?, pane_id = ?, intent = ?, summary = ?, pr_url = ?, approved_by = ?, approved_signature = ?, updated_at = ? WHERE id = ?')
-      .run(next.title, next.body, next.status, next.paneId, next.intent, next.summary, next.prUrl, next.approvedBy, next.approvedSignature, next.updatedAt, id);
+      .prepare('UPDATE tasks SET title = ?, body = ?, status = ?, pane_id = ?, intent = ?, summary = ?, pr_url = ?, approved_by = ?, approved_signature = ?, worked_ms = ?, working_since = ?, updated_at = ? WHERE id = ?')
+      .run(next.title, next.body, next.status, next.paneId, next.intent, next.summary, next.prUrl, next.approvedBy, next.approvedSignature, next.workedMs, next.workingSince, next.updatedAt, id);
     return next;
   }
 

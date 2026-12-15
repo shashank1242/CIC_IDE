@@ -4,6 +4,7 @@ import { useApp } from '../store';
 import { useAgents } from '../agents/store';
 import { PaneLockBar, PaneNoticeBar, StartDialog, useDiscard } from '../agents/PaneBits';
 import { TerminalView } from '../agents/TerminalView';
+import { Worked } from '../agents/Worked';
 import { Icon } from '../ui/Icon';
 import { tabKeys } from '../ui/tabs';
 import { Menu, type MenuItem } from '../ui/Menu';
@@ -145,6 +146,7 @@ function Doing({ pane }: { pane: Pane }) {
   return (
     <footer className="doing">
       {task ? <span className="clip" title={task.title}><span className="muted">T-{task.number}&nbsp;</span> {task.title}</span> : <span className="muted">No task</span>}
+      {task && <Worked key={task.id} task={task} />}
       {pane.intent && <span className="clip muted" title={pane.intent}>{pane.intent}</span>}
       <span className="grow" />
       <span className="meta leave"><span className="kbd">Ctrl `</span> leaves the terminal</span>
