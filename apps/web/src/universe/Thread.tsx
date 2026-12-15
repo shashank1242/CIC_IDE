@@ -261,11 +261,19 @@ function Open({ s, first, news, level, trusted, now }: { s: Strand; first: boole
 function Findings({ s }: { s: Strand }) {
   return (
     <ul className="wanted">
-      {s.report!.findings.slice(0, 3).map((f, i) => (
-        <li key={i}>{cut(f.message, 160)} {f.file && <button className="link mono" onClick={() => (f.snippetId ? useApp.getState().showSnippet(f.snippetId) : go(f.file!))}>{f.file.split('/').pop()}{f.line ? `:${f.line}` : ''}</button>}</li>
-      ))}
+      {s.report!.findings.slice(0, 3).map((f, i) => <Finding key={i} f={f} />)}
       {s.report!.findings.length > 3 && <li>and {s.report!.findings.length - 3} more</li>}
     </ul>
+  );
+}
+
+/** One thing a reviewer wants changed: pointing at it lights the line it names. */
+function Finding({ f }: { f: NonNullable<Strand['report']>['findings'][number] }) {
+  const light = useLight(f.file && f.line ? [{ file: f.file, from: f.line - 1, to: f.line - 1 }] : []);
+  return (
+    <li {...light}>
+      {cut(f.message, 160)} {f.file && <button className="link mono" onClick={() => (f.snippetId ? useApp.getState().showSnippet(f.snippetId) : go(f.file!))}>{f.file.split('/').pop()}{f.line ? `:${f.line}` : ''}</button>}
+    </li>
   );
 }
 
