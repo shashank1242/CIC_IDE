@@ -214,6 +214,8 @@ button.stop:hover > i, li[data-drop] .stop > i { border-color: var(--text); back
 .known p { color: var(--text-2); }
 .known ul { list-style: none; padding: 0; display: grid; gap: 2px; }
 .known li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: baseline; gap: 10px; }
+.note > p:first-child { color: var(--text); white-space: pre-wrap; }
+.note-form { display: grid; gap: 6px; }
 .known .says { color: var(--text-3); font-size: var(--t-1); }
 .past.news { color: var(--text-2); }
 .past .own { color: var(--text-2); text-decoration: none !important; }

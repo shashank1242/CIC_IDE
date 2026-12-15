@@ -7,6 +7,7 @@ import { TeamMethods, TeamOwnerMethods } from './team.js';
 import { CoeditMethods } from './coedit.js';
 import { RepoMethods } from './repo.js';
 import { PartAgentMethods, PartMethods } from './parts.js';
+import { NoteAgentMethods, NoteMethods } from './notes.js';
 import { IndexStatus, Project, SnippetDetail, SnippetKind, SnippetSummary, SystemInfo } from './models.js';
 
 const ProjectRef = z.object({ projectId: z.string().min(1) });
@@ -127,6 +128,8 @@ export const Methods = {
   ...RepoMethods,
   ...PartMethods,
   ...PartAgentMethods,
+  ...NoteMethods,
+  ...NoteAgentMethods,
 } as const;
 
 export type MethodName = keyof typeof Methods;

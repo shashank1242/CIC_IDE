@@ -1,4 +1,5 @@
-import type { Handoff, Proof } from './parts.js';
+import { partHolds, type Handoff, type Part, type Proof } from './parts.js';
+import type { Note } from './notes.js';
 import type { Pane, Task } from './agents.js';
 import type { Report } from './review.js';
 
@@ -162,6 +163,16 @@ export function cut(text: string, max: number): string {
   const space = room.lastIndexOf(' ');
   const words = space > 0 ? room.slice(0, space).replace(/[\s,;:.–—-]+$/, '') : '';
   return `${words || t.slice(0, max - 1)}…`;
+}
+
+/**
+ * The notes worth reading about a part: those of it and of what is in it. A note an agent left when it
+ * finished a task is left out while that task is still open, because the open end tells the same, and
+ * while a reviewer wants changes to it.
+ */
+export function notesOf(part: { id: string; kind: Part['kind']; holds: string[] }, notes: Note[], strands: Strand[]): Note[] {
+  const open = new Set(strands.filter((s) => s.stand !== 'done' && s.task).map((s) => s.task!.id));
+  return notes.filter((n) => partHolds(part, n.part) && !(n.taskId && open.has(n.taskId)));
 }
 
 const MINUTE = 60_000;

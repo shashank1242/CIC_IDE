@@ -71,7 +71,8 @@ const BASICS = `You are working inside CIC, a graph IDE. The \`cic\` MCP tools d
 - cic_task_complete: when your task is done, with a short summary (a verifier checks your work next)
 - cic_task_create: file follow-up work you notice but should not do now
 - cic_parts / cic_handoff: the project's parts, each with its own agent, and how to hand work or knowledge to one
-- cic_message / cic_messages / cic_agents: short notes between agents that are already running
+- cic_note: leave what the next agent here should know and can't see in the code (a decision and why, an order that matters, a trap)
+- cic_message / cic_messages / cic_agents: short messages between agents that are already running
 - cic_skills / cic_skill: the project's skills (team instructions); read any that fit your task
 CIC installs the project's dependencies in your worktree by itself when you start. If cic_overview says that is still running, don't install them yourself.
 Work only inside your working directory.`;

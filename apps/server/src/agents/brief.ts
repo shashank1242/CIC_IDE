@@ -1,14 +1,16 @@
-import { ago, changeWords, cut, isOpen, partFile, quoted, partHolds, standWord, strandsOf, type About, type Handoff, type Part, type PartAbout, type Project, type Proof, type Report, type Strand } from '@cic/protocol';
+import { ago, changeWords, cut, isOpen, notesOf, partFile, quoted, partHolds, standWord, strandsOf, type About, type Handoff, type Part, type PartAbout, type Project, type Proof, type Report, type Strand } from '@cic/protocol';
 import type { Words } from '../about.js';
 import { broughtIn, type History, type PastCommit } from '../history.js';
 import type { IndexStore } from '../indexing/store.js';
 import type { PartsService } from '../parts.js';
 import type { AgentStore } from './store.js';
+import type { Notes } from './notes.js';
 
 export interface BriefDeps {
   agents: AgentStore;
   parts: PartsService;
   history: History;
+  notes: Pick<Notes, 'list'>;
   index: Pick<IndexStore, 'summaries' | 'get'>;
   handoffs: (projectId: string) => Handoff[];
   reports: (projectId: string) => Report[];
@@ -96,6 +98,7 @@ export class Briefs {
       ...a.here.commits.slice(0, 2).map((c) => `- ${c.by} committed "${c.title}", ${ago(c.at, now)}.`),
       a.uses.length > 0 && `- Its code uses: ${names(a.uses)}`,
       a.usedBy.length > 0 && `- Used by: ${names(a.usedBy)}`,
+      ...notesOf(part, this.d.notes.list(project.id), strands).slice(0, 4).map((n) => `- A note${n.part !== part.id ? ` from ${n.part ? partFile(n.part) : 'the Origin'}` : ''}, ${ago(n.updatedAt, now)}: "${cut(n.text, 360)}"`),
       ...a.careful.map((c) => `- Its code warns: "${cut(c.text, 220)}" (${c.file}:${c.from + 1})`),
     ].filter((l): l is string => Boolean(l));
     if (!lines.length) return '';

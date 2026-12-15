@@ -292,6 +292,35 @@ describe('handing work between parts', () => {
     await stopAll();
   }, 40_000);
 
+  it('keeps what agents found out as notes, which people can correct, and tells the next agent', async () => {
+    await stopAll();
+    const h = await send({ toPart: 'docs/b.py', work: 'Explain B' });
+    await reaches(h.id, 'delivered');
+    const docs = (await at('docs/b.py'))!;
+    await asAgent(docs, 'agent.task_complete', { id: h.taskId, summary: 'B is set once at import time; changing it later has no effect.' });
+    await asAgent(docs, 'agent.note', { text: 'Never rename B: the web app reads it by name.' });
+    let notes = await w.ok('notes.list', pid());
+    expect(notes.filter((n: any) => n.part === 'docs/b.py').map((n: any) => [n.text, n.by === docs.id, n.taskId === h.taskId])).toEqual([
+      ['Never rename B: the web app reads it by name.', true, false],
+      ['B is set once at import time; changing it later has no effect.', true, true],
+    ]);
+    const kept = notes.find((n: any) => n.taskId === h.taskId);
+    await w.ok('notes.save', { ...pid(), id: kept.id, part: 'docs/b.py', text: 'B is set once, at import time.' });
+    // Done again: the agent's new words don't overwrite what a person corrected.
+    await w.ok('tasks.update', { id: h.taskId, status: 'working' });
+    await asAgent(docs, 'agent.task_complete', { id: h.taskId, summary: 'Something else entirely, and long enough to keep.' });
+    notes = await w.ok('notes.list', pid());
+    expect(notes.find((n: any) => n.taskId === h.taskId)).toMatchObject({ text: 'B is set once, at import time.', editedBy: expect.stringMatching(/^user:/) });
+    await w.ok('tasks.update', { id: h.taskId, status: 'shipped' });
+    await stopAll();
+    const next = await send({ toPart: 'docs/b.py', work: 'Add C' });
+    await reaches(next.id, 'delivered');
+    expect(prompts().at(-1)).toContain('- A note, just now: "Never rename B: the web app reads it by name."');
+    expect(prompts().at(-1)).toContain('"B is set once, at import time."');
+    expect((await w.ok('notes.remove', { ...pid(), id: kept.id })).removed).toBe(true);
+    await stopAll();
+  }, 40_000);
+
   it('refuses what makes no sense', async () => {
     expect(await w.call('handoffs.send', { ...pid(), fromPart: null, toPart: 'server', work: ' ', note: '' })).toMatchObject({ ok: false, error: { code: 'invalid_params' } });
     expect(await w.call('handoffs.send', { ...pid(), fromPart: 'web', toPart: 'web', work: 'x', note: '' })).toMatchObject({ ok: false, error: { code: 'invalid_params' } });

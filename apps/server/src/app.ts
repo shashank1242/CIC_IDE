@@ -21,6 +21,7 @@ import { PartsService } from './parts.js';
 import { Handoffs } from './agents/handoffs.js';
 import { Briefs } from './agents/brief.js';
 import { History } from './history.js';
+import { Notes } from './agents/notes.js';
 import { dispatch, type Scope } from './rpc.js';
 import { createRequire } from 'node:module';
 import { ActivityTracker } from './agents/activity.js';
@@ -163,8 +164,9 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
     objection: (task) => review.objection(task),
   });
   const history = new History();
+  const notes = new Notes({ db, hub });
   const briefs = new Briefs({
-    agents, parts, history, index: indexStore,
+    agents, parts, history, notes, index: indexStore,
     handoffs: (id) => handoffs.list(id), reports: (id) => review.listReports(id), proofs: (id) => review.proofs(id),
   });
   const sharing = new SharingService({
@@ -209,7 +211,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
       },
     }),
     ...createAgentHandlers({
-      projects, hub, panes, agents, index, indexStore, graph, parts, briefs, handoffs, activity, live, notices,
+      projects, hub, panes, agents, index, indexStore, graph, parts, briefs, notes, handoffs, activity, live, notices,
       signature: (pane) => review.signature(pane),
       onTaskComplete: (task, again) => {
         review.onTaskComplete(task);

@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { ago, changeWords, cut, isOpen, needsPerson, partFile, partHolds, standWord, type PartAbout, type PartLevel, type Project, type Strand } from '@cic/protocol';
-import { useApp } from '../store';
+import { ago, changeWords, cut, isOpen, needsPerson, notesOf, partFile, partHolds, standWord, type PartAbout, type PartLevel, type Project, type Strand } from '@cic/protocol';
+import { connection, message, useApp } from '../store';
 import { useAgents } from '../agents/store';
 import { creatorName, useTeam } from '../team/store';
 import { isNews, seePart, useVisit } from '../lib/away';
@@ -85,6 +85,7 @@ export function Thread({ project, level, strands, about }: Props) {
         ])}
         {!quiet && lastNew === past.length && left}
       </ol>
+      <Notes project={project} level={level} strands={strands} />
       <Expert about={about} />
     </div>
   );
@@ -118,6 +119,53 @@ function Work({ s, one }: { s: Strand; one?: boolean }) {
   return <button className="link own" onClick={open} title={s.task ? `T-${s.task.number}: ${s.pane ? 'show the change' : 'show it on the board'}` : 'Show the change'}>{cut(s.title, 110) || (s.proof ? count(s.proof.files.length, 'file') : 'its work')}</button>;
 }
 
+
+/** What agents and people wrote down here, newest first: what the code doesn't show. People can correct it. */
+function Notes({ project, level, strands }: { project: Project; level: PartLevel; strands: Strand[] }) {
+  const { part } = level;
+  const all = useAgents((s) => s.notes);
+  const panes = useAgents((s) => s.panes);
+  const users = useTeam((t) => t.users);
+  const me = useTeam((t) => t.me);
+  const now = useNow();
+  const [writing, setWriting] = useState<{ id?: string; part: string; text: string } | null>(null);
+  const [more, setMore] = useState(false);
+  const notes = notesOf(part, all, strands);
+  const who = (by: string) => {
+    if (by === `user:${me?.id}`) return 'you';
+    if (by.startsWith('user:')) return creatorName(by, users) ?? 'someone';
+    const pane = panes.find((p) => p.id === by);
+    return pane ? (pane.part === part.id ? 'its agent' : `the agent of ${partName(pane.part, '')}`) : 'an agent';
+  };
+  const save = async () => {
+    if (!writing?.text.trim()) return;
+    await connection.request('notes.save', { projectId: project.id, ...(writing.id ? { id: writing.id } : {}), part: writing.part, text: writing.text }).then(() => setWriting(null), (e) => useApp.getState().setError(message(e)));
+  };
+  const shown = more ? notes : notes.slice(0, 2);
+  return (
+    <section className="known" aria-label="Worth knowing">
+      <h3 className="meta row">Worth knowing<span className="grow" />{!writing && <button className="link" onClick={() => setWriting({ part: part.id, text: '' })}>Write a note</button>}</h3>
+      {writing && (
+        <form className="note-form" onSubmit={(e) => (e.preventDefault(), void save())}>
+          <textarea className="input" rows={3} maxLength={4000} aria-label="The note" value={writing.text} onChange={(e) => setWriting({ ...writing, text: e.target.value })} data-autofocus />
+          <div className="row"><button className="btn small" disabled={!writing.text.trim()}>Keep it</button><button type="button" className="btn ghost small" onClick={() => setWriting(null)}>Cancel</button></div>
+        </form>
+      )}
+      {!notes.length && !writing && <p className="meta">What agents find out when they finish a task is kept here, and so is what you write.</p>}
+      {shown.map((n) => (
+        <div key={n.id} className="note">
+          <p>{cut(n.text, more ? 2000 : 320)}</p>
+          <p className="meta">
+            {n.editedBy ? `Corrected by ${who(n.editedBy)}` : `By ${who(n.by)}`}{n.part !== part.id && <> in <To part={n.part}>{partName(n.part, '')}</To></>}, {ago(n.updatedAt, now)}
+            {' · '}<button className="link" onClick={() => setWriting({ id: n.id, part: n.part, text: n.text })}>Correct</button>
+            {' · '}<button className="link" onClick={() => void connection.request('notes.remove', { projectId: project.id, id: n.id }).catch((e) => useApp.getState().setError(message(e)))}>Remove</button>
+          </p>
+        </div>
+      ))}
+      {notes.length > 2 && <button className="link small" onClick={() => setMore(!more)}>{more ? 'Fewer' : `${notes.length - 2} more`}</button>}
+    </section>
+  );
+}
 
 /** What someone who looks after this part knows without reading all of it: its warnings, and what others use of it. */
 function Expert({ about }: { about: PartAbout | null }) {

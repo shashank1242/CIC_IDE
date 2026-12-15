@@ -161,6 +161,15 @@ export const TOOLS: ToolDef[] = [
     render: (r) => `Handed to ${r.toPart || 'the Origin'} (${r.state}).${r.kind === 'work' ? ' Its result will come back to you; carry on with your own work.' : ''}`,
   },
   {
+    name: 'cic_note',
+    method: 'agent.note',
+    description:
+      'Leave a short note with the part you look after, for the people and agents who come after you: something you found out that the code does not show, such as a decision and its reason, an order that matters, a trap, or what is not covered. One thought per note, in plain words. Not for progress: your task summary is kept as a note by itself.',
+    input: { text: z.string().max(600).describe('One to three sentences') },
+    readOnly: false,
+    render: (r) => `Kept with ${r.part || 'the Origin'}.`,
+  },
+  {
     name: 'cic_message',
     method: 'agent.message',
     description: 'Send a message to another agent pane (or to all agents with to=null).',

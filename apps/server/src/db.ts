@@ -233,6 +233,22 @@ const MIGRATIONS: string[] = [
    CREATE INDEX handoffs_by_project ON handoffs(project_id, created_at);`,
   // People come back later and ask how long ago an agent stopped.
   `ALTER TABLE panes ADD COLUMN stopped_at INTEGER;`,
+  // What agents and people wrote down about a part (after idle-c). What agents said at the end of earlier tasks is where it starts.
+  `CREATE TABLE notes (
+     id TEXT PRIMARY KEY,
+     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+     part TEXT NOT NULL,
+     text TEXT NOT NULL,
+     by_whom TEXT NOT NULL,
+     edited_by TEXT,
+     task_id TEXT,
+     created_at INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL
+   );
+   CREATE INDEX notes_by_project ON notes(project_id, updated_at);
+   INSERT INTO notes (id, project_id, part, text, by_whom, task_id, created_at, updated_at)
+     SELECT lower(hex(randomblob(16))), t.project_id, p.part, t.summary, p.id, t.id, t.updated_at, t.updated_at
+     FROM tasks t JOIN panes p ON p.id = t.pane_id WHERE length(t.summary) >= 25;`,
 ];
 
 export type Db = DatabaseSync;

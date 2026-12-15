@@ -10,6 +10,7 @@ export * from './coedit.js';
 export * from './repo.js';
 export * from './parts.js';
 export * from './thread.js';
+export * from './notes.js';
 
 /** Default daemon port. Override with CIC_PORT. */
 export const DEFAULT_PORT = 7777;

@@ -1,6 +1,7 @@
 import { Topics, cut, type Pane, type Project, type SnippetSummary, type Task } from '@cic/protocol';
 import type { PartsService } from '../parts.js';
 import type { Briefs } from './brief.js';
+import type { Notes } from './notes.js';
 import type { Handoffs } from './handoffs.js';
 import { RpcError } from '../errors.js';
 import type { GraphService } from '../graph.js';
@@ -28,6 +29,7 @@ export interface AgentHandlerDeps {
   graph: GraphService;
   parts: PartsService;
   briefs: Briefs;
+  notes: Notes;
   handoffs: Handoffs;
   activity: ActivityTracker;
   /** Presence and pane keyboard locks. */
@@ -44,7 +46,7 @@ export interface AgentHandlerDeps {
 type PaneAndAgentHandlers = Pick<
   Handlers,
   Exclude<
-    Extract<keyof Handlers, `agents.${string}` | `panes.${string}` | `tasks.${string}` | `messages.${string}` | `handoffs.${string}` | `agent.${string}`> | 'parts.wake',
+    Extract<keyof Handlers, `agents.${string}` | `panes.${string}` | `tasks.${string}` | `messages.${string}` | `handoffs.${string}` | `agent.${string}` | `notes.${string}`> | 'parts.wake',
     'agent.checks_run' | 'agent.verification_status' | 'agent.diff' | 'agent.report_submit' | 'agent.skills' | 'agent.skill' | 'panes.locks' | 'panes.release' | 'panes.takeover'
   >
 >;
@@ -66,7 +68,7 @@ export function taskPrompt(task: Task, snippets: SnippetSummary[], cicTools = tr
 }
 
 export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandlers {
-  const { projects, hub, panes, agents, indexStore, graph, activity, live, parts, briefs, handoffs } = deps;
+  const { projects, hub, panes, agents, indexStore, graph, activity, live, parts, briefs, notes, handoffs } = deps;
 
   const project = (id: string): Project => {
     const p = projects.get(id);
@@ -199,6 +201,14 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
       return taskChanged(agents.updateTask(id, { ...patch, approvedBy: person(scope).name, approvedSignature: current }));
     },
     'tasks.assign': ({ id, paneId }, scope) => assign(agents.requireTask(id), paneId, person(scope).userId),
+    'notes.list': ({ projectId }) => notes.list(project(projectId).id),
+    'notes.save': ({ projectId, id, part, text }, scope) => ({ id: notes.save(project(projectId).id, `user:${person(scope).userId}`, { id, part, text }) }),
+    'notes.remove': ({ projectId, id }) => ({ removed: notes.remove(project(projectId).id, id) }),
+    'agent.note': ({ text }, scope) => {
+      const { paneId, projectId } = agentScope(scope);
+      const { part } = agents.requirePane(paneId);
+      return { id: notes.add({ projectId, part, text, by: paneId }), part };
+    },
     'tasks.pickUp': async ({ id }) => ({ paneId: (await handoffs.pickUp(id)).id }),
     'messages.list': ({ projectId }) => agents.listMessages(project(projectId).id),
 
@@ -286,6 +296,8 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
       mayMove(task, paneId);
       if (task.status === 'shipped' || task.status === 'cancelled') throw new RpcError('forbidden', `T-${task.number} is already ${task.status}.`);
       const done = taskChanged(agents.updateTask(id, { status: 'verifying', summary, paneId }));
+      // What it says when it is done is what the next agent here should know.
+      notes.finished(done, agents.requirePane(paneId).part);
       deps.onTaskComplete?.(done, task.status === 'verifying');
       return done;
     },
