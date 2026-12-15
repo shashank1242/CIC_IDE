@@ -1,4 +1,4 @@
-import { partFile, partHolds, partSnippet, type Part, type PartLevel, type SnippetSummary } from '@cic/protocol';
+import { partFile, partHolds, partSnippet, type CodePicture, type Part, type PartLevel, type SnippetSummary } from '@cic/protocol';
 import type { IndexStore } from './indexing/store.js';
 import type { IndexWorkers } from './indexing/workers.js';
 
@@ -166,10 +166,10 @@ export class PartTree {
     };
   }
 
-  /** At most MAX_ON_LEVEL: the biggest from `offset` on, and one part for the rest. */
-  private page<T>(all: T[], offset: number, size: (x: T) => number, order: (a: T, b: T) => number): { shown: T[]; rest: T[] } {
+  /** At most `room`: the biggest from `offset` on, and one part for the rest. */
+  private page<T>(all: T[], offset: number, size: (x: T) => number, order: (a: T, b: T) => number, room = MAX_ON_LEVEL): { shown: T[]; rest: T[] } {
     const ranked = all.map((x, i) => ({ x, i })).sort((a, b) => size(b.x) - size(a.x) || a.i - b.i).map((r) => r.x).slice(offset);
-    const n = ranked.length > MAX_ON_LEVEL ? MAX_ON_LEVEL - 1 : ranked.length;
+    const n = ranked.length > room ? room - 1 : ranked.length;
     return { shown: ranked.slice(0, n).sort(order), rest: ranked.slice(n) };
   }
 
@@ -205,14 +205,13 @@ export class PartTree {
       const offset = Number(g[3] ?? 0);
       const { shown, rest } = this.page(all, offset, weigh, alphabetical);
       return {
-        part: this.group(id, offset ? `${all.length - offset} more files` : `${all.length} files`, d.path, all.slice()),
+        part: this.group(id, offset ? `${all.length - offset} more files` : `${all.length} files`, d.path, [...shown, ...rest]),
         children: [...shown.map((i) => this.itemPart(i, d.path)), ...(rest.length ? [this.group(`${d.path}//files/${offset + shown.length}`, `${rest.length} more`, d.path, rest)] : [])],
       };
     }
     const offset = g?.[2] === 'more' ? Number(g[3] ?? 0) : 0;
-    const room = loose.length && !offset ? items.length + 1 > MAX_ON_LEVEL : false;
-    const { shown, rest } = this.page(items, offset, weigh, alphabetical);
-    if (room && shown.length === MAX_ON_LEVEL) rest.push(shown.pop()!);
+    // The loose files take a place too.
+    const { shown, rest } = this.page(items, offset, weigh, alphabetical, MAX_ON_LEVEL - (loose.length && !offset ? 1 : 0));
     const self: Part = offset
       ? this.group(id, `${items.length - offset} more`, d.path, [...shown, ...rest])
       : d === this.root
@@ -293,6 +292,27 @@ export class PartTree {
       for (const [a, b, w] of this.map.links) add(owner[a], owner[b], w);
     }
     return [...sum.values()];
+  }
+
+  /** Every file in a part, and which of its children holds it (-1: none, when the part is a file itself). */
+  filesIn(id: string): { path: string; child: number }[] {
+    const { part, children } = this.level(id);
+    const own = part.kind === 'snippet' ? partFile(part.id) : null;
+    const out: { path: string; child: number }[] = [];
+    const place = new Map<string, number>();
+    children.forEach((c, i) => {
+      for (const x of c.kind === 'group' ? c.holds : [c.id]) place.set(x, i);
+    });
+    for (const f of this.map.files) {
+      if (own !== null ? f.path !== own : !partHolds(part, f.path) && f.path !== partFile(part.id)) continue;
+      let child = -1;
+      for (let at = f.path; ; at = at.slice(0, at.lastIndexOf('/'))) {
+        child = place.get(at) ?? -1;
+        if (child >= 0 || !at.includes('/')) break;
+      }
+      out.push({ path: f.path, child });
+    }
+    return out;
   }
 
   // ---------------------------------------------------------------- finding
@@ -394,7 +414,29 @@ export class PartsService {
     return entry.tree;
   }
 
+  private readonly pictures = new Map<string, Promise<CodePicture>>();
+
+  /** What the code of a part looks like. The last few are kept, for going back and forth. */
+  async picture(project: { id: string; name: string; root: string }, part: string): Promise<CodePicture> {
+    const tree = await this.tree(project);
+    const files = tree.filesIn(part);
+    const key = `${project.id}:${tree.version}:${tree.level(part).part.id}`;
+    let p = this.pictures.get(key);
+    if (!p) {
+      const child = new Map(files.map((f) => [f.path, f.child]));
+      p = this.workers
+        .run('picture', { dbFile: this.store.file(), projectId: project.id, root: project.root, version: tree.version, paths: files.map((f) => f.path) })
+        .then((drawn) => ({ version: tree.version, files: drawn.map((f) => ({ ...f, child: child.get(f.path)! })) }));
+      p.catch(() => this.pictures.delete(key));
+    }
+    this.pictures.delete(key);
+    this.pictures.set(key, p);
+    if (this.pictures.size > 24) this.pictures.delete(this.pictures.keys().next().value!);
+    return p;
+  }
+
   forget(projectId: string): void {
     this.trees.delete(projectId);
+    for (const k of this.pictures.keys()) if (k.startsWith(`${projectId}:`)) this.pictures.delete(k);
   }
 }

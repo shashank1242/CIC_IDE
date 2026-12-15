@@ -38,6 +38,29 @@ export function useLevel(projectId: string, part: string): { level: PartLevel | 
   return state;
 }
 
+/** Where you are, in a sentence: what the picture around a terminal shows at a glance. */
+export function surroundings(level: PartLevel, siblings: { id: string }[]): string {
+  const at = siblings.findIndex((s) => s.id === level.part.id);
+  const parent = level.trail.at(-1);
+  const inside = level.children.map((c) => c.label);
+  const shown = inside.length > 5 ? 4 : 5;
+  const more = inside.length - shown;
+  return [
+    parent && (at >= 0 && siblings.length > 1 ? `${at + 1} of ${siblings.length} in ${parent.label}.` : `In ${parent.label}.`),
+    inside.length ? `Around it: ${inside.slice(0, shown).join(', ')}${more > 0 ? ` and ${more} more` : ''}.` : '',
+  ].filter(Boolean).join(' ');
+}
+
+/** The terminals on this level a part's code is linked to, the strongest link first: the dotted lines, in words. */
+export function linkedTo(level: PartLevel, id: string): string[] {
+  const weight = new Map<string, number>();
+  for (const [a, b, w] of level.links) {
+    const other = a === id ? b : b === id ? a : null;
+    if (other !== null && other !== id) weight.set(other, (weight.get(other) ?? 0) + w);
+  }
+  return [...weight].sort((a, b) => b[1] - a[1]).flatMap(([p]) => level.children.find((c) => c.id === p)?.label ?? []);
+}
+
 // ---------------------------------------------------------------- agents on a level
 
 /** What an agent is doing, in the words used on screen. */

@@ -1,6 +1,7 @@
-import { memo } from 'react';
+import { memo, type ReactNode } from 'react';
 import type { Handoff, Pane, PaneScreen, Part } from '@cic/protocol';
 import { Icon, type IconName } from '../ui/Icon';
+import { legible } from '../lib/colour';
 import { STATE_WORD, gist, type AgentState } from './level';
 
 export const KIND_ICON: Record<Part['kind'], IconName> = { origin: 'home', folder: 'folder', file: 'file', group: 'stack', snippet: 'code' };
@@ -19,7 +20,7 @@ export function Picture({ lines }: { lines: PaneScreen['lines'] }) {
   return (
     <pre className="picture" aria-hidden="true">
       {lines.map((l, i) => (
-        <div key={i}>{l.map(([text, colour], j) => (colour === null ? text : <span key={j} className={colour === 'dim' ? 'dim' : undefined} style={colour === 'dim' ? undefined : { color: colour }}>{text}</span>))}</div>
+        <div key={i}>{l.map(([text, colour], j) => (colour === null ? text : <span key={j} className={colour === 'dim' ? 'dim' : undefined} style={colour === 'dim' ? undefined : { color: legible(colour) }}>{text}</span>))}</div>
       ))}
     </pre>
   );
@@ -49,12 +50,16 @@ interface Props {
   problems: number;
   people: { name: string; color: string }[];
   arriving: Handoff | undefined;
+  /** Other parts its code is linked to. */
+  links: string[];
   onOpen(): void;
   onGrab(e: React.PointerEvent): void;
+  /** Its code, seen from far away, for while it sleeps. */
+  code?: ReactNode;
 }
 
 /** One terminal around the one you are at. */
-export const PartCard = memo(function PartCard({ part, state, screen, inside, changed, problems, people, arriving, onOpen, onGrab }: Props) {
+export const PartCard = memo(function PartCard({ part, state, screen, inside, changed, problems, people, arriving, links, onOpen, onGrab, code }: Props) {
   const lines = screen && state !== 'asleep' ? gist(screen, 8) : [];
   const asking = inside.filter((x) => x.state === 'asking').length;
   const awake = inside.filter((x) => x.state !== 'asleep').length;
@@ -65,15 +70,17 @@ export const PartCard = memo(function PartCard({ part, state, screen, inside, ch
     problems > 0 && { text: count(problems, 'finding'), tone: 'bad' },
     changed > 0 && { text: `${count(changed, 'file')} changed`, tone: '' },
   ].filter((x) => x !== false && x !== undefined);
+  // Everything the card shows with colours, dots and lines, in words.
+  const more = [people.length > 0 && `${people.map((p) => p.name).join(' and ')} ${people.length === 1 ? 'is' : 'are'} here.`, links.length > 0 && `Linked to ${links.slice(0, 4).join(', ')}${links.length > 4 ? ` and ${links.length - 4} more` : ''}.`].filter(Boolean).join(' ');
   return (
     <>
       <header>
         <Icon name={KIND_ICON[part.kind]} size={14} />
-        <button className="node-open" onClick={onOpen} aria-label={`${part.label}: ${STATE_WORD[state]}, ${sizeOf(part)}`}><span className="clip">{part.label}</span></button>
+        <button className="node-open" onClick={onOpen} aria-label={[`${part.label}: ${STATE_WORD[state]}`, ...(notes.length ? notes.map((n) => n.text) : [sizeOf(part)])].join(', ')} aria-description={more || undefined}><span className="clip">{part.label}</span></button>
         {people.length > 0 && <span className="people">{people.slice(0, 3).map((p) => <i key={p.name} title={`${p.name} is here`} style={{ background: p.color }} />)}</span>}
         {state !== 'asleep' && <StateMark state={state} />}
       </header>
-      <div className="node-body">{lines.length ? <Picture lines={lines} /> : <Listing part={part} />}</div>
+      <div className="node-body">{lines.length ? <Picture lines={lines} /> : (code ?? <Listing part={part} />)}</div>
       <footer>
         {notes.length ? notes.slice(0, 2).map((n) => <span key={n.text} className={n.tone}>{n.text}</span>) : <span>{sizeOf(part)}</span>}
         <button className="port" tabIndex={-1} aria-hidden="true" title="Drag onto another terminal to hand something over" onPointerDown={onGrab} />

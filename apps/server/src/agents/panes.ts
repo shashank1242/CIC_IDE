@@ -7,19 +7,24 @@ import type { Hub } from '../hub.js';
 import { RpcError } from '../errors.js';
 import { Deliveries, Screen, leavesWords, screenState, type DeliveryOptions } from './delivery.js';
 import type { PaneNotices } from './notices.js';
-import { addWorktree, isGitRepoWithCommit, removeWorktree, slug } from './git.js';
+import { addWorktree, catchUp, isGitRepoWithCommit, removeWorktree, slug } from './git.js';
 import { platformLaunch, resolveProfile, systemPrompt, type ProfileDef } from './profiles.js';
 import { serializeSkill } from '../skills/store.js';
 import type { AgentStore } from './store.js';
 
 const SCROLLBACK_CHARS = 512 * 1024;
 const FLUSH_MS = 16;
+/** A program printing faster than CIC can read its screen has to wait, from this much unread output until this little. */
+const UNREAD_MAX = 64 * 1024;
+const UNREAD_OK = 16 * 1024;
 /** How often cards get a new picture of a terminal, how tall it is, and how long after its last output an agent counts as working. */
 const PICTURE_MS = 500;
 const PICTURE_LINES = 14;
 const WORKING_MS = 1600;
 /** What an agent says when the conversation it should continue does not exist (it was opened before, but never used). */
 const NO_CONVERSATION = /No conversation found/i;
+/** It says so right after it was started. */
+const AT_ONCE_MS = 60_000;
 
 interface Live {
   pane: Pane;
@@ -38,8 +43,9 @@ interface Live {
   stopping?: boolean;
   /** The last picture sent to browsers, and the output it covers. */
   picture?: { json: string; upTo: number; screen: PaneScreen };
-  /** When a person last typed here. */
+  /** When a person last typed here, and when they last gave the agent something to do. */
   typedAt?: number;
+  toldAt?: number;
 }
 
 /** A started process that has no pane record yet. */
@@ -54,8 +60,12 @@ export interface PaneManagerDeps {
   /** Absolute path of the cic-mcp server script. */
   mcpScript: string;
   notices: PaneNotices;
+  /** The project as it is now: trust can be withdrawn, or the project removed, while an agent is being prepared. */
+  current: (projectId: string) => Project | null;
   /** An agent was started in a pane (first time or again). */
   onStarted?: (project: Project, pane: Pane) => void;
+  /** An agent's folder was brought up to the main checkout. */
+  onCaughtUp?: (project: Project, pane: Pane) => void;
   /** An agent stopped. */
   onExited?: (pane: Pane) => void;
   /** Does a person have this pane's keyboard? */
@@ -132,6 +142,17 @@ export class PaneManager {
 
   lastTyped(paneId: string): number {
     return this.live.get(paneId)?.typedAt ?? 0;
+  }
+
+  /** When a person last gave this agent something to do, since it was started. */
+  lastTold(paneId: string): number {
+    return this.live.get(paneId)?.toldAt ?? 0;
+  }
+
+  /** A person gave this agent something to do. */
+  told(paneId: string): void {
+    const l = this.live.get(paneId);
+    if (l) l.toldAt = Date.now();
   }
 
   private publish(pane: Pane) {
@@ -215,11 +236,32 @@ export class PaneManager {
     if (!resolved?.exe) throw new RpcError('not_found', `${resolved?.def.label ?? old.agent} is not installed any more.`);
     if (!fs.existsSync(old.cwd)) throw new RpcError('not_found', `The folder this agent worked in is gone: ${old.cwd}`);
     const resume = !opts.fresh && resolved.def.resume;
+    if (!this.deps.store.activeTask(paneId)) await this.catchUp(project, paneId);
+    if (this.live.has(paneId)) throw new RpcError('conflict', 'That agent is still running.');
     const sessionId = resume ? old.sessionId : resolved.def.ownSessionId ? crypto.randomUUID() : null;
     const live = this.spawn(project, old, resolved.def, resolved.exe, { cols: opts.cols ?? 100, rows: opts.rows ?? 30, sessionId, resume, extraSkills: [] });
     const pane = this.deps.store.setPaneRelaunched(paneId, sessionId, resume);
     this.adopt(live, project, pane);
     return pane;
+  }
+
+  /**
+   * Before new work: give an agent whose earlier work is all merged (or that did none) today's code. Agents keep their
+   * folder, so without this they would build on the code of their first day, and everything they ever
+   * did would count as part of the new change. False when its folder holds work that isn't merged.
+   */
+  async catchUp(project: Project, paneId: string): Promise<boolean> {
+    const pane = this.deps.store.requirePane(paneId);
+    if (!pane.isolated || !pane.branch || pane.role !== 'worker' || !fs.existsSync(pane.cwd)) return false;
+    const at = await catchUp(project.root, pane.cwd);
+    if (!at) return false;
+    if (at === pane.baseRef) return true;
+    const now = this.deps.store.setPaneBase(paneId, at);
+    const l = this.live.get(paneId);
+    if (l) l.pane = now;
+    this.publish(now);
+    if (l) this.deps.onCaughtUp?.(project, now);
+    return true;
   }
 
   /** Launch the CLI. The caller records the pane and then adopts the returned process. */
@@ -230,6 +272,8 @@ export class PaneManager {
     exe: string,
     opts: { cols: number; rows: number; sessionId: string | null; resume: boolean; extraSkills: { name: string; description: string; body: string; dir: string }[] },
   ): Launched {
+    if (this.shutDown) throw new RpcError('conflict', 'CIC is stopping.');
+    if (!this.deps.current(project.id)?.trusted) throw new RpcError('forbidden', 'Trust this project before starting agents in it.');
     const { id, cwd } = at;
     const token = crypto.randomBytes(32).toString('hex');
     const stateDir = path.join(this.deps.cicHome, 'panes', id);
@@ -250,9 +294,10 @@ export class PaneManager {
         resume: opts.resume,
       }),
     );
-    // Never hand the daemon's own session token to an agent.
+    // Nothing the daemon was started with (CIC_TOKEN, CIC_HOME, CIC_PORT): an agent that works on CIC
+    // itself and starts the one it builds would open this one's database.
     const env: Record<string, string> = {};
-    for (const [k, v] of Object.entries(process.env)) if (v !== undefined && k.toUpperCase() !== 'CIC_TOKEN') env[k] = v;
+    for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !/^CIC_/i.test(k)) env[k] = v;
     env.TERM = 'xterm-256color';
     env.COLORTERM = 'truecolor';
     env.CIC_PANE_ID = id;
@@ -283,11 +328,25 @@ export class PaneManager {
     this.live.set(id, live);
     this.byToken.set(token, { paneId: id, projectId: project.id });
 
+    let unread = 0;
+    let waiting = false;
     proc.onData((data) => {
-      live.buffer = (live.buffer + data).slice(-SCROLLBACK_CHARS);
+      live.buffer += data;
+      // Cut now and then: doing it for every few letters means copying half a megabyte each time.
+      if (live.buffer.length > 2 * SCROLLBACK_CHARS) live.buffer = live.buffer.slice(-SCROLLBACK_CHARS);
       live.total += data.length;
       live.lastOutputAt = Date.now();
-      live.screen.write(data);
+      unread += data.length;
+      live.screen.write(data, () => {
+        unread -= data.length;
+        if (!waiting || unread > UNREAD_OK) return;
+        waiting = false;
+        proc.resume();
+      });
+      if (!waiting && unread > UNREAD_MAX) {
+        waiting = true;
+        proc.pause();
+      }
       live.pending += data;
       live.timer ??= setTimeout(() => this.flush(live), FLUSH_MS);
     });
@@ -305,10 +364,13 @@ export class PaneManager {
       live.screen.dispose();
       // Exit events can arrive after the daemon shut down (state already closed).
       if (this.shutDown) return;
-      if (live.pending) this.deps.hub.broadcast(Topics.paneOutput, { paneId: id, data: live.pending, start: live.total - live.pending.length });
+      if (live.pending) this.deps.hub.output(id, live.pending, live.total - live.pending.length);
+      // Its project was removed from CIC, and everything known about the pane with it.
+      if (!this.deps.store.pane(id)) return;
       let gone = this.deps.store.setPaneStatus(id, 'exited', exitCode);
-      // Continuing again would fail the same way: next time it starts clean.
-      if (gone.spoken && exitCode !== 0 && NO_CONVERSATION.test(live.buffer.slice(-4000))) gone = this.deps.store.setPaneSpoken(id, false);
+      // Continuing again would fail the same way: next time it starts clean. (Not when it merely printed these words some time.)
+      const atOnce = !live.stopping && Date.now() - live.startedAt < AT_ONCE_MS;
+      if (gone.spoken && exitCode !== 0 && atOnce && NO_CONVERSATION.test(live.buffer.slice(-4000))) gone = this.deps.store.setPaneSpoken(id, false);
       this.publish(gone);
       this.deps.onExited?.(gone);
     });
@@ -322,7 +384,7 @@ export class PaneManager {
     live.timer = null;
     const chunk = live.pending;
     live.pending = '';
-    if (chunk) this.deps.hub.broadcast(Topics.paneOutput, { paneId: live.pane.id, data: chunk, start: live.total - chunk.length });
+    if (chunk) this.deps.hub.output(live.pane.id, chunk, live.total - chunk.length);
   }
 
   /**
@@ -362,7 +424,7 @@ export class PaneManager {
   attach(paneId: string): { pane: Pane; buffer: string; end: number; cols: number; rows: number } {
     const pane = this.deps.store.requirePane(paneId);
     const l = this.live.get(paneId);
-    return { pane, buffer: l?.buffer ?? '', end: l?.total ?? 0, ...(l?.screen.size ?? { cols: 100, rows: 30 }) };
+    return { pane, buffer: l?.buffer.slice(-SCROLLBACK_CHARS) ?? '', end: l?.total ?? 0, ...(l?.screen.size ?? { cols: 100, rows: 30 }) };
   }
 
   write(paneId: string, data: string): boolean {
@@ -402,7 +464,10 @@ export class PaneManager {
     this.deliveries.typed(paneId, shows === 'question' ? false : leavesWords(data));
     if (l) l.typedAt = Date.now();
     // Answering a start-up question with Enter is not yet a conversation; text in the input box is.
-    if (l && data.includes('\r') && shows === 'ready') this.spoken(paneId);
+    if (l && data.includes('\r') && shows === 'ready') {
+      l.toldAt = Date.now();
+      this.spoken(paneId);
+    }
     return this.write(paneId, data);
   }
 
@@ -414,9 +479,9 @@ export class PaneManager {
     this.publish(l.pane);
   }
 
-  /** Give the agent a message as soon as its input box is ready. Resolves false if it stopped before that. */
-  deliver(paneId: string, text: string): Promise<boolean> {
-    return this.deliveries.send(paneId, text).then((sent) => {
+  /** Give the agent a message as soon as its input box is ready. Resolves false if it stopped before that, or if it was no longer `wanted`. */
+  deliver(paneId: string, text: string, wanted?: () => boolean): Promise<boolean> {
+    return this.deliveries.send(paneId, text, wanted).then((sent) => {
       if (sent && !this.shutDown) this.spoken(paneId);
       return sent;
     });
@@ -480,6 +545,16 @@ export class PaneManager {
 
   livePanes(): Pane[] {
     return [...this.live.values()].map((l) => l.pane);
+  }
+
+  /** Told to stop, but its program has not ended yet. */
+  isStopping(paneId: string): boolean {
+    return this.live.get(paneId)?.stopping ?? false;
+  }
+
+  /** Resolves once a pane that was told to stop has stopped (or won't). */
+  async stopped(paneId: string): Promise<void> {
+    for (let i = 0; i < 200 && this.isStopping(paneId); i++) await new Promise((r) => setTimeout(r, 50));
   }
 
   /** Daemon shutdown: stop every pane; their exit events are ignored from now on. */

@@ -55,7 +55,8 @@ export function travel(stage: HTMLElement, ghosts: HTMLElement, before: Map<stri
   for (const [part, { el, rect }] of before) {
     if (after.has(part)) continue;
     const ghost = el.cloneNode(true) as HTMLElement;
-    ghost.removeAttribute('data-part');
+    // Only a picture: nothing may take it for the terminal it was, above all not the keyboard.
+    for (const a of ['data-part', 'data-center', 'data-home', 'aria-describedby']) ghost.removeAttribute(a);
     ghost.setAttribute('aria-hidden', 'true');
     ghost.inert = true;
     Object.assign(ghost.style, { position: 'absolute', left: `${rect.x}px`, top: `${rect.y}px`, width: `${rect.w}px`, height: `${rect.h}px`, transform: 'none' });

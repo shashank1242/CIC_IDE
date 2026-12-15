@@ -284,6 +284,17 @@ export class IndexStore {
       .map((r) => ({ ...summary(r), code: r.code ?? '' }));
   }
 
+  /** Every snippet that other code uses, and by how many. */
+  usedSnippets(projectId: string): { file: string; startLine: number; endLine: number; used: number }[] {
+    return (this.db
+      .prepare(
+        `SELECT s.file, s.start_line, s.end_line, u.n FROM
+           (SELECT dst, COUNT(DISTINCT src) AS n FROM edges WHERE project_id = ? AND kind != 'contains' GROUP BY dst) u
+         JOIN snippets s ON s.project_id = ? AND s.id = u.dst`,
+      )
+      .all(projectId, projectId) as { file: string; start_line: number; end_line: number; n: number }[]).map((r) => ({ file: r.file, startLine: Number(r.start_line), endLine: Number(r.end_line), used: Number(r.n) }));
+  }
+
   /** Links between the snippets of one file. */
   linksWithin(projectId: string, file: string): { from: string; to: string; weight: number }[] {
     return (this.db

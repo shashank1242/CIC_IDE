@@ -103,6 +103,8 @@ export const useAgents = create<AgentsState>((set, get) => ({
     const pane = get().panes.find((p) => p.id === id);
     if (!pane) return;
     set({ activePane: id, focusPane: id });
+    // Its terminal, not the code it works on.
+    if (useApp.getState().look === 'code') useApp.getState().setLook('terminals');
     useApp.getState().goTo(pane.part);
   },
   openReview: (reviewing) => {
@@ -114,6 +116,8 @@ export const useAgents = create<AgentsState>((set, get) => ({
     if (!projectId) return null;
     try {
       const pane = await connection.request('panes.create', { projectId, ...opts }, 180_000);
+      // Another project is open by now: it has no business there.
+      if (get().projectId !== projectId) return pane;
       set((s) => ({ panes: upsert(s.panes, pane), activePane: pane.id, focusPane: pane.id }));
       return pane;
     } catch (err) {
@@ -126,7 +130,7 @@ export const useAgents = create<AgentsState>((set, get) => ({
     try {
       const { paneId } = await connection.request('parts.wake', { projectId, part }, 180_000);
       // Starting takes a while. Whoever went elsewhere meanwhile keeps the keyboard where they are.
-      if (useApp.getState().part === part) set({ activePane: paneId, focusPane: paneId });
+      if (get().projectId === projectId && useApp.getState().part === part) set({ activePane: paneId, focusPane: paneId });
     } catch (err) {
       fail(err);
     }
@@ -136,7 +140,7 @@ export const useAgents = create<AgentsState>((set, get) => ({
     if (!projectId) return null;
     try {
       const h = await connection.request('handoffs.send', { projectId, fromPart: from, toPart: to, work, note, ...(snippetIds?.length ? { snippetIds } : {}), ...(ask ? { ask } : {}), ...(taskId ? { taskId } : {}) });
-      set((s) => ({ handoffs: s.handoffs.some((x) => x.id === h.id) ? s.handoffs : [...s.handoffs, h] }));
+      if (get().projectId === projectId) set((s) => ({ handoffs: s.handoffs.some((x) => x.id === h.id) ? s.handoffs : [...s.handoffs, h] }));
       return h;
     } catch (err) {
       return fail(err);

@@ -6,6 +6,7 @@ import { loadMonaco, monacoLanguage } from './monaco';
 import { SharedSnippet } from './coedit';
 import { connection, message, useApp } from '../store';
 import { Icon } from '../ui/Icon';
+import { tabKeys } from '../ui/tabs';
 import { LinkList, neighbours } from './LinkList';
 import { useTeam } from '../team/store';
 
@@ -95,6 +96,8 @@ export function Inspector({ projectId, nodeId, onNavigate, onRenamed }: Props) {
         renderLineHighlight: 'line',
         padding: { top: 8 },
         readOnly: true,
+        // Tab indents here, so there has to be another way out.
+        ariaLabel: 'Code of this snippet. Control and backquote leaves it.',
       });
       // Undo / redo your own changes only, never a teammate's.
       ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyZ, () => shared.current?.undo());
@@ -204,6 +207,7 @@ export function Inspector({ projectId, nodeId, onNavigate, onRenamed }: Props) {
       <div className="inspector-actions">
         {detail && <span className="path-end meta mono"><bdi>{detail.file}:{detail.startLine + 1}–{detail.endLine + 1}</bdi></span>}
         <span className="grow" />
+        <span className="meta leave"><span className="kbd">Ctrl `</span> leaves the code</span>
         <span className="small" role="status">
           {working ? <span className="muted">Saving…</span>
             : save.kind === 'saved' && !dirty ? <span className="ok">Saved</span>
@@ -221,7 +225,7 @@ export function Inspector({ projectId, nodeId, onNavigate, onRenamed }: Props) {
           <Icon name="alert" />
           <span className="grow">This throws away everyone's unsaved edits here.</span>
           <button className="btn danger small" onClick={() => void discard()}>Discard for all</button>
-          <button className="btn ghost small" onClick={() => setConfirmDiscard(false)}>Keep</button>
+          <button className="btn ghost small" autoFocus onClick={() => setConfirmDiscard(false)}>Keep</button>
         </div>
       )}
       {save.kind === 'error' && (
@@ -272,7 +276,7 @@ export function Inspector({ projectId, nodeId, onNavigate, onRenamed }: Props) {
       <div className="editor-host" ref={host} />
       {detail && (
         <div className="inspector-links">
-          <div className="segmented" role="tablist" aria-label="Links">
+          <div className="segmented" role="tablist" aria-label="Links" onKeyDown={tabKeys}>
             <button role="tab" aria-selected={direction === 'incoming'} onClick={() => setDirection('incoming')}>Used by <span className="n">{neighbours(detail.incoming)}</span></button>
             <button role="tab" aria-selected={direction === 'outgoing'} onClick={() => setDirection('outgoing')}>Uses <span className="n">{neighbours(detail.outgoing)}</span></button>
           </div>

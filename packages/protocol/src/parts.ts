@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { SnippetSummary } from './models.js';
+import { FileChange, VerificationState } from './review.js';
 
 /**
  * The project as a handful of parts, opened level by level: the Origin (everything), then folders,
@@ -51,12 +52,21 @@ export const PartLevel = z.object({
 });
 export type PartLevel = z.infer<typeof PartLevel>;
 
+/** What didn't fit on a level: whose it is, and from which one on. */
+const PAGE = /^(.*\/\/(?:files|more))(?:\/(\d+))?$/;
+/** Is `id` a later page of the list that the group `of` is a page of? */
+function laterPage(of: string, id: string): boolean {
+  const a = PAGE.exec(of);
+  const b = a && PAGE.exec(id);
+  return Boolean(a && b && a[1] === b[1] && Number(b[2] ?? 0) > Number(a[2] ?? 0));
+}
+
 /** Is `id` this part, or somewhere inside it? */
 export function partHolds(part: Pick<Part, 'id' | 'kind' | 'holds'>, id: string): boolean {
   if (part.id === id || part.kind === 'origin') return true;
   const within = (root: string) => id === root || id.startsWith(`${root}/`) || id.startsWith(`${root}#`);
   if (part.kind !== 'group' && part.kind !== 'snippet' && within(part.id)) return true;
-  return part.holds.some(within);
+  return part.holds.some(within) || (part.kind === 'group' && laterPage(part.id, id));
 }
 
 /** The snippet id in a snippet part's id, or null. */
@@ -102,12 +112,44 @@ export const PaneScreen = z.object({
 });
 export type PaneScreen = z.infer<typeof PaneScreen>;
 
+/** The code of a part as it looks from far away. */
+export const CodePicture = z.object({
+  /** Index version this was made from. */
+  version: z.number(),
+  files: z.array(z.object({
+    path: z.string(),
+    /** Which child of the part's level it is in (index into `children`), or -1. */
+    child: z.number(),
+    lines: z.number(),
+    /** Three bytes a row, base64: indent, length, and how much other code uses it. A row can stand for several lines. */
+    rows: z.string(),
+  })),
+});
+export type CodePicture = z.infer<typeof CodePicture>;
+
+/** How far an agent's unmerged change has come, on exactly the code it is now. */
+export const Proof = z.object({
+  paneId: z.string(),
+  state: VerificationState,
+  files: z.array(z.object({
+    file: z.string(),
+    status: FileChange.shape.status,
+    /** Changed lines in the agent's copy, as ranges with both ends included, counted from 0. Empty for a new file. */
+    lines: z.array(z.tuple([z.number(), z.number()])),
+  })),
+});
+export type Proof = z.infer<typeof Proof>;
+
 const Id = z.string().min(1).max(100);
 const SnippetIds = z.array(Id).max(500);
 
 export const PartMethods = {
   /** One part and what is directly inside it. A part that is gone answers with its nearest parent. */
   'parts.level': { params: z.object({ projectId: Id, part: PartId }).strict(), result: PartLevel },
+  /** What the code of a part looks like. */
+  'parts.picture': { params: z.object({ projectId: Id, part: PartId }).strict(), result: CodePicture },
+  /** The unmerged changes of a project's agents, and whether the checks passed on them. */
+  'review.proofs': { params: z.object({ projectId: Id }).strict(), result: z.array(Proof) },
   /** Folders and files by name. */
   'parts.find': {
     params: z.object({ projectId: Id, query: z.string().max(200), limit: z.number().int().min(1).max(100).optional() }).strict(),

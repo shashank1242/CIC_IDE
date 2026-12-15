@@ -1,10 +1,11 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import type { Handoff, Pane, PaneScreen, PartLevel, Project } from '@cic/protocol';
 import { useApp } from '../store';
 import { useAgents } from '../agents/store';
 import { PaneLockBar, PaneNoticeBar, StartDialog, useDiscard } from '../agents/PaneBits';
 import { TerminalView } from '../agents/TerminalView';
 import { Icon } from '../ui/Icon';
+import { tabKeys } from '../ui/tabs';
 import { Menu, type MenuItem } from '../ui/Menu';
 import { Inspector } from './Inspector';
 import { KIND_ICON, Picture, StateMark, count, sizeOf, waitingWord } from './PartCard';
@@ -23,10 +24,12 @@ interface Props {
   onFull(full: boolean): void;
   onHandOff(): void;
   onGrab(e: React.PointerEvent): void;
+  /** Its code, for while it sleeps. */
+  code?: ReactNode;
 }
 
 /** The terminal you are at. */
-export function Center({ project, level, sessions, session, state, screen, arriving, full, onFull, onHandOff, onGrab }: Props) {
+export function Center({ project, level, sessions, session, state, screen, arriving, full, onFull, onHandOff, onGrab, code }: Props) {
   const { part } = level;
   const profiles = useAgents((s) => s.profiles);
   const [starting, setStarting] = useState(false);
@@ -72,7 +75,7 @@ export function Center({ project, level, sessions, session, state, screen, arriv
         {(state !== 'asleep' || session) && <StateMark state={state} />}
         <span className="grow" />
         {snippet && (
-          <div className="segmented" role="tablist" aria-label="What to show">
+          <div className="segmented" role="tablist" aria-label="What to show" onKeyDown={tabKeys}>
             <button role="tab" aria-selected={view === 'code'} onClick={() => setView('code')}>Code</button>
             <button role="tab" aria-selected={view === 'terminal'} onClick={() => setView('terminal')}>Terminal</button>
           </div>
@@ -88,8 +91,8 @@ export function Center({ project, level, sessions, session, state, screen, arriv
         </button>
       </header>
 
-      {tabs.length > 1 && showTerminal && (
-        <div className="sessions" role="tablist" aria-label="Terminals here">
+      {tabs.length > (session ? 1 : 0) && showTerminal && (
+        <div className="sessions" role="tablist" aria-label="Terminals here" onKeyDown={tabKeys}>
           {tabs.map((p) => (
             <button key={p.id} role="tab" aria-selected={p.id === session?.id} onClick={() => select(p.id)} title={p.branch ?? undefined}>
               {p.title}
@@ -107,14 +110,14 @@ export function Center({ project, level, sessions, session, state, screen, arriv
       ) : session && running ? (
         <>
           <div className="screen">
-            {settled ? <TerminalView key={`${session.id}:${session.launches}`} paneId={session.id} active running /> : screen && <Picture lines={screen.lines} />}
+            {settled ? <TerminalView key={`${session.id}:${session.launches}`} paneId={session.id} name={part.kind === 'origin' ? 'Origin' : part.label} active running /> : screen && <Picture lines={screen.lines} />}
             <PaneLockBar paneId={session.id} />
           </div>
           <PaneNoticeBar pane={session} />
           <Doing pane={session} />
         </>
       ) : (
-        <Asleep project={project} level={level} session={session} agent={usual ? usual.label : null} onWake={() => void wake(part.id)} />
+        <Asleep project={project} level={level} session={session} agent={usual ? usual.label : null} onWake={() => void wake(part.id)} code={code} />
       )}
       {starting && <StartDialog part={part.id} where={part.kind === 'origin' ? 'the Origin' : part.label} onClose={() => setStarting(false)} />}
       {dialog}
@@ -126,7 +129,7 @@ export function Center({ project, level, sessions, session, state, screen, arriv
 function Arriving({ h }: { h: Handoff }) {
   const act = (what: 'handoffs.now' | 'handoffs.cancel') => void useAgents.getState().handoffAct(what, h.id);
   return (
-    <div className={`pane-notice ${h.state === 'failed' ? 'attention' : ''}`} role="status">
+    <div className={`pane-notice ${h.state === 'failed' ? 'attention' : ''}`}>
       <Icon name="handoff" />
       <span className="grow clip"><b>{h.title || 'Shared knowledge'}</b> <span className="muted">{h.state === 'failed' && h.reason ? h.reason : waitingWord(h)}</span></span>
       {(h.state === 'queued' || h.state === 'writing' || h.state === 'failed') && <button className="btn small" onClick={() => act('handoffs.now')}>{h.state === 'failed' ? 'Send again' : 'Send now'}</button>}
@@ -144,6 +147,7 @@ function Doing({ pane }: { pane: Pane }) {
       {task ? <span className="clip" title={task.title}><span className="muted">T-{task.number}&nbsp;</span> {task.title}</span> : <span className="muted">No task</span>}
       {pane.intent && <span className="clip muted" title={pane.intent}>{pane.intent}</span>}
       <span className="grow" />
+      <span className="meta leave"><span className="kbd">Ctrl `</span> leaves the terminal</span>
       {files > 0 && <button className="btn ghost small" onClick={() => useAgents.getState().openReview(pane.id)}>{count(files, 'file')} changed</button>}
       <span className="row meta" title={pane.cwd}><Icon name={pane.branch ? 'branch' : 'folder'} size={12} /><span className="clip">{pane.branch ?? (pane.isolated ? 'a copy of the work under review' : 'your project folder')}</span></span>
     </footer>
@@ -151,7 +155,7 @@ function Doing({ pane }: { pane: Pane }) {
 }
 
 /** A terminal whose agent isn't running: what it looks after, and one line to put it to work. */
-function Asleep({ project, level, session, agent, onWake }: { project: Project; level: PartLevel; session: Pane | undefined; agent: string | null; onWake: () => void }) {
+function Asleep({ project, level, session, agent, onWake, code }: { project: Project; level: PartLevel; session: Pane | undefined; agent: string | null; onWake: () => void; code?: ReactNode }) {
   const { part } = level;
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -173,7 +177,8 @@ function Asleep({ project, level, session, agent, onWake }: { project: Project; 
   }
 
   return (
-    <div className="asleep">
+    <div className={`asleep ${code ? 'shows-code' : ''}`}>
+      {code}
       <div className="asleep-words">
         <h2>{origin ? 'The Origin' : name} is asleep</h2>
         <p>

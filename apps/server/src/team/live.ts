@@ -128,7 +128,7 @@ export class LiveTeam {
     return prev;
   }
 
-  /** The agent stopped: nobody types there any more. What waited for the keyboard goes ahead, and finds out for itself. */
+  /** The pane stopped: forget its lock. What waited for it runs now, and finds out that nobody is there. */
   forgetPane(paneId: string): void {
     if (this.locks.delete(paneId)) this.hub.broadcast(Topics.paneLock, this.lockOf(paneId));
     this.flushWaiting(paneId);

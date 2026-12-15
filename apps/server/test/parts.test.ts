@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { PartLevel, SnippetSummary } from '@cic/protocol';
 import { MAX_ON_LEVEL, PartTree, type FileMap } from '../src/parts.js';
+import { duty } from '../src/agents/profiles.js';
 import { world, type World } from './harness.js';
 
 const snippet = (file: string, n: number): SnippetSummary => ({
@@ -28,6 +29,7 @@ describe('the parts of a project', () => {
     // "apps" and "packages" say nothing by themselves, and stray files share one place.
     expect(ids(origin)).toEqual(['apps/server', 'apps/web', 'packages/core/src', 'packages/ui/src', '//files']);
     expect(origin.children.at(-1)).toMatchObject({ kind: 'group', label: '2 files', holds: ['package.json', 'README.md'] });
+    expect(duty('//files')).toMatch(/^You look after the loose files at the top in this project/);
     expect(origin.links).toEqual([['apps/web', 'apps/server', 2], ['packages/core/src', 'apps/server', 1]]);
   });
 
@@ -66,6 +68,22 @@ describe('the parts of a project', () => {
       at = next;
     }
     for (const f of many) expect([...seen].some((p) => f === p || f.startsWith(`${p}/`)), f).toBe(true);
+  });
+
+  it('keeps its size when folders and stray files share a level, and every folder can be reached', () => {
+    for (const n of [11, 12, 13, 30]) {
+      // The folder that comes last by name is the biggest, so it has to be on the first page.
+      const dirs = Array.from({ length: n }, (_, i) => `d${String(i).padStart(2, '0')}`);
+      const t = tree(['README.md', 'package.json', ...dirs.flatMap((d, i) => Array.from({ length: i + 1 }, (_, k) => `${d}/${k}.ts`))]);
+      const reached = new Set<string>();
+      const look = (id: string) => {
+        const l = t.level(id);
+        expect(l.children.length, `${n} folders, "${id}"`).toBeLessThanOrEqual(MAX_ON_LEVEL);
+        for (const c of l.children) (c.id.includes('//more/') ? look(c.id) : reached.add(c.id));
+      };
+      look('');
+      expect([...reached].sort()).toEqual(['//files', ...dirs]);
+    }
   });
 
   it('pages through a file with many snippets', () => {

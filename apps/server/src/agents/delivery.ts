@@ -62,7 +62,9 @@ function paletteColour(n: number): string {
 export class Screen {
   private readonly term: HeadlessTerminal;
   constructor(cols: number, rows: number, reply: (data: string) => void = () => undefined) {
-    this.term = new Terminal({ cols, rows, scrollback: 0, allowProposedApi: true });
+    // Never 0: without any, xterm loses a row when a terminal becomes narrower and lower at once, and the next line
+    // feed throws, in a timer nobody can catch. That stopped all of CIC, and every agent with it.
+    this.term = new Terminal({ cols, rows, scrollback: 100, allowProposedApi: true });
     this.term.onData(reply);
     for (const [code, colour] of Object.entries(COLOURS)) {
       this.term.parser.registerOscHandler(Number(code), (data) => {
@@ -72,8 +74,9 @@ export class Screen {
       });
     }
   }
-  write(data: string): void {
-    this.term.write(data);
+  /** `done`: once it has been drawn. */
+  write(data: string, done?: () => void): void {
+    this.term.write(data, done);
   }
   resize(cols: number, rows: number): void {
     this.term.resize(cols, rows);
@@ -94,7 +97,8 @@ export class Screen {
         if (!c || c.getWidth() === 0) continue;
         const colour = c.isDim() ? 'dim' : c.isFgRGB() ? `#${c.getFgColor().toString(16).padStart(6, '0')}` : c.isFgPalette() ? paletteColour(c.getFgColor()) : null;
         const last = runs.at(-1);
-        const ch = c.getChars() || ' ';
+        // One place on the screen can hold any number of accents.
+        const ch = c.getChars().slice(0, 8) || ' ';
         if (last && (last[1] === colour || ch === ' ')) last[0] += ch;
         else runs.push([ch, colour]);
       }
@@ -111,7 +115,7 @@ export class Screen {
   text(): string {
     const b = this.term.buffer.active;
     const out: string[] = [];
-    for (let i = 0; i < this.term.rows; i++) out.push(b.getLine(b.viewportY + i)?.translateToString(true) ?? '');
+    for (let i = 0; i < this.term.rows; i++) out.push(b.getLine(b.viewportY + i)?.translateToString(true).slice(0, 4000) ?? '');
     return out.join('\n');
   }
   dispose(): void {
@@ -127,7 +131,7 @@ export function plainText(text: string): string {
   return text
     .replace(/\r\n?/g, '\n')
     .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '')
-    .replace(/[\u200b\u2060\u202a-\u202e\u2066-\u2069\ufeff]|[\u{e0000}-\u{e007f}]/gu, '');
+    .replace(/[\u061c\u200b\u200e\u200f\u2060\u202a-\u202e\u2066-\u2069\ufeff]|[\u{e0000}-\u{e01ef}]/gu, '');
 }
 
 /**
@@ -157,6 +161,8 @@ export interface DeliveryTarget {
 
 interface Item {
   text: string;
+  /** Asked right before typing: it can wait for minutes, and by then nobody may want it any more. */
+  wanted: () => boolean;
   done: (delivered: boolean) => void;
 }
 interface Queue {
@@ -203,11 +209,11 @@ export class Deliveries {
     this.opt = { ...DEFAULTS, ...options };
   }
 
-  /** Resolves true once typed and sent, false if the agent stopped first. */
-  send(paneId: string, text: string): Promise<boolean> {
+  /** Resolves true once typed and sent, false if the agent stopped first or it is not wanted any more. */
+  send(paneId: string, text: string, wanted: () => boolean = () => true): Promise<boolean> {
     if (!this.target(paneId)) return Promise.resolve(false);
     return new Promise((done) => {
-      const item = { text: plainText(text), done };
+      const item = { text: plainText(text), wanted, done };
       const q = this.queues.get(paneId);
       if (q) q.items.push(item);
       else {
@@ -276,6 +282,8 @@ export class Deliveries {
     if (!q || q.busy) return;
     const t = this.target(paneId);
     if (!t) return this.drop(paneId);
+    while (q.items.length && !q.items[0]!.wanted()) q.items.shift()!.done(false);
+    if (!q.items.length) return this.finish(paneId, q, t.pane);
     const reason = this.blocked(q, t);
     if (reason) q.readyAt = null;
     else q.readyAt ??= Date.now();
