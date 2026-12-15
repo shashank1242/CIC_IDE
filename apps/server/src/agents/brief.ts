@@ -21,6 +21,9 @@ const about = (part: string, w: Words | null | undefined, commits: PastCommit[])
 
 /** What is known about a part of the project: shown to people on a sleeping terminal, and told to the agent that wakes there. */
 export class Briefs {
+  /** Commits found for each part, for one reading of the history (it is read again when HEAD moves). */
+  private readonly matched = new WeakMap<PastCommit[], Map<string, PastCommit[]>>();
+
   constructor(private readonly d: BriefDeps) {}
 
   /** What a part and the parts in it are for, and what people did there. */
@@ -28,9 +31,10 @@ export class Briefs {
     const tree = await this.d.parts.tree(project);
     const level = tree.level(wanted);
     const { part } = level;
-    const [words, all, ties] = await Promise.all([
+    const [words, all, ties, expert] = await Promise.all([
       this.d.parts.wordsOn(project, tree, level), this.d.history.of(project),
       part.snippet ? this.d.parts.snippetTies(project, part.snippet.id) : tree.ties(part.id),
+      this.d.parts.expert(project, tree, part),
     ]);
     const shipped = new Set(this.d.agents.listTasks(project.id).filter((t) => t.status === 'shipped').map((t) => t.paneId));
     const agents = broughtIn(all, this.d.agents.listPanes(project.id).filter((p) => shipped.has(p.id)));
@@ -40,11 +44,19 @@ export class Briefs {
       const by = agents.get(c.id);
       return by !== undefined && partHolds(p, by.part);
     };
-    const here = tree.touching([part], commits, 4, told)[0]!;
-    const below = tree.touching(level.children, commits, 1, told);
+    // Read once for each version of the code and each commit on top: the same answer on every visit after.
+    const seen = this.matched.get(all) ?? new Map<string, PastCommit[]>();
+    this.matched.set(all, seen);
+    const key = (p: Part) => `${tree.version}:${p.id}`;
+    const unread = [part, ...level.children].filter((p) => !seen.has(key(p)));
+    tree.touching(unread, commits, 4, told).forEach((found, i) => seen.set(key(unread[i]!), found));
+    if (seen.size > 2000) seen.clear();
+    const here = seen.get(key(part)) ?? [];
+    const below = level.children.map((c) => (seen.get(key(c)) ?? []).slice(0, 1));
     return {
       here: about(part.id, words[0], here), children: level.children.map((c, i) => about(c.id, words[i + 1], below[i]!)),
       ...ties,
+      ...expert,
     };
   }
 

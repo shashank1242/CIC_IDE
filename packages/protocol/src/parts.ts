@@ -145,6 +145,19 @@ export const About = z.object({
 });
 export type About = z.infer<typeof About>;
 
+/** A warning the code gives in a comment ("Never…", "Keep stable…"), quoted, and where it is. */
+export const Careful = z.object({ text: z.string(), name: z.string().nullable(), file: z.string(), from: z.number(), to: z.number() });
+export type Careful = z.infer<typeof Careful>;
+/** A piece of the part that much of the project uses: how many files really take it. */
+export const Piece = z.object({
+  id: PartId, name: z.string(), file: z.string(), from: z.number(), to: z.number(), users: z.number(),
+  /** There were more users than were checked one by one. */
+  more: z.boolean(),
+  /** The first sentence of its comment. */
+  says: z.string().nullable(),
+});
+export type Piece = z.infer<typeof Piece>;
+
 /** Another part, as seen from this one. */
 export const Tie = z.object({ id: PartId, label: z.string() });
 export type Tie = z.infer<typeof Tie>;
@@ -154,6 +167,9 @@ export const PartAbout = z.object({
   /** What its code leans on, and what leans on it, strongest first. */
   uses: z.array(Tie),
   usedBy: z.array(Tie),
+  /** What its comments warn about, and what the rest of the project uses most of it (after idle-c). */
+  careful: z.array(Careful),
+  pieces: z.array(Piece),
 });
 export type PartAbout = z.infer<typeof PartAbout>;
 

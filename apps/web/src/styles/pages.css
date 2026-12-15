@@ -203,7 +203,18 @@ button.stop:hover > i, li[data-drop] .stop > i { border-color: var(--text); back
 .first .told .btn { grid-area: auto; min-height: 30px; margin-top: 2px; font-size: var(--t-2); }
 .wanted { padding-left: 16px; display: grid; gap: 2px; }
 .past { color: var(--text-3); padding-bottom: 9px !important; }
-.past > p { grid-column: 2 / -1; }
+.past > .line { display: flex; gap: 5px; min-width: 0; }
+.line > .lead { flex: none; white-space: nowrap; }
+.line .one, .line > .one-line { flex: 1 1 auto; min-width: 0; }
+.fit { display: block; }
+.one { max-height: 1lh; overflow: hidden; overflow-wrap: anywhere; }
+.past .age { padding-left: 8px; }
+.known { margin-top: 14px; display: grid; gap: 6px; }
+.known h3 { font-weight: 400; }
+.known p { color: var(--text-2); }
+.known ul { list-style: none; padding: 0; display: grid; gap: 2px; }
+.known li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: baseline; gap: 10px; }
+.known .says { color: var(--text-3); font-size: var(--t-1); }
 .past.news { color: var(--text-2); }
 .past .own { color: var(--text-2); text-decoration: none !important; }
 .past.news .own { color: var(--text); }
@@ -253,7 +264,6 @@ button.stop:hover > i, li[data-drop] .stop > i { border-color: var(--text); back
 /* What a sleeping terminal says: what it is for, its code, and where the work there stopped */
 .age { flex: none; font-size: var(--t-1); color: var(--text-3); white-space: nowrap; }
 .age.news, .age b { color: var(--text); }
-.past .age { font-size: inherit; }
 .what { flex: none; max-height: 1lh; overflow: hidden; margin: 0 0 8px; font-size: var(--t-1); line-height: 1.4; color: var(--text-3); overflow-wrap: anywhere; text-wrap: wrap; min-height: 1lh; }
 .what.roomy { max-height: 2lh; }
 .tip { flex: none; padding: 0 0 5px; }

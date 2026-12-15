@@ -3,7 +3,7 @@ import { cut } from '@cic/protocol';
 
 /** Words in the room there is (set by the class): as many as fit, up to the end of a sentence or a word, never to the middle of one. */
 export function Fit({ text, className }: { text: string; className: string }) {
-  const el = useRef<HTMLParagraphElement>(null);
+  const el = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {
     const p = el.current!;
     let width = -1;
@@ -28,5 +28,6 @@ export function Fit({ text, className }: { text: string; className: string }) {
     if (document.fonts.status !== 'loaded') void document.fonts.ready.then(fit);
     return () => o.disconnect();
   }, [text]);
-  return <p className={className} ref={el} />;
+  // A span, so it can stand inside a button or a line of text.
+  return <span className={`fit ${className}`} ref={el} />;
 }

@@ -298,6 +298,37 @@ export class IndexStore {
       .all(projectId, projectId) as { file: string; start_line: number; end_line: number; n: number }[]).map((r) => ({ file: r.file, startLine: Number(r.start_line), endLine: Number(r.end_line), used: Number(r.n) }));
   }
 
+  /** Which files import which, for the whole project. Reads a lot: for the background worker. */
+  imports(projectId: string): [from: string, to: string][] {
+    return (this.db
+      .prepare(
+        `SELECT DISTINCT a.file AS f, b.file AS t FROM edges e
+         JOIN snippets a ON a.project_id = e.project_id AND a.id = e.src
+         JOIN snippets b ON b.project_id = e.project_id AND b.id = e.dst
+         WHERE e.project_id = ? AND e.kind = 'imports' AND a.file != b.file`,
+      )
+      .all(projectId) as { f: string; t: string }[]).map((r) => [r.f, r.t]);
+  }
+
+  /** Every outermost snippet that code in other files seems to use, and which files those are. Reads a lot: for the background worker. */
+  users(projectId: string): { id: string; name: string; file: string; from: number; to: number; users: string[] }[] {
+    const rows = this.db
+      .prepare(
+        `SELECT b.id, b.name, b.file, b.start_line AS s, b.end_line AS t, a.file AS user FROM edges e
+         JOIN snippets a ON a.project_id = e.project_id AND a.id = e.src
+         JOIN snippets b ON b.project_id = e.project_id AND b.id = e.dst
+         WHERE e.project_id = ? AND e.kind NOT IN ('contains', 'imports') AND a.file != b.file AND b.parent_id IS NULL AND b.kind NOT IN ('block', 'section', 'rule') AND b.name != '' GROUP BY b.id, a.file`,
+      )
+      .all(projectId) as { id: string; name: string; file: string; s: number; t: number; user: string }[];
+    const out = new Map<string, { id: string; name: string; file: string; from: number; to: number; users: string[] }>();
+    for (const r of rows) {
+      const u = out.get(r.id);
+      if (u) u.users.push(r.user);
+      else out.set(r.id, { id: r.id, name: r.name, file: r.file, from: Number(r.s), to: Number(r.t), users: [r.user] });
+    }
+    return [...out.values()];
+  }
+
   /** The files a file imports from. */
   importsOf(projectId: string, file: string): string[] {
     return (this.db

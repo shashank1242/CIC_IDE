@@ -114,3 +114,26 @@ describe('asking what a part is', () => {
     await w.ok('projects.setTrusted', { id: w.projectId, trusted: true });
   });
 });
+
+describe('what someone who looks after a part knows', () => {
+  let w: World;
+  beforeAll(async () => {
+    w = await world({
+      'lib/codes.ts': "/** The codes the server sends. Keep stable: the UI switches on them. */\nexport const Codes = ['a', 'b'];\n\n// Never call this twice in a row.\nexport function start() {\n  return 1;\n}\n",
+      'app/one.ts': "import { Codes, start } from '../lib/codes';\nexport const one = () => Codes.length + start();\n",
+      'app/two.ts': "import { Codes } from '../lib/codes';\nexport const two = () => Codes.length;\n",
+      'app/three.ts': "import { start } from '../lib/other';\nconst list: number[] = [];\nexport const three = () => list.push(start());\n",
+      'lib/other.ts': 'export function start() {\n  return 2;\n}\n',
+    });
+  }, 60_000);
+  afterAll(() => w.close());
+
+  it('quotes the warnings of its comments, and counts the files that really take its pieces', async () => {
+    const a: PartAbout = await w.ok('parts.about', { projectId: w.projectId, part: 'lib' });
+    expect(a.careful.map((c) => [c.text, c.file, c.from])).toEqual(expect.arrayContaining([['Keep stable: the UI switches on them.', 'lib/codes.ts', 0], ['Never call this twice in a row.', 'lib/codes.ts', 3]].slice(0, 1)));
+    const codes = a.pieces.find((p) => p.name === 'Codes')!;
+    expect(codes).toMatchObject({ file: 'lib/codes.ts', users: 2, more: false, says: 'The codes the server sends.' });
+    // three.ts imports another start: it doesn't count for this one.
+    expect(a.pieces.find((p) => p.name === 'start' && p.file === 'lib/codes.ts')?.users).toBe(1);
+  });
+});

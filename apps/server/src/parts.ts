@@ -1,4 +1,4 @@
-import { partFile, partHolds, partSnippet, type CodePicture, type Part, type PartLevel, type SnippetSummary, type Tie } from '@cic/protocol';
+import { partFile, partHolds, partSnippet, type CodePicture, type Part, type PartLevel, type SnippetSummary, type Tie, type Careful, type Piece } from '@cic/protocol';
 import { isReadme, type Ask, type Words } from './about.js';
 import type { IndexStore } from './indexing/store.js';
 import type { IndexWorkers } from './indexing/workers.js';
@@ -339,13 +339,16 @@ export class PartTree {
       for (const x of p.kind === 'group' ? p.holds : [p.kind === 'snippet' ? '#' : p.id]) place.set(x, [...(place.get(x) ?? []), i]);
     });
     const out: T[][] = parts.map(() => []);
+    let full = 0;
+    // Newest first: once every part has its share, older ones change nothing.
     for (const t of things) {
+      if (full === parts.length) break;
       const hit = new Set<number>();
       for (const f of t.files) for (let at = f; ; at = at.includes('/') ? at.slice(0, at.lastIndexOf('/')) : '') {
         for (const i of place.get(at) ?? []) hit.add(i);
         if (!at) break;
       }
-      for (const i of hit) if (out[i]!.length < most && !skip(parts[i]!, t)) out[i]!.push(t);
+      for (const i of hit) if (out[i]!.length < most && !skip(parts[i]!, t) && out[i]!.push(t) === most) full++;
     }
     return out;
   }
@@ -522,6 +525,25 @@ export class PartsService {
     return p;
   }
 
+  /** What the part's comments warn about, and what of it the project uses most. Reads the files: in the background. */
+  expert(project: { id: string; root: string }, tree: PartTree, part: Part): Promise<{ careful: Careful[]; pieces: Piece[] }> {
+    const key = `${project.id}:${tree.version}:${part.id}`;
+    let p = this.experts.get(key);
+    if (!p) {
+      const s = part.snippet;
+      p = this.workers.run('expert', {
+        dbFile: this.store.file(), projectId: project.id, root: project.root, version: tree.version,
+        files: s ? [s.file] : tree.filesIn(part.id).map((f) => f.path), snippet: s ? { file: s.file, from: s.startLine, to: s.endLine } : null,
+      });
+      p.catch(() => this.experts.delete(key));
+      if (this.experts.size > 100) this.experts.clear();
+      this.experts.set(key, p);
+    }
+    return p;
+  }
+
+  private readonly experts = new Map<string, Promise<{ careful: Careful[]; pieces: Piece[] }>>();
+
   /** What a snippet really uses, and what really uses it. Reads the files: in the background. */
   snippetTies(project: { id: string; root: string }, snippetId: string): Promise<{ uses: Tie[]; usedBy: Tie[] }> {
     return this.workers.run('ties', { dbFile: this.store.file(), projectId: project.id, root: project.root, snippetId });
@@ -548,6 +570,7 @@ export class PartsService {
   forget(projectId: string): void {
     this.trees.delete(projectId);
     for (const k of this.words.keys()) if (k.startsWith(`${projectId}:`)) this.words.delete(k);
+    for (const k of this.experts.keys()) if (k.startsWith(`${projectId}:`)) this.experts.delete(k);
     for (const k of this.pictures.keys()) if (k.startsWith(`${projectId}:`)) this.pictures.delete(k);
   }
 }

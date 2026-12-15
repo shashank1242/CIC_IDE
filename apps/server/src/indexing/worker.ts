@@ -6,6 +6,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import { parentPort } from 'node:worker_threads';
 import { resolveProject, type Edge } from '@cic/indexer';
+import { expertOn, type ExpertInput } from '../expert.js';
+import type { Careful, Piece } from '@cic/protocol';
 import { aboutAll, snippetTies, type AboutInput, type TiesInput, type Words } from '../about.js';
 import { overviewOf, type Overview } from '../graph.js';
 import type { FileMap } from '../parts.js';
@@ -29,6 +31,7 @@ export interface WorkerTasks {
   files: { input: DbInput; output: FileMap };
   picture: { input: PictureInput; output: DrawnFile[] };
   about: { input: AboutInput; output: (Words | null)[] };
+  expert: { input: ExpertInput; output: { careful: Careful[]; pieces: Piece[] } };
   ties: { input: TiesInput; output: { uses: { id: string; label: string }[]; usedBy: { id: string; label: string }[] } };
 }
 
@@ -62,6 +65,7 @@ const run: { [K in keyof WorkerTasks]: (input: WorkerTasks[K]['input']) => Worke
   files: (input) => reading(input, (s) => s.fileMap(input.projectId)),
   picture: (input) => reading(input, (s) => drawFiles(s, input)),
   about: (input) => reading(input, (s) => aboutAll(s, input)),
+  expert: (input) => reading(input, (s) => expertOn(s, input)),
   ties: (input) => reading(input, (s) => snippetTies(s, input)),
 };
 

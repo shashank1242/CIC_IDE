@@ -1,11 +1,12 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { ago, changeWords, cut, isOpen, needsPerson, partFile, partHolds, standWord, type Handoff, type PartAbout, type PartLevel, type Project, type Strand } from '@cic/protocol';
+import { ago, changeWords, cut, isOpen, needsPerson, partFile, partHolds, standWord, type PartAbout, type PartLevel, type Project, type Strand } from '@cic/protocol';
 import { useApp } from '../store';
 import { useAgents } from '../agents/store';
 import { creatorName, useTeam } from '../team/store';
 import { isNews, seePart, useVisit } from '../lib/away';
 import { moment, useNow } from '../lib/clock';
 import { Knot } from './CardWords';
+import { Fit } from '../ui/Fit';
 import { partName } from './HandoffDialog';
 import { count, sizeOf } from './PartCard';
 import { headline, wordsOf } from './strands';
@@ -69,17 +70,20 @@ export function Thread({ project, level, strands, about }: Props) {
           i === lastNew && !quiet ? left : null,
           <li key={p.key} className={`past ${p.new ? 'news' : ''}`}>
             {'strand' in p ? <Knot s={p.strand} /> : <i className="knot by-hand" aria-hidden="true" />}
+            {/* One line each: what is done matters least to someone coming back. */}
             {'strand' in p ? (
-              <p>{standWord(p.strand)}: <Work s={p.strand} /><Where s={p.strand} here={part.id} />, <Age at={p.at} now={now} news={p.new} /></p>
+              <p className="line"><span className="lead">{standWord(p.strand)}<Where s={p.strand} here={part.id} />:</span><Work s={p.strand} one /></p>
             ) : 'commit' in p ? (
-              <p>Committed: <span className="own">{cut(p.commit.title, 72)}</span> by {p.commit.by}, <Age at={p.at} now={now} news={p.new} /></p>
+              <p className="line" title={`Committed by ${p.commit.by}: ${p.commit.title}`}><span className="lead">{p.commit.by}:</span><Fit className="own one" text={p.commit.title} /></p>
             ) : (
-              <p><Told h={p.told} /> <Age at={p.at} now={now} news={p.new} /></p>
+              <p className="line"><span className="lead">{p.told.fromPart === null ? 'You' : partName(p.told.fromPart, '')} told it:</span><Fit className="own one" text={`“${p.told.context || p.told.title}”`} /></p>
             )}
+            <Age at={p.at} now={now} news={p.new} />
           </li>,
         ])}
         {!quiet && lastNew === past.length && left}
       </ol>
+      <Expert about={about} />
     </div>
   );
 }
@@ -106,12 +110,46 @@ const Age = ({ at, now, news }: { at: number; now: number; news: boolean }) => (
 const Where = ({ s, here }: { s: Strand; here: string }) => (s.parts[0] === here ? null : <> in <To part={s.parts[0]!}>{partName(s.parts[0]!, '')}</To></>);
 
 /** The name of a piece of work. Leads to its change when it has one, else to the board. */
-function Work({ s }: { s: Strand }) {
+function Work({ s, one }: { s: Strand; one?: boolean }) {
   const open = () => (s.pane && s.stand !== 'working' ? useAgents.getState().openReview(s.pane.id) : useApp.getState().setPage('tasks'));
+  if (one) return <button className="link own one-line" onClick={open} title={s.title}><Fit className="one" text={s.title || 'its work'} /></button>;
   return <button className="link own" onClick={open} title={s.task ? `T-${s.task.number}: ${s.pane ? 'show the change' : 'show it on the board'}` : 'Show the change'}>{cut(s.title, 110) || (s.proof ? count(s.proof.files.length, 'file') : 'its work')}</button>;
 }
 
-const Told = ({ h }: { h: Handoff }) => <>{h.fromPart === null ? 'You' : <To part={h.fromPart}>{partName(h.fromPart, '')}</To>} told it: “{cut(h.context || h.title, 90)}”</>;
+
+/** What someone who looks after this part knows without reading all of it: its warnings, and what others use of it. */
+function Expert({ about }: { about: PartAbout | null }) {
+  if (!about || (!about.careful.length && !about.pieces.length)) return null;
+  const base = (f: string) => f.slice(f.lastIndexOf('/') + 1);
+  return (
+    <>
+      {about.careful.length > 0 && (
+        <section className="known" aria-label="What its code warns about">
+          <h3 className="meta">Careful</h3>
+          {about.careful.map((c) => (
+            <p key={`${c.file}:${c.from}`}>
+              “{cut(c.text, 220)}” <span className="meta">In the code of {c.name ?? base(c.file)}, <To part={c.file}>{base(c.file)}:{c.from + 1}</To></span>
+            </p>
+          ))}
+        </section>
+      )}
+      {about.pieces.length > 0 && (
+        <section className="known" aria-label="Used most in here">
+          <h3 className="meta">Used most in here</h3>
+          <ul>
+            {about.pieces.map((p) => (
+              <li key={p.id}>
+                <To part={p.id}><span className="mono">{p.name}</span></To>
+                <Fit className="says one" text={p.says ?? ''} />
+                <span className="meta">{p.users}{p.more ? '+' : ''} {p.users === 1 && !p.more ? 'file' : 'files'}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </>
+  );
+}
 
 function Ties({ label, ties }: { label: string; ties: PartAbout['uses'] | undefined }) {
   if (!ties?.length) return null;
