@@ -31,6 +31,9 @@ interface AppState {
   clone: CloneJob | null;
   /** The part of the project whose terminal is in the middle. Kept while you look at other pages. */
   part: string;
+  /** The project shows as a plain list of its code instead of terminals. */
+  list: boolean;
+  setList(list: boolean): void;
   /** Go to a part, from anywhere. `settled`: the address was an alias of it, so don't add a step to Back. */
   goTo(part: string, settled?: boolean): void;
   /** Go to a snippet's own place. */
@@ -74,9 +77,11 @@ export const useApp = create<AppState>((set, get) => ({
   indexStatus: {},
   clone: null,
   part: '',
+  list: false,
+  setList: (list) => set({ list }),
   goTo: (part, settled = false) => {
-    if (part === get().part && get().page === 'universe') return;
-    set({ part, page: 'universe' });
+    if (part === get().part && get().page === 'universe') return get().setList(false);
+    set({ part, page: 'universe', list: false });
     write(settled ? 'replace' : 'push');
   },
   showSnippet: (snippetId) => {
@@ -186,6 +191,9 @@ export function startConnection(): void {
   }
   wired = true;
   window.addEventListener('popstate', goToAddress);
+  // Browsers can keep a page you left, connection included: to teammates you would still be here, holding a keyboard.
+  window.addEventListener('pagehide', () => connection.stop());
+  window.addEventListener('pageshow', (e) => e.persisted && useApp.getState().auth === 'signed-in' && connection.start());
   connection.onStatus((status) => {
     useApp.setState({ status });
     if (status === 'closed') {

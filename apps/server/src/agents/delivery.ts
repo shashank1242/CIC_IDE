@@ -78,6 +78,9 @@ export class Screen {
   resize(cols: number, rows: number): void {
     this.term.resize(cols, rows);
   }
+  get size(): { cols: number; rows: number } {
+    return { cols: this.term.cols, rows: this.term.rows };
+  }
   /** The last lines with something on them, in their colours: a small picture of the terminal. */
   picture(max: number, width = 110): PaneScreen['lines'] {
     const b = this.term.buffer.active;
@@ -127,12 +130,27 @@ export function plainText(text: string): string {
     .replace(/[\u200b\u2060\u202a-\u202e\u2066-\u2069\ufeff]|[\u{e0000}-\u{e007f}]/gu, '');
 }
 
+/**
+ * What a person's keys do to an agent's input box: true, they leave words in it that were not sent yet;
+ * false, it is empty afterwards; null, can't say (moving around, deleting).
+ */
+export function leavesWords(keys: string): boolean | null {
+  // Enter inside a paste is part of the text.
+  if (keys.startsWith('\x1b[200~')) return true;
+  const rest = keys.slice(keys.lastIndexOf('\r') + 1);
+  if (/^[^\x00-\x1f\x7f]/.test(rest)) return true;
+  // Enter; Ctrl+C, Ctrl+U and Esc, which clear it.
+  return rest !== keys || /^[\x03\x15\x1b]$/.test(keys) ? false : null;
+}
+
 /** The live terminal a delivery types into. */
 export interface DeliveryTarget {
   pane: Pane;
   startedAt: number;
   lastOutputAt: number;
   screen: Screen;
+  /** A person has its keyboard. */
+  held: boolean;
   /** Type text; false when the pane can't take input any more. */
   write(data: string): boolean;
 }
@@ -173,6 +191,8 @@ const DEFAULTS: DeliveryOptions = { pollMs: 250, settleMs: 1500, typingMs: 2000,
 export class Deliveries {
   private readonly queues = new Map<string, Queue>();
   private readonly typedAt = new Map<string, number>();
+  /** Panes whose input box holds words a person typed and hasn't sent. */
+  private readonly unsent = new Set<string>();
   private readonly opt: DeliveryOptions;
 
   constructor(
@@ -209,15 +229,18 @@ export class Deliveries {
     return true;
   }
 
-  /** Someone typed in this pane. */
-  typed(paneId: string): void {
+  /** Someone typed in this pane. `words`: see leavesWords. */
+  typed(paneId: string, words: boolean | null): void {
     this.typedAt.set(paneId, Date.now());
+    if (words) this.unsent.add(paneId);
+    else if (words === false) this.unsent.delete(paneId);
   }
 
   /** The pane stopped: nothing waiting for it will arrive. */
   drop(paneId: string): void {
     const q = this.queues.get(paneId);
     this.typedAt.delete(paneId);
+    this.unsent.delete(paneId);
     if (!q) return;
     this.finish(paneId, q, null);
     for (const i of q.items) i.done(false);
@@ -241,6 +264,8 @@ export class Deliveries {
     if (q.force) return null;
     if (state === 'question') return 'question';
     if (now - (this.typedAt.get(t.pane.id) ?? 0) < this.opt.typingMs) return 'typing';
+    // Someone stopped to think in the middle of a sentence: ours would end up inside theirs, and Enter would send both.
+    if (t.held && this.unsent.has(t.pane.id)) return 'typing';
     const known = t.pane.agent in READY;
     if (known ? state === 'ready' : now - t.lastOutputAt >= this.opt.quietMs && now - t.startedAt >= this.opt.minAgeMs) return null;
     return now - Math.max(q.since, t.startedAt) > this.opt.unsureMs ? 'unsure' : 'starting';

@@ -62,7 +62,7 @@ function currentPresence(): PresenceState {
     snippetId: inProject ? t.mySnippet : null,
     editingSnippetId: inProject ? t.myEditing : null,
     // The terminal in view. Moving to another pane lets go of one you were typing in.
-    paneId: inProject && app.page === 'universe' ? useAgents.getState().activePane : null,
+    paneId: inProject && app.page === 'universe' && !app.list ? useAgents.getState().activePane : null,
   };
 }
 
@@ -109,7 +109,7 @@ export function wireTeam(): void {
   });
   // Publish when anything that makes up my presence changes.
   useApp.subscribe((s, prev) => {
-    if (s.currentProjectId !== prev.currentProjectId || s.page !== prev.page || s.part !== prev.part) publish();
+    if (s.currentProjectId !== prev.currentProjectId || s.page !== prev.page || s.part !== prev.part || s.list !== prev.list) publish();
   });
   useAgents.subscribe((s, prev) => {
     if (s.activePane !== prev.activePane) publish();

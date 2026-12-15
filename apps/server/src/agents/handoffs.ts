@@ -40,7 +40,7 @@ export interface HandoffDeps {
   /** Someone is typing in this pane, or has it on screen. */
   inUse: (paneId: string) => boolean;
   /** Runs `fn` once nobody is typing in the pane. */
-  whenFree: (paneId: string, fn: () => void) => void;
+  whenFree: (paneId: string, fn: () => void) => 'now' | 'queued';
   log: { warn(obj: unknown, msg?: string): void };
 }
 
@@ -263,9 +263,9 @@ export class Handoffs {
     const h = this.require(id);
     if (h.state === 'delivered' || h.state === 'cancelled') throw new RpcError('conflict', `That handoff was already ${h.state}.`);
     // Text already on its way into a terminal can't be called back.
-    if (h.state === 'sending' && h.toPane) throw new RpcError('conflict', 'It is already being given to the agent. Tell the agent itself to stop.');
+    if (h.state === 'sending' && h.toPane && h.reason !== 'typing') throw new RpcError('conflict', 'It is already being given to the agent. Tell the agent itself to stop.');
     const task = h.taskId ? this.d.agents.task(h.taskId) : null;
-    if (task?.status === 'queued') this.taskChanged(this.d.agents.updateTask(task.id, { status: 'cancelled' }));
+    if (task?.status === 'queued' || (h.reason === 'typing' && task?.status === 'working' && task.paneId === h.toPane)) this.taskChanged(this.d.agents.updateTask(task.id, { status: 'cancelled' }));
     const next = this.set(id, { state: 'cancelled', reason: null });
     void this.pump(h.projectId);
     return next;
@@ -337,7 +337,9 @@ export class Handoffs {
     }
     this.set(h.id, { state: 'sending', reason: null, toPane: to.id });
     const text = await this.letter(h, to);
-    const send = () =>
+    const send = () => {
+      if (this.closed || this.find(h.id)?.state !== 'sending') return; // cancelled while someone was typing
+      this.set(h.id, { reason: null });
       void this.d.panes.deliver(to.id, text).then((sent) => {
         if (this.closed || !this.find(h.id)) return;
         if (sent) this.set(h.id, { state: 'delivered', reason: null });
@@ -353,7 +355,9 @@ export class Handoffs {
           } else this.set(h.id, { state: 'failed', reason: 'The agent stopped before it got this.' });
         }
       });
-    this.d.whenFree(to.id, send);
+    };
+    // Held back by a person, who may not know, and for as long as they like: say so.
+    if (this.d.whenFree(to.id, send) === 'queued') this.set(h.id, { reason: 'typing' });
   }
 
   /** Put an agent with nothing to do to sleep. It keeps its folder and its conversation. */

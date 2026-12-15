@@ -5,7 +5,7 @@ import * as pty from '@lydell/node-pty';
 import { Topics, type Pane, type PaneScreen, type Project } from '@cic/protocol';
 import type { Hub } from '../hub.js';
 import { RpcError } from '../errors.js';
-import { Deliveries, Screen, screenState, type DeliveryOptions } from './delivery.js';
+import { Deliveries, Screen, leavesWords, screenState, type DeliveryOptions } from './delivery.js';
 import type { PaneNotices } from './notices.js';
 import { addWorktree, isGitRepoWithCommit, removeWorktree, slug } from './git.js';
 import { platformLaunch, resolveProfile, systemPrompt, type ProfileDef } from './profiles.js';
@@ -58,6 +58,8 @@ export interface PaneManagerDeps {
   onStarted?: (project: Project, pane: Pane) => void;
   /** An agent stopped. */
   onExited?: (pane: Pane) => void;
+  /** Does a person have this pane's keyboard? */
+  held?: (paneId: string) => boolean;
   delivery?: Partial<DeliveryOptions>;
   log: { warn(obj: unknown, msg?: string): void };
   /** Skills a pane in this project should get (project + global + built-in, enabled). */
@@ -84,7 +86,7 @@ export class PaneManager {
         const l = this.live.get(id);
         // A plain shell never gets text from CIC: it would run it as commands.
         return l && !l.stopping && l.pane.agent !== 'shell'
-          ? { pane: l.pane, startedAt: l.startedAt, lastOutputAt: l.lastOutputAt, screen: l.screen, write: (data) => this.write(id, data) }
+          ? { pane: l.pane, startedAt: l.startedAt, lastOutputAt: l.lastOutputAt, screen: l.screen, held: this.deps.held?.(id) ?? false, write: (data) => this.write(id, data) }
           : null;
       },
       deps.notices,
@@ -287,12 +289,7 @@ export class PaneManager {
       live.lastOutputAt = Date.now();
       live.screen.write(data);
       live.pending += data;
-      live.timer ??= setTimeout(() => {
-        live.timer = null;
-        const chunk = live.pending;
-        live.pending = '';
-        this.deps.hub.broadcast(Topics.paneOutput, { paneId: id, data: chunk, start: live.total - chunk.length });
-      }, FLUSH_MS);
+      live.timer ??= setTimeout(() => this.flush(live), FLUSH_MS);
     });
     // On Windows, node-pty's input pipe has no error listener: a keystroke that races the
     // process exiting (EAGAIN/EPIPE) would be an uncaught exception and take the daemon down.
@@ -317,6 +314,15 @@ export class PaneManager {
     });
     this.publish(pane);
     this.deps.onStarted?.(project, pane);
+  }
+
+  /** Send browsers what was printed since the last time. */
+  private flush(live: Live): void {
+    if (live.timer) clearTimeout(live.timer);
+    live.timer = null;
+    const chunk = live.pending;
+    live.pending = '';
+    if (chunk) this.deps.hub.broadcast(Topics.paneOutput, { paneId: live.pane.id, data: chunk, start: live.total - chunk.length });
   }
 
   /**
@@ -353,10 +359,10 @@ export class PaneManager {
     return n;
   }
 
-  attach(paneId: string): { pane: Pane; buffer: string; end: number } {
+  attach(paneId: string): { pane: Pane; buffer: string; end: number; cols: number; rows: number } {
     const pane = this.deps.store.requirePane(paneId);
     const l = this.live.get(paneId);
-    return { pane, buffer: l?.buffer ?? '', end: l?.total ?? 0 };
+    return { pane, buffer: l?.buffer ?? '', end: l?.total ?? 0, ...(l?.screen.size ?? { cols: 100, rows: 30 }) };
   }
 
   write(paneId: string, data: string): boolean {
@@ -374,9 +380,14 @@ export class PaneManager {
   resize(paneId: string, cols: number, rows: number): boolean {
     const l = this.live.get(paneId);
     if (!l) return false;
+    const { cols: wasCols, rows: wasRows } = l.screen.size;
+    if (cols === wasCols && rows === wasRows) return true;
     try {
       l.proc.resize(cols, rows);
       l.screen.resize(cols, rows);
+      // What was printed until now was drawn for the old size.
+      this.flush(l);
+      this.deps.hub.broadcast(Topics.paneSize, { paneId, cols, rows });
     } catch (err) {
       this.deps.log.warn({ err }, 'pty resize failed');
     }
@@ -385,11 +396,13 @@ export class PaneManager {
 
   /** Keyboard input from a person. */
   type(paneId: string, data: string): boolean {
-    this.deliveries.typed(paneId);
     const l = this.live.get(paneId);
+    const shows = l ? screenState(l.pane.agent, l.screen.text()) : 'unknown';
+    // Keys that answer a question don't end up in the input box.
+    this.deliveries.typed(paneId, shows === 'question' ? false : leavesWords(data));
     if (l) l.typedAt = Date.now();
     // Answering a start-up question with Enter is not yet a conversation; text in the input box is.
-    if (l && data.includes('\r') && screenState(l.pane.agent, l.screen.text()) === 'ready') this.spoken(paneId);
+    if (l && data.includes('\r') && shows === 'ready') this.spoken(paneId);
     return this.write(paneId, data);
   }
 

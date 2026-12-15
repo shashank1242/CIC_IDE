@@ -22,6 +22,8 @@ export function loadLevel(projectId: string, part: string): Promise<PartLevel> {
 /** The level around a part. While the next one loads, the last one stays. */
 export function useLevel(projectId: string, part: string): { level: PartLevel | null; error: string | null } {
   const version = useApp((s) => s.indexStatus[projectId]?.stats?.indexedAt ?? 0);
+  // Going somewhere while the connection was lost: fetch it once it is back.
+  const online = useApp((s) => s.status === 'open');
   const [state, set] = useState<{ level: PartLevel | null; error: string | null }>({ level: null, error: null });
   useEffect(() => {
     let cancelled = false;
@@ -32,7 +34,7 @@ export function useLevel(projectId: string, part: string): { level: PartLevel | 
     return () => {
       cancelled = true;
     };
-  }, [projectId, part, version]);
+  }, [projectId, part, version, online]);
   return state;
 }
 

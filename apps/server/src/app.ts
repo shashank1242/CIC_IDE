@@ -34,6 +34,7 @@ import { ShipService } from './ship/service.js';
 import { createShipHandlers } from './ship/handlers.js';
 import { TeamStore } from './team/store.js';
 import { LiveTeam } from './team/live.js';
+import { Viewers } from './team/viewers.js';
 import { Throttle } from './team/throttle.js';
 import { GitHubDeviceFlow } from './team/github.js';
 import { SharingService } from './team/sharing.js';
@@ -138,16 +139,21 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
       void review.prepare(project, pane).catch((err) => app.log.warn({ err, pane: pane.id }, 'worktree setup failed'));
       void handoffs.pump(project.id);
     },
-    onExited: (pane) => void handoffs.pump(pane.projectId),
+    onExited: (pane) => {
+      live.forgetPane(pane.id);
+      void handoffs.pump(pane.projectId);
+    },
+    held: (paneId) => live.lockOf(paneId).userId !== null,
     ...(config.delivery ? { delivery: config.delivery } : {}),
   });
+  const viewers = new Viewers((paneId, cols, rows) => void panes.resize(paneId, cols, rows));
   const review = new ReviewService({ db, hub, projects, agents, panes, index, indexStore, graph, cicHome: config.cicHome, notices, log: app.log, skills, live });
   const activity = new ActivityTracker(panes, agents, indexStore, hub, (id) => projects.get(id), (pane) => review.snapshot(pane));
   const handoffs: Handoffs = new Handoffs({
     db, hub, projects, agents, panes, parts, activity, log: app.log,
     summaries: (projectId, ids) => indexStore.summaries(projectId, ids),
     inUse: (paneId) => live.lockOf(paneId).userId !== null || live.listPresence().some((p) => p.paneId === paneId),
-    whenFree: (paneId, fn) => void live.whenFree(paneId, fn),
+    whenFree: (paneId, fn) => live.whenFree(paneId, fn),
   });
   const sharing = new SharingService({
     db,
@@ -179,7 +185,10 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
     ...(config.allowLocalRemotes ? { allowLocalRemotes: true } : {}),
     onCheckoutChanged: (p) => void index.index(p).catch(() => undefined),
   });
-  hub.onConnClosed((conn) => coedit.leave(conn));
+  hub.onConnClosed((conn) => {
+    coedit.leave(conn);
+    viewers.left(conn);
+  });
   const handlers = {
     ...createHandlers({
       version: VERSION, startedAt, audit: (userId, action, detail) => team.audit(userId, action, detail), cicHome: config.cicHome, projects, hub, index, indexStore, clones, graph, parts,
@@ -189,7 +198,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
       },
     }),
     ...createAgentHandlers({
-      projects, hub, panes, agents, index, indexStore, graph, parts, handoffs, activity, live, notices,
+      projects, hub, panes, agents, index, indexStore, graph, parts, handoffs, activity, live, viewers, notices,
       signature: (pane) => review.signature(pane),
       onTaskComplete: (task) => {
         review.onTaskComplete(task);
@@ -199,7 +208,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
     }),
     ...createReviewHandlers({ projects, agents, review }),
     ...createSkillHandlers({ projects, skills, panes, hub }),
-    ...createTeamHandlers({ team, live, hub, sharing, agents, coedit }),
+    ...createTeamHandlers({ team, live, hub, sharing, agents, coedit, viewers }),
     ...createRepoHandlers({ projects, branches, hub, team }),
     ...createShipHandlers(
       new ShipService({

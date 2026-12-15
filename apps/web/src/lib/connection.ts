@@ -43,7 +43,9 @@ export class Connection {
 
   stop(): void {
     this.stopped = true;
-    this.ws?.close();
+    const ws = this.ws;
+    ws?.close();
+    if (ws) this.lost(ws);
   }
 
   onStatus(fn: (s: ConnectionStatus) => void): () => void {
@@ -85,23 +87,27 @@ export class Connection {
     const ws = new WebSocket(this.url);
     this.ws = ws;
     ws.onopen = () => {
+      if (this.ws !== ws) return;
       this.retry = 0;
       this.setStatus('open');
     };
     ws.onmessage = (ev) => this.handle(ev.data);
-    ws.onclose = () => {
-      this.ws = null;
-      for (const [id, p] of this.pending) {
-        clearTimeout(p.timer);
-        p.reject(new RpcFailure('disconnected', 'Connection lost'));
-        this.pending.delete(id);
-      }
-      this.setStatus('closed');
-      if (!this.stopped) {
-        const delay = Math.min(10_000, 250 * 2 ** this.retry++);
-        setTimeout(() => !this.stopped && this.open(), delay);
-      }
-    };
+    ws.onclose = () => this.lost(ws);
+  }
+
+  private lost(ws: WebSocket) {
+    if (this.ws !== ws) return; // an earlier one, heard of late
+    this.ws = null;
+    for (const [id, p] of this.pending) {
+      clearTimeout(p.timer);
+      p.reject(new RpcFailure('disconnected', 'Connection lost'));
+      this.pending.delete(id);
+    }
+    this.setStatus('closed');
+    if (!this.stopped) {
+      const delay = Math.min(10_000, 250 * 2 ** this.retry++);
+      setTimeout(() => !this.stopped && !this.ws && this.open(), delay);
+    }
   }
 
   private handle(raw: unknown) {

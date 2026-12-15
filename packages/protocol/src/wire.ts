@@ -75,6 +75,8 @@ export const Topics = {
   cloneFailed: 'clone.failed',
   /** payload: { paneId, data, start } terminal output; start = offset of data in the pane's output stream */
   paneOutput: 'pane.output',
+  /** payload: { paneId, cols, rows } a terminal's size: one for everybody who looks at it */
+  paneSize: 'pane.size',
   /** payload: Pane */
   paneChanged: 'pane.changed',
   /** payload: PaneNotice */

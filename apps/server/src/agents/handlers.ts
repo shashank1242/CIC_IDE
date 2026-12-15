@@ -15,7 +15,11 @@ import type { PaneManager } from './panes.js';
 import { listProfiles, resolveProfile } from './profiles.js';
 import type { AgentStore } from './store.js';
 import type { LiveTeam } from '../team/live.js';
+import type { Viewers } from '../team/viewers.js';
 import { person } from '../team/handlers.js';
+
+/** Names one browser tab (calls without a live connection count as one tab per person). */
+const tab = (me: { conn?: string; userId: string }) => me.conn ?? me.userId;
 
 export interface AgentHandlerDeps {
   projects: ProjectRegistry;
@@ -30,6 +34,8 @@ export interface AgentHandlerDeps {
   activity: ActivityTracker;
   /** Presence and pane keyboard locks. */
   live: LiveTeam;
+  /** Who has which terminal on screen. */
+  viewers: Viewers;
   notices: PaneNotices;
   /** Signature of the code in a pane's folder right now (what an approval is tied to). */
   signature: (pane: Pane) => Promise<string | null>;
@@ -64,7 +70,7 @@ export function taskPrompt(task: Task, snippets: SnippetSummary[], cicTools = tr
 }
 
 export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandlers {
-  const { projects, hub, panes, agents, indexStore, graph, activity, live, parts, handoffs } = deps;
+  const { projects, hub, panes, agents, indexStore, graph, activity, live, viewers, parts, handoffs } = deps;
 
   const project = (id: string): Project => {
     const p = projects.get(id);
@@ -112,17 +118,34 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
     'panes.list': ({ projectId }) => agents.listPanes(project(projectId).id),
     'panes.create': async ({ projectId, ...opts }, scope) => panes.create(project(projectId), { ...opts, startedBy: person(scope).userId }),
     'panes.attach': ({ paneId }) => panes.attach(paneId),
+    'panes.detach': ({ paneId }, scope) => {
+      const me = person(scope);
+      viewers.left(tab(me), paneId);
+      // They may still be typing there in another tab.
+      if (!viewers.watches(me.userId, paneId)) live.release(paneId, me.userId);
+      return { ok: true };
+    },
     'panes.input': ({ paneId, data }, scope) => {
       const me = person(scope);
+      if (!panes.isLive(paneId)) return { ok: false }; // it just stopped: there is no keyboard to take
       live.input(paneId, { id: me.userId, name: me.name }); // throws pane_in_use when someone else has it
+      viewers.typed(paneId, tab(me));
       return { ok: panes.type(paneId, data) };
     },
-    // Every viewer's terminal reports its size; only the person in control (or anyone, when free) sets it.
-    'panes.resize': ({ paneId, cols, rows }, scope) =>
-      live.mayResize(paneId, person(scope).userId) ? { ok: panes.resize(paneId, cols, rows) } : { ok: false },
-    'panes.close': ({ paneId }) => {
+    'panes.resize': ({ paneId, cols, rows }, scope) => {
+      const me = person(scope);
+      return { ok: panes.isLive(paneId) && viewers.room(paneId, { conn: tab(me), userId: me.userId, cols, rows }) };
+    },
+    'panes.close': ({ paneId }, scope) => {
+      const me = person(scope);
+      const holder = live.heldByOther(paneId, me.userId);
+      // It would take the terminal away in the middle of their sentence.
+      if (holder && panes.isLive(paneId)) {
+        throw new RpcError('pane_in_use', `${holder.userName} is typing in this terminal. ${me.role === 'owner' ? 'Take over its keyboard first, or wait until they leave it.' : 'Wait until they leave it, then put it to sleep.'}`);
+      }
+      const ok = panes.close(paneId);
       live.forgetPane(paneId);
-      return { ok: panes.close(paneId) };
+      return { ok };
     },
     'panes.resume': ({ paneId, ...opts }) => panes.resume(project(agents.requirePane(paneId).projectId), paneId, opts),
     'panes.screens': ({ projectId }) => panes.screens(project(projectId).id),

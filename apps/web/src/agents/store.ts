@@ -80,31 +80,21 @@ export const useAgents = create<AgentsState>((set, get) => ({
   reviewing: null,
   async load(projectId, keep = false) {
     if (!keep) set({ projectId, loaded: false, panes: [], tasks: [], activity: {}, notices: {}, screens: {}, handoffs: [], messages: [], reports: [], runs: {}, snapshotTick: {}, activePane: null, reviewing: null });
+    // Each answer is put in place as it arrives: kept until the last one is there, it would undo what happened in between.
+    const put = (patch: Partial<AgentsState>) => get().projectId === projectId && set(patch);
     try {
-      const [profiles, panes, tasks, activity, messages, reports, notices, screens, handoffs] = await Promise.all([
-        connection.request('agents.profiles', {}),
-        connection.request('panes.list', { projectId }),
-        connection.request('tasks.list', { projectId }),
-        connection.request('panes.activity', { projectId }),
-        connection.request('messages.list', { projectId }),
-        connection.request('reports.list', { projectId }),
-        connection.request('panes.notices', { projectId }),
-        connection.request('panes.screens', { projectId }),
-        connection.request('handoffs.list', { projectId }),
+      await Promise.all([
+        connection.request('agents.profiles', {}).then((profiles) => put({ profiles })),
+        connection.request('panes.list', { projectId }).then((panes) => put({ panes })),
+        connection.request('tasks.list', { projectId }).then((tasks) => put({ tasks })),
+        connection.request('panes.activity', { projectId }).then((l) => put({ activity: Object.fromEntries(l.map((a) => [a.paneId, a])) })),
+        connection.request('messages.list', { projectId }).then((messages) => put({ messages })),
+        connection.request('reports.list', { projectId }).then((reports) => put({ reports })),
+        connection.request('panes.notices', { projectId }).then((l) => put({ notices: Object.fromEntries(l.map((n) => [n.paneId, n])) })),
+        connection.request('panes.screens', { projectId }).then((l) => put({ screens: Object.fromEntries(l.map((x) => [x.paneId, x])) })),
+        connection.request('handoffs.list', { projectId }).then((handoffs) => put({ handoffs })),
       ]);
-      if (get().projectId !== projectId) return;
-      set({
-        profiles,
-        panes,
-        tasks,
-        messages,
-        reports,
-        activity: Object.fromEntries(activity.map((a) => [a.paneId, a])),
-        notices: Object.fromEntries(notices.map((n) => [n.paneId, n])),
-        screens: Object.fromEntries(screens.map((x) => [x.paneId, x])),
-        handoffs,
-        loaded: true,
-      });
+      put({ loaded: true });
     } catch (err) {
       fail(err);
     }
@@ -135,7 +125,8 @@ export const useAgents = create<AgentsState>((set, get) => ({
     if (!projectId) return;
     try {
       const { paneId } = await connection.request('parts.wake', { projectId, part }, 180_000);
-      set({ activePane: paneId, focusPane: paneId });
+      // Starting takes a while. Whoever went elsewhere meanwhile keeps the keyboard where they are.
+      if (useApp.getState().part === part) set({ activePane: paneId, focusPane: paneId });
     } catch (err) {
       fail(err);
     }
@@ -213,7 +204,11 @@ export function wireAgentEvents(): void {
   // Whatever happened while we were away was not sent again: fetch it.
   let dropped = false;
   connection.onStatus((st) => {
-    if (st === 'closed') dropped = true;
+    if (st === 'closed') {
+      dropped = true;
+      // What was handed over until we are back is not news then.
+      useAgents.setState({ loaded: false });
+    }
     const projectId = useAgents.getState().projectId;
     if (st !== 'open' || !dropped || !projectId) return;
     dropped = false;

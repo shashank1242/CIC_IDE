@@ -1,5 +1,6 @@
 import type { Presence, User } from '@cic/protocol';
 import { useApp } from '../store';
+import { useAgents } from '../agents/store';
 import { useTeam } from './store';
 import { PAGE_IDS } from '../lib/place';
 
@@ -28,7 +29,11 @@ export async function follow(p: Presence): Promise<void> {
   const page = PAGE_IDS.find((x) => x === p.page);
   if (p.projectId && p.projectId !== app.currentProjectId) await app.openProject(p.projectId, page);
   if (p.projectId && page) app.setPage(page);
-  if (p.part !== null && p.page === 'universe') app.goTo(p.part);
+  if (p.part !== null && p.page === 'universe') {
+    // A place can have several terminals: the one they are looking at.
+    if (p.paneId) useAgents.setState({ activePane: p.paneId });
+    app.goTo(p.part);
+  }
 }
 
 export function Avatar({ user, presence, me }: { user: Pick<User, 'name' | 'color'>; presence?: Presence; me?: boolean }) {

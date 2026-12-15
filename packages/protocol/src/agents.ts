@@ -142,8 +142,11 @@ export const PaneMethods = {
   },
   /** Scrollback so far, to draw a pane after (re)connecting. */
   /** `end` is the stream offset just after `buffer`; output events carry their `start` offset. */
-  'panes.attach': { params: z.object({ paneId: Id }).strict(), result: z.object({ pane: Pane, buffer: z.string(), end: z.number() }) },
+  'panes.attach': { params: z.object({ paneId: Id }).strict(), result: z.object({ pane: Pane, buffer: z.string(), end: z.number(), cols: z.number(), rows: z.number() }) },
+  /** This tab no longer shows the pane: its size stops counting, and its keyboard is let go. */
+  'panes.detach': { params: z.object({ paneId: Id }).strict(), result: z.object({ ok: z.boolean() }) },
   'panes.input': { params: z.object({ paneId: Id, data: z.string().max(65536) }).strict(), result: z.object({ ok: z.boolean() }) },
+  /** How much room this tab has for the pane. ok: false when someone else's window decides its size (see Topics.paneSize). */
   'panes.resize': {
     params: z.object({ paneId: Id, cols: z.number().int().min(20).max(500), rows: z.number().int().min(5).max(200) }).strict(),
     result: z.object({ ok: z.boolean() }),
