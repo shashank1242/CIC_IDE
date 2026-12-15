@@ -17,7 +17,7 @@
 .touch-keys { display: none; }
 @media (pointer: coarse) {
   .btn.icon-only, .btn.icon-only.small, .btn.find, .brand-btn { width: 40px; min-height: 40px; }
-  .stop, .menu-item, .palette-row, .link-row, .snippet-row, .branch-row, .browser-entry, .file-row, .sessions button, .check, .agent-choice, .link, summary, details.more summary, .task-foot :is(.btn, .input), .segmented button { min-height: 40px; }
+  .stop, .menu-item, .palette-row, .link-row, .snippet-row, .branch-row, .browser-entry, .file-row, .sessions button, .check, .agent-choice, .link, summary, details.more summary, .task-foot :is(.btn, .input), .dialog-foot .btn, .segmented button { min-height: 40px; }
   .tab { min-width: 40px; justify-content: center; }
   .btn { min-width: 40px; }
   details.more summary { align-content: center; }

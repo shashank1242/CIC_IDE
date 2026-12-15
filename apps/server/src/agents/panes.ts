@@ -7,7 +7,7 @@ import type { Hub } from '../hub.js';
 import { RpcError } from '../errors.js';
 import { Deliveries, Screen, leavesWords, screenState, type DeliveryOptions } from './delivery.js';
 import type { PaneNotices } from './notices.js';
-import { addWorktree, catchUp, isGitRepoWithCommit, removeWorktree, slug } from './git.js';
+import { addWorktree, catchUp, isGitRepoWithCommit, moveOnto, removeWorktree, slug } from './git.js';
 import { platformLaunch, resolveProfile, systemPrompt, type ProfileDef } from './profiles.js';
 import { serializeSkill } from '../skills/store.js';
 import type { AgentStore } from './store.js';
@@ -253,15 +253,32 @@ export class PaneManager {
   async catchUp(project: Project, paneId: string): Promise<boolean> {
     const pane = this.deps.store.requirePane(paneId);
     if (!pane.isolated || !pane.branch || pane.role !== 'worker' || !fs.existsSync(pane.cwd)) return false;
-    const at = await catchUp(project.root, pane.cwd);
+    const at = await catchUp(project.root, pane.cwd, pane.baseRef);
     if (!at) return false;
-    if (at === pane.baseRef) return true;
-    const now = this.deps.store.setPaneBase(paneId, at);
+    if (at !== pane.baseRef || pane.buildsOn) this.setBase(project, paneId, at, null);
+    return true;
+  }
+
+  /** An agent's folder starts from another commit now. */
+  setBase(project: Project, paneId: string, baseRef: string, buildsOn: string | null): void {
+    const now = this.deps.store.setPaneBase(paneId, baseRef, buildsOn);
     const l = this.live.get(paneId);
     if (l) l.pane = now;
     this.publish(now);
     if (l) this.deps.onCaughtUp?.(project, now);
-    return true;
+  }
+
+  /**
+   * Let an agent build on code that isn't merged: its folder starts from that commit, with its own changes on top.
+   * Returns the files where both changed the same lines (see `moveOnto`).
+   */
+  async buildOn(project: Project, paneId: string, commit: string, taskId: string | null, keep = false): Promise<string[]> {
+    const pane = this.deps.store.requirePane(paneId);
+    if (!pane.isolated || !pane.branch || !pane.baseRef) throw new RpcError('invalid_params', 'This agent works in the project folder itself, so it has no copy that could start from other code.');
+    const spare = path.join(this.worktreesRoot, project.id, `try-${crypto.randomUUID().slice(0, 8)}`);
+    const clash = await moveOnto(project.root, pane.cwd, pane.baseRef, commit, { spare, worktreesRoot: this.worktreesRoot }, keep);
+    if (!clash.length || !keep) this.setBase(project, paneId, commit, taskId);
+    return clash;
   }
 
   /** Launch the CLI. The caller records the pane and then adopts the returned process. */

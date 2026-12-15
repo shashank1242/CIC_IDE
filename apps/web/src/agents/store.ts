@@ -1,7 +1,8 @@
 import { create } from 'zustand';
-import { Topics, type AgentMessage, type AgentProfile, type CheckRun, type Handoff, type Pane, type PaneActivity, type PaneNotice, type PaneScreen, type Report, type Task } from '@cic/protocol';
+import { Topics, type AgentMessage, type AgentProfile, type CheckRun, type Handoff, type Note, type Pane, type PaneActivity, type PaneNotice, type PaneScreen, type Report, type Task } from '@cic/protocol';
 import { connection, message, useApp } from '../store';
 import { RpcFailure } from '../lib/connection';
+import { cancelParams } from './cancel';
 
 interface AgentsState {
   projectId: string | null;
@@ -16,6 +17,8 @@ interface AgentsState {
   /** What each running terminal shows, for the cards. */
   screens: Record<string, PaneScreen>;
   handoffs: Handoff[];
+  /** What agents and people wrote down about parts. */
+  notes: Note[];
   messages: AgentMessage[];
   reports: Report[];
   /** Latest check run per pane (or "project" for runs in the project folder). */
@@ -35,6 +38,8 @@ interface AgentsState {
   createPane(opts: { agent: string; part: string; title?: string; isolate?: boolean }): Promise<Pane | null>;
   /** Start a part's agent, or continue where it stopped. */
   wake(part: string): Promise<void>;
+  /** Have the agent that stopped in the middle of a task go on with it. */
+  pickUp(taskId: string): Promise<void>;
   /** Hand work or knowledge to a part. `from` null: it comes from you. */
   handOff(h: { from: string | null; to: string; work: string; note?: string; snippetIds?: string[]; ask?: boolean; taskId?: string }): Promise<Handoff | null>;
   handoffAct(what: 'handoffs.now' | 'handoffs.cancel', id: string): Promise<void>;
@@ -46,6 +51,8 @@ interface AgentsState {
   createTask(opts: { title: string; body?: string; snippetIds?: string[] }): Promise<Task | null>;
   /** `signature`: when approving from a review, the code that was on screen. */
   setTaskStatus(id: string, status: Task['status'], signature?: string | null): Promise<void>;
+  /** `reason`: why, as typed (blank: none). The server tells the task's running agent. Resolves to the cancelled task, or null when it failed. */
+  cancelTask(id: string, reason: string): Promise<Task | null>;
 }
 
 const fail = (err: unknown) => {
@@ -71,6 +78,7 @@ export const useAgents = create<AgentsState>((set, get) => ({
   notices: {},
   screens: {},
   handoffs: [],
+  notes: [],
   messages: [],
   reports: [],
   runs: {},
@@ -79,7 +87,7 @@ export const useAgents = create<AgentsState>((set, get) => ({
   focusPane: null,
   reviewing: null,
   async load(projectId, keep = false) {
-    if (!keep) set({ projectId, loaded: false, panes: [], tasks: [], activity: {}, notices: {}, screens: {}, handoffs: [], messages: [], reports: [], runs: {}, snapshotTick: {}, activePane: null, reviewing: null });
+    if (!keep) set({ projectId, loaded: false, panes: [], tasks: [], activity: {}, notices: {}, screens: {}, handoffs: [], notes: [], messages: [], reports: [], runs: {}, snapshotTick: {}, activePane: null, reviewing: null });
     // Each answer is put in place as it arrives: kept until the last one is there, it would undo what happened in between.
     const put = (patch: Partial<AgentsState>) => get().projectId === projectId && set(patch);
     try {
@@ -134,6 +142,9 @@ export const useAgents = create<AgentsState>((set, get) => ({
     } catch (err) {
       fail(err);
     }
+  },
+  async pickUp(taskId) {
+    await connection.request('tasks.pickUp', { id: taskId }, 180_000).catch(fail);
   },
   async handOff({ from, to, work, note = '', snippetIds, ask, taskId }) {
     const projectId = get().projectId;
@@ -198,6 +209,15 @@ export const useAgents = create<AgentsState>((set, get) => ({
       fail(err);
     }
   },
+  async cancelTask(id, reason) {
+    try {
+      const task = await connection.request('tasks.update', cancelParams(id, reason));
+      set((s) => ({ tasks: upsert(s.tasks, task) }));
+      return task;
+    } catch (err) {
+      return fail(err);
+    }
+  },
 }));
 
 let wired = false;
@@ -239,6 +259,11 @@ export function wireAgentEvents(): void {
     const h = data as Handoff;
     if (h.projectId !== useAgents.getState().projectId) return;
     useAgents.setState((s) => ({ handoffs: upsert(s.handoffs, h).slice(-100) }));
+  });
+  connection.on(Topics.notesChanged, (data) => {
+    const projectId = (data as { projectId: string }).projectId;
+    if (projectId !== useAgents.getState().projectId) return;
+    void connection.request('notes.list', { projectId }).then((notes) => useAgents.getState().projectId === projectId && useAgents.setState({ notes }), () => undefined);
   });
   connection.on(Topics.taskChanged, (data) => {
     const task = data as Task;

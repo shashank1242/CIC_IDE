@@ -39,9 +39,11 @@ interface Stored {
   timeoutSec: number;
   autoRun: boolean;
   autoVerifier: string | null;
+  /** Undefined in settings saved before this could be chosen: it counts. */
+  verifierApproves?: boolean | undefined;
 }
 
-const DEFAULTS = { timeoutSec: 600, autoRun: true, autoVerifier: null };
+const DEFAULTS = { timeoutSec: 600, autoRun: true, autoVerifier: null, verifierApproves: true };
 
 /**
  * Check configuration. Precedence: cic.config.json in the repo, then settings
@@ -57,7 +59,7 @@ export class ChecksSettings {
 
   get(projectId: string, root: string): ChecksConfig {
     const saved = this.stored(projectId);
-    const flags = { timeoutSec: saved?.timeoutSec ?? DEFAULTS.timeoutSec, autoRun: saved?.autoRun ?? DEFAULTS.autoRun, autoVerifier: saved?.autoVerifier ?? DEFAULTS.autoVerifier, setup: saved?.setup === undefined ? detectSetup(root) : saved.setup };
+    const flags = { timeoutSec: saved?.timeoutSec ?? DEFAULTS.timeoutSec, autoRun: saved?.autoRun ?? DEFAULTS.autoRun, autoVerifier: saved?.autoVerifier ?? DEFAULTS.autoVerifier, verifierApproves: saved?.verifierApproves ?? DEFAULTS.verifierApproves, setup: saved?.setup === undefined ? detectSetup(root) : saved.setup };
     const repoFile = path.join(root, 'cic.config.json');
     if (fs.existsSync(repoFile)) {
       try {

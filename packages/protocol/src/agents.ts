@@ -27,10 +27,14 @@ export const Pane = z.object({
   isolated: z.boolean(),
   branch: z.string().nullable(),
   baseRef: z.string().nullable(),
+  /** The task whose changes, not merged yet, this copy started from (then `baseRef` is that work). That one ships first. */
+  buildsOn: z.string().nullable(),
   color: z.string(),
   status: PaneStatus,
   exitCode: z.number().nullable(),
   createdAt: z.number(),
+  /** When its agent last stopped. Null while it runs, or when CIC wasn't there to see it. */
+  stoppedAt: z.number().nullable(),
   /** Latest intent the agent declared with cic_intent. */
   intent: z.string().nullable(),
   /** worker: does tasks; verifier/reviewer: checks another pane's work. */
@@ -92,6 +96,12 @@ export const Task = z.object({
   approvedBy: z.string().nullable(),
   /** Signature of the exact code that was approved; the approval covers nothing else. */
   approvedSignature: z.string().nullable(),
+  /** How long agents have worked on it, not counting the time since `workingSince`. */
+  workedMs: z.number(),
+  /** Since when its clock runs; null while no agent is at it. */
+  workingSince: z.number().nullable(),
+  /** Why a person cancelled it, if they said. Null for any other status. */
+  cancelReason: z.string().nullable(),
   createdBy: z.string(),
   createdAt: z.number(),
   updatedAt: z.number(),
@@ -192,11 +202,15 @@ export const PaneMethods = {
       status: TaskStatus.optional(),
       /** When approving: the Review.signature you looked at. Refused if the code changed since. */
       signature: z.string().max(100).nullable().optional(),
+      /** When cancelling (status 'cancelled' only): why. Kept with the task and told to its agent if it is running. */
+      reason: z.string().max(2000).optional(),
     }).strict(),
     result: Task,
   },
   /** Give a task to a pane: the task text is pasted into the agent's terminal. */
   'tasks.assign': { params: z.object({ id: Id, paneId: Id }).strict(), result: Task },
+  /** Wake the agent that stopped in the middle of a task (or that a reviewer wants changes from) and tell it where things stand. */
+  'tasks.pickUp': { params: z.object({ id: Id }).strict(), result: z.object({ paneId: z.string() }) },
   'messages.list': { params: z.object({ projectId: Id }).strict(), result: z.array(AgentMessage) },
 } as const;
 
@@ -223,6 +237,8 @@ export const AgentMethods = {
       setup: z.enum(['running', 'ok', 'failed']).nullable(),
       /** The part of the project this agent looks after ('' is everything). */
       part: z.string(),
+      /** What that part is for, what is open there and what was done lately, in words. */
+      standing: z.string(),
     }),
   },
   'agent.search': {

@@ -35,6 +35,7 @@ export const TOOLS: ToolDef[] = [
         `Working directory: ${r.workingDirectory}${r.isolated ? ` (isolated worktree on branch ${r.branch})` : ' (shared project folder)'}`,
         r.setup === 'running' ? "CIC is installing this worktree's dependencies; don't install them yourself. cic_checks_run waits for it." : r.setup === 'failed' ? "Installing this worktree's dependencies failed: run cic_checks_run to see why." : '',
         r.part ? `You look after: ${r.part}` : 'You are the Origin, the project\'s main agent.',
+        r.standing ? `\n${r.standing}\n` : '',
         `Index: ${r.snippets} snippets, ${r.links} links. Languages: ${r.languages.map((l: any) => `${l.lang} ${l.files}f`).join(', ')}`,
         r.task ? `\nYour task T-${r.task.number} [${r.task.status}] ${r.task.title}\n${r.task.body}\nSnippets in scope: ${r.task.snippetIds.join(', ') || 'none'}` : '\nNo task assigned yet.',
         `\nClusters of related code:\n${r.clusters.map((g: any) => `- ${g.label} (${g.size} snippets, mostly ${g.area})`).join('\n')}`,
@@ -136,28 +137,49 @@ export const TOOLS: ToolDef[] = [
   {
     name: 'cic_parts',
     method: 'agent.parts',
-    description: 'The parts of the project, each looked after by its own agent: what is in them and whether their agent is asleep, idle or working. Pass a part to see the smaller parts inside it.',
+    description: 'The parts of the project, each looked after by its own agent: what they are for and whether their agent is asleep, idle or working. Pass a part to see the smaller parts inside it, and what is open and was done lately there.',
     input: { part: z.string().optional().describe('A part id or folder/file path; leave out for the top level') },
     readOnly: true,
     render: (r) =>
-      `${r.part || 'Origin'}${r.part === r.yours ? ' (you)' : ''} holds:\n` +
-      (r.parts.map((p: any) => `- ${p.id}  [${p.kind}, ${p.files} files, ${p.snippets} snippets, agent ${p.agent}]${p.id === r.yours ? ' (you)' : ''}${p.inside.length ? ` ${p.inside.join(', ')}` : ''}`).join('\n') || '- nothing smaller'),
+      `${r.standing ? `${r.standing}\n\n` : ''}${r.part || 'Origin'}${r.part === r.yours ? ' (you)' : ''} holds:\n` +
+      (r.parts.map((p: any) => `- ${p.id}  [${p.kind}, ${p.files} files, ${p.snippets} snippets, agent ${p.agent}]${p.id === r.yours ? ' (you)' : ''}${p.about ? ` ${p.about}` : p.inside.length ? ` ${p.inside.join(', ')}` : ''}`).join('\n') || '- nothing smaller'),
   },
   {
     name: 'cic_handoff',
     method: 'agent.handoff',
     description:
-      "Hand work to another part's agent, or share what you found out with it. It starts by itself if it is asleep, has not seen your conversation, and works in its own copy of the code, so the context must hold everything it needs: what to do, what you learned, decisions and why, files that matter. Its result comes back to you. Give each piece of work to one part only.",
+      "Hand work to another part's agent, or share what you found out with it. It starts by itself if it is asleep, has not seen your conversation, and works in its own copy of the merged code, so the context must hold everything it needs: what to do, what you learned, decisions and why, files that matter. Its result comes back to you. Give each piece of work to one part only. If the work needs changes that are not merged yet (yours, or another agent's), pass their task as startFrom.",
     input: {
       to: z.string().describe("The part: an id from cic_parts, a folder or file path, or 'origin'"),
       title: z.string().optional().describe('What should be done, in one line (required for work)'),
       context: z.string().describe('Everything the other agent needs to know'),
       work: z.boolean().optional().describe('false to only share context, with nothing to do (default true)'),
       snippetIds: snippetIds.optional(),
+      startFrom: z.string().optional().describe("A task whose changes this work needs although they are not merged yet, e.g. 'T-5' (your own task counts). The other agent's copy starts from that code as it is right now, and CIC ships that task first"),
       handoffId: z.string().optional().describe('Only when CIC asked you to write the context of a handoff: its id'),
     },
     readOnly: false,
     render: (r) => `Handed to ${r.toPart || 'the Origin'} (${r.state}).${r.kind === 'work' ? ' Its result will come back to you; carry on with your own work.' : ''}`,
+  },
+  {
+    name: 'cic_build_on',
+    method: 'agent.build_on',
+    description:
+      "Bring another task's changes into your copy of the code before they are merged, when your work needs them (say, a type another part just added). Your copy then starts from that code as it is right now, with your own changes on top, not committed. Call it again to get a newer version. CIC remembers it and ships that task first. Your copy can build on one task at a time.",
+    input: { task: z.string().describe("The task, e.g. 'T-5' (cic_tasks lists them)") },
+    readOnly: false,
+    render: (r) =>
+      (r.merged ? `T-${r.number} is merged already: your copy now starts from the latest code, with your own changes on top.` : `Your copy now starts from T-${r.number} "${r.title}", with your own changes on top. Leave its changes to its agent. Files may differ from what you read earlier.`) +
+      (r.clash.length ? `\nYou both changed the same lines in: ${r.clash.join(', ')}. Those files now hold conflict markers, with the other task's version first and yours second: settle them before you go on.` : ''),
+  },
+  {
+    name: 'cic_note',
+    method: 'agent.note',
+    description:
+      'Leave a short note with the part you look after, for the people and agents who come after you: something you found out that the code does not show, such as a decision and its reason, an order that matters, a trap, or what is not covered. One thought per note, in plain words. Not for progress: your task summary is kept as a note by itself.',
+    input: { text: z.string().max(600).describe('One to three sentences') },
+    readOnly: false,
+    render: (r) => `Kept with ${r.part || 'the Origin'}.`,
   },
   {
     name: 'cic_message',

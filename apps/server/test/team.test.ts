@@ -295,6 +295,8 @@ describe('presence and pane keyboard locks', () => {
     // the owner can watch but not type, and can't hand it a task
     const denied = await call(owner, 'panes.input', { paneId: pane.id, data: 'x' });
     expect(denied).toMatchObject({ ok: false, error: { code: 'pane_in_use', message: expect.stringContaining('Bobby') } });
+    // the terminal keeps the size of Bob's window, who types there; the owner's only looks
+    expect(await call(bob, 'panes.resize', { paneId: pane.id, cols: 90, rows: 25 })).toMatchObject({ ok: true, result: { ok: true } });
     expect(await call(owner, 'panes.resize', { paneId: pane.id, cols: 80, rows: 20 })).toMatchObject({ ok: true, result: { ok: false } });
     expect(await call(owner, 'tasks.create', { projectId, title: 't', paneId: pane.id })).toMatchObject({ ok: false, error: { code: 'pane_in_use' } });
     expect((await call(owner, 'tasks.list', { projectId })).result).toHaveLength(0);

@@ -35,7 +35,7 @@ export function ShipPanel({ paneId, task, review, onShipped }: { paneId: string;
   useEffect(() => {
     void refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [paneId, review?.state, review?.reports.length, task?.status]);
+  }, [paneId, review?.state, review?.reports.length, task?.status, task?.approvedSignature]);
   useEffect(() => {
     setBody(prBody(task, review));
   }, [task, review]);

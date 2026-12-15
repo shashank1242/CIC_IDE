@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { Topics } from '@cic/protocol';
+import { Topics, type Pane } from '@cic/protocol';
 import path from 'node:path';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
@@ -19,6 +19,9 @@ import { CloneManager } from './repos/clone.js';
 import { GraphService } from './graph.js';
 import { PartsService } from './parts.js';
 import { Handoffs } from './agents/handoffs.js';
+import { Briefs } from './agents/brief.js';
+import { History } from './history.js';
+import { Notes } from './agents/notes.js';
 import { dispatch, type Scope } from './rpc.js';
 import { createRequire } from 'node:module';
 import { ActivityTracker } from './agents/activity.js';
@@ -125,6 +128,10 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
   let boundPort = config.port;
   const skills = new SkillStore(db, config.cicHome);
   const notices = new PaneNotices(hub);
+  /** Waking or stopping an agent starts or stops the clock of what it works on. */
+  const clocksChanged = (pane: Pane) => {
+    for (const t of agents.listTasks(pane.projectId)) if (t.paneId === pane.id && t.status === 'working') hub.broadcast(Topics.taskChanged, t);
+  };
   const panes = new PaneManager({
     store: agents,
     hub,
@@ -137,6 +144,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
     current: (id) => projects.get(id),
     // Install dependencies right away, so the agent can run the project's tests.
     onStarted: (project, pane) => {
+      clocksChanged(pane);
       void review.prepare(project, pane).catch((err) => app.log.warn({ err, pane: pane.id }, 'worktree setup failed'));
       void handoffs.pump(project.id);
     },
@@ -146,6 +154,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
       void activity.refresh(pane.id).catch(() => undefined);
     },
     onExited: (pane) => {
+      clocksChanged(pane);
       live.forgetPane(pane.id);
       void handoffs.pump(pane.projectId);
     },
@@ -160,6 +169,14 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
     summaries: (projectId, ids) => indexStore.summaries(projectId, ids),
     inUse: (paneId) => live.lockOf(paneId).userId !== null || live.listPresence().some((p) => p.paneId === paneId),
     whenFree: (paneId, fn) => live.whenFree(paneId, fn),
+    brief: (project, part, without, most) => briefs.tell(project, part, without, most),
+    objection: (task) => review.objection(task),
+  });
+  const history = new History();
+  const notes = new Notes({ db, hub });
+  const briefs = new Briefs({
+    agents, parts, history, notes, index: indexStore,
+    handoffs: (id) => handoffs.list(id), reports: (id) => review.listReports(id), proofs: (id) => review.proofs(id),
   });
   const sharing = new SharingService({
     db,
@@ -198,13 +215,16 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
   const handlers = {
     ...createHandlers({
       version: VERSION, startedAt, audit: (userId, action, detail) => team.audit(userId, action, detail), cicHome: config.cicHome, projects, hub, index, indexStore, clones, graph, parts,
+      about: (project, part) => briefs.about(project, part),
+      edited: (project, file) => briefs.edited(project, file),
       onAgentsChanged: (id) => void handoffs.pump(id),
       stopAgents: (id) => {
+        history.forget(id);
         for (const pane of agents.listPanes(id)) panes.close(pane.id);
       },
     }),
     ...createAgentHandlers({
-      projects, hub, panes, agents, index, indexStore, graph, parts, handoffs, activity, live, viewers, notices,
+      projects, hub, panes, agents, index, indexStore, graph, parts, briefs, notes, handoffs, activity, live, viewers, notices,
       signature: (pane) => review.signature(pane),
       onTaskComplete: (task, again) => {
         review.onTaskComplete(task);
@@ -219,6 +239,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
     ...createShipHandlers(
       new ShipService({
         db, hub, projects, agents, review, worktreesRoot: panes.worktreesRoot,
+        setBase: (project, paneId, baseRef) => panes.setBase(project, paneId, baseRef, null),
         ...(config.githubApi ? { githubApi: config.githubApi } : {}),
         ...(config.tokenStore ? { tokens: config.tokenStore } : {}),
         audit: (userId, action, detail) => team.audit(userId, action, detail),
@@ -405,6 +426,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
   let tidying: Promise<void> = Promise.resolve();
   const alive = new WeakMap<WebSocket, boolean>();
   const heartbeat = setInterval(() => {
+    agents.saveClocks();
     for (const ws of wss.clients) {
       if (alive.get(ws) === false) {
         ws.terminate();
@@ -479,6 +501,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
       handoffs.close();
       await activity.stop();
       panes.closeAll();
+      agents.saveClocks();
       await review.close();
       hub.closeAll();
       clearInterval(heartbeat);

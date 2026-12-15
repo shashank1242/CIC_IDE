@@ -7,26 +7,28 @@ interface PaneRow {
   id: string; project_id: string; agent: string; title: string; cwd: string; isolated: number;
   branch: string | null; base_ref: string | null; color: string; status: string; exit_code: number | null;
   intent: string | null; created_at: number; role: string; review_task_id: string | null; started_by: string | null;
-  review_signature: string | null; session_id: string | null; launches: number; part: string; spoken: number;
+  review_signature: string | null; session_id: string | null; launches: number; part: string; spoken: number; builds_on: string | null; stopped_at: number | null;
 }
 interface TaskRow {
   id: string; project_id: string; number: number; title: string; body: string; snippet_ids: string;
   pane_id: string | null; status: string; intent: string | null; summary: string | null;
   created_by: string; created_at: number; updated_at: number; pr_url: string | null; approved_by: string | null; approved_signature: string | null;
+  worked_ms: number; working_since: number | null; cancel_reason: string | null;
 }
 
 const toPane = (r: PaneRow): Pane => ({
   id: r.id, projectId: r.project_id, agent: r.agent, title: r.title, cwd: r.cwd, isolated: r.isolated === 1,
-  branch: r.branch, baseRef: r.base_ref, color: r.color, status: r.status as Pane['status'],
+  branch: r.branch, baseRef: r.base_ref, buildsOn: r.builds_on ?? null, color: r.color, status: r.status as Pane['status'],
   exitCode: r.exit_code === null ? null : Number(r.exit_code), createdAt: Number(r.created_at), intent: r.intent,
   role: (r.role ?? 'worker') as Pane['role'], reviewTaskId: r.review_task_id ?? null, startedBy: r.started_by ?? null,
   reviewSignature: r.review_signature ?? null, sessionId: r.session_id ?? null, launches: Number(r.launches ?? 1),
-  part: r.part, spoken: r.spoken === 1,
+  part: r.part, spoken: r.spoken === 1, stoppedAt: r.stopped_at === null ? null : Number(r.stopped_at),
 });
 const toTask = (r: TaskRow): Task => ({
   id: r.id, number: Number(r.number), projectId: r.project_id, title: r.title, body: r.body,
   snippetIds: JSON.parse(r.snippet_ids) as string[], paneId: r.pane_id, status: r.status as TaskStatus,
-  intent: r.intent, summary: r.summary, prUrl: r.pr_url ?? null, approvedBy: r.approved_by ?? null, approvedSignature: r.approved_signature ?? null, createdBy: r.created_by, createdAt: Number(r.created_at), updatedAt: Number(r.updated_at),
+  intent: r.intent, summary: r.summary, prUrl: r.pr_url ?? null, approvedBy: r.approved_by ?? null, approvedSignature: r.approved_signature ?? null,
+  workedMs: Number(r.worked_ms), workingSince: r.working_since === null ? null : Number(r.working_since), cancelReason: r.cancel_reason ?? null, createdBy: r.created_by, createdAt: Number(r.created_at), updatedAt: Number(r.updated_at),
 });
 
 /** Distinct pane colours on a dark background. */
@@ -38,7 +40,7 @@ export class AgentStore {
   // ---------------------------------------------------------------- panes
 
   createPane(
-    p: Omit<Pane, 'id' | 'color' | 'status' | 'exitCode' | 'createdAt' | 'intent' | 'role' | 'reviewTaskId' | 'startedBy' | 'reviewSignature' | 'sessionId' | 'launches' | 'part' | 'spoken'> & {
+    p: Omit<Pane, 'id' | 'color' | 'status' | 'exitCode' | 'createdAt' | 'intent' | 'role' | 'reviewTaskId' | 'startedBy' | 'reviewSignature' | 'sessionId' | 'launches' | 'part' | 'spoken' | 'buildsOn' | 'stoppedAt'> & {
       part?: string;
       id?: string;
       role?: Pane['role'];
@@ -51,9 +53,9 @@ export class AgentStore {
     const used = this.listPanes(p.projectId).filter((x) => x.status === 'running').map((x) => x.color);
     const color = PANE_COLORS.find((c) => !used.includes(c)) ?? PANE_COLORS[this.listPanes(p.projectId).length % PANE_COLORS.length]!;
     const pane: Pane = {
-      ...p, id: p.id ?? crypto.randomUUID(), color, status: 'running', exitCode: null, createdAt: this.now(), intent: null,
+      ...p, id: p.id ?? crypto.randomUUID(), buildsOn: null, color, status: 'running', exitCode: null, createdAt: this.now(), intent: null,
       role: p.role ?? 'worker', reviewTaskId: p.reviewTaskId ?? null, startedBy: p.startedBy ?? null,
-      reviewSignature: p.reviewSignature ?? null, sessionId: p.sessionId ?? null, launches: 1, part: p.part ?? '', spoken: false,
+      reviewSignature: p.reviewSignature ?? null, sessionId: p.sessionId ?? null, launches: 1, part: p.part ?? '', spoken: false, stoppedAt: null,
     };
     this.db
       .prepare(
@@ -80,13 +82,15 @@ export class AgentStore {
   }
 
   setPaneStatus(id: string, status: Pane['status'], exitCode: number | null): Pane {
-    this.db.prepare('UPDATE panes SET status = ?, exit_code = ? WHERE id = ?').run(status, exitCode, id);
+    this.db.prepare('UPDATE panes SET status = ?, exit_code = ?, stopped_at = ? WHERE id = ?').run(status, exitCode, status === 'exited' ? this.now() : null, id);
+    this.setClocks(id, status === 'running');
     return this.requirePane(id);
   }
 
   /** The pane's agent was started again. */
   setPaneRelaunched(id: string, sessionId: string | null, continued: boolean): Pane {
-    this.db.prepare("UPDATE panes SET status = 'running', exit_code = NULL, launches = launches + 1, session_id = ?, spoken = spoken AND ? WHERE id = ?").run(sessionId, continued ? 1 : 0, id);
+    this.db.prepare("UPDATE panes SET status = 'running', exit_code = NULL, stopped_at = NULL, launches = launches + 1, session_id = ?, spoken = spoken AND ? WHERE id = ?").run(sessionId, continued ? 1 : 0, id);
+    this.setClocks(id, true);
     return this.requirePane(id);
   }
 
@@ -97,12 +101,12 @@ export class AgentStore {
   }
 
   /** Its folder now starts from another commit. */
-  setPaneBase(id: string, baseRef: string): Pane {
-    this.db.prepare('UPDATE panes SET base_ref = ? WHERE id = ?').run(baseRef, id);
+  setPaneBase(id: string, baseRef: string, buildsOn: string | null): Pane {
+    this.db.prepare('UPDATE panes SET base_ref = ?, builds_on = ? WHERE id = ?').run(baseRef, buildsOn, id);
     return this.requirePane(id);
   }
 
-  setPaneIntent(id: string, intent: string): Pane {
+  setPaneIntent(id: string, intent: string | null): Pane {
     this.db.prepare('UPDATE panes SET intent = ? WHERE id = ?').run(intent, id);
     return this.requirePane(id);
   }
@@ -113,9 +117,24 @@ export class AgentStore {
     this.db.prepare('DELETE FROM panes WHERE id = ?').run(id);
   }
 
-  /** Panes cannot outlive the daemon process: mark leftovers as exited at startup. */
+  /** Panes cannot outlive the daemon process: mark leftovers as exited at startup. Nobody worked while CIC was off. */
   markAllExited(): void {
     this.db.prepare("UPDATE panes SET status = 'exited' WHERE status = 'running'").run();
+    this.db.prepare('UPDATE tasks SET working_since = NULL WHERE working_since IS NOT NULL').run();
+  }
+
+  // ---------------------------------------------------------------- how long tasks take
+
+  /** An agent woke up or stopped: the clocks of the tasks it is working on do the same. */
+  private setClocks(paneId: string, running: boolean): void {
+    if (running) this.db.prepare("UPDATE tasks SET working_since = ? WHERE pane_id = ? AND status = 'working' AND working_since IS NULL").run(this.now(), paneId);
+    else this.db.prepare('UPDATE tasks SET worked_ms = worked_ms + MAX(0, ? - working_since), working_since = NULL WHERE pane_id = ? AND working_since IS NOT NULL').run(this.now(), paneId);
+  }
+
+  /** Save what the running clocks show so far. Called now and then, so little is lost if CIC is killed. */
+  saveClocks(): void {
+    const now = this.now();
+    this.db.prepare('UPDATE tasks SET worked_ms = worked_ms + MAX(0, ? - working_since), working_since = ? WHERE working_since IS NOT NULL').run(now, now);
   }
 
   // ---------------------------------------------------------------- tasks
@@ -124,7 +143,7 @@ export class AgentStore {
     const row = this.db.prepare('SELECT COALESCE(MAX(number), 0) + 1 AS n FROM tasks WHERE project_id = ?').get(t.projectId) as { n: number };
     const task: Task = {
       id: crypto.randomUUID(), number: Number(row.n), projectId: t.projectId, title: t.title, body: t.body,
-      snippetIds: t.snippetIds, paneId: null, status: 'queued', intent: null, summary: null, prUrl: null, approvedBy: null, approvedSignature: null, createdBy: t.createdBy,
+      snippetIds: t.snippetIds, paneId: null, status: 'queued', intent: null, summary: null, prUrl: null, approvedBy: null, approvedSignature: null, workedMs: 0, workingSince: null, cancelReason: null, createdBy: t.createdBy,
       createdAt: this.now(), updatedAt: this.now(),
     };
     this.db
@@ -159,7 +178,7 @@ export class AgentStore {
     return r ? toTask(r) : null;
   }
 
-  updateTask(id: string, patch: Partial<Pick<Task, 'title' | 'body' | 'status' | 'paneId' | 'intent' | 'summary' | 'prUrl' | 'approvedBy' | 'approvedSignature'>>): Task {
+  updateTask(id: string, patch: Partial<Pick<Task, 'title' | 'body' | 'status' | 'paneId' | 'intent' | 'summary' | 'prUrl' | 'approvedBy' | 'approvedSignature' | 'cancelReason'>>): Task {
     const cur = this.requireTask(id);
     const next = { ...cur, ...patch, updatedAt: this.now() };
     // Moving a task back out of "approved" takes the approval with it.
@@ -167,9 +186,17 @@ export class AgentStore {
       next.approvedBy = null;
       next.approvedSignature = null;
     }
+    // Why it was cancelled only stays while it is cancelled (e.g. "Put back in the queue" forgets it).
+    if (next.status !== 'cancelled') next.cancelReason = null;
+    // Its clock runs while it is being worked on by an agent that is awake.
+    if (next.status === 'working' && next.paneId && this.pane(next.paneId)?.status === 'running') next.workingSince ??= next.updatedAt;
+    else if (next.workingSince !== null) {
+      next.workedMs += Math.max(0, next.updatedAt - next.workingSince);
+      next.workingSince = null;
+    }
     this.db
-      .prepare('UPDATE tasks SET title = ?, body = ?, status = ?, pane_id = ?, intent = ?, summary = ?, pr_url = ?, approved_by = ?, approved_signature = ?, updated_at = ? WHERE id = ?')
-      .run(next.title, next.body, next.status, next.paneId, next.intent, next.summary, next.prUrl, next.approvedBy, next.approvedSignature, next.updatedAt, id);
+      .prepare('UPDATE tasks SET title = ?, body = ?, status = ?, pane_id = ?, intent = ?, summary = ?, pr_url = ?, approved_by = ?, approved_signature = ?, worked_ms = ?, working_since = ?, cancel_reason = ?, updated_at = ? WHERE id = ?')
+      .run(next.title, next.body, next.status, next.paneId, next.intent, next.summary, next.prUrl, next.approvedBy, next.approvedSignature, next.workedMs, next.workingSince, next.cancelReason, next.updatedAt, id);
     return next;
   }
 

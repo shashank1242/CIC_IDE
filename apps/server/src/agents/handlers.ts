@@ -1,5 +1,7 @@
-import { Topics, type Pane, type Project, type SnippetSummary, type Task } from '@cic/protocol';
+import { Topics, cut, type Pane, type Project, type SnippetSummary, type Task } from '@cic/protocol';
 import type { PartsService } from '../parts.js';
+import type { Briefs } from './brief.js';
+import type { Notes } from './notes.js';
 import type { Handoffs } from './handoffs.js';
 import { RpcError } from '../errors.js';
 import type { GraphService } from '../graph.js';
@@ -30,6 +32,8 @@ export interface AgentHandlerDeps {
   indexStore: IndexStore;
   graph: GraphService;
   parts: PartsService;
+  briefs: Briefs;
+  notes: Notes;
   handoffs: Handoffs;
   activity: ActivityTracker;
   /** Presence and pane keyboard locks. */
@@ -48,7 +52,7 @@ export interface AgentHandlerDeps {
 type PaneAndAgentHandlers = Pick<
   Handlers,
   Exclude<
-    Extract<keyof Handlers, `agents.${string}` | `panes.${string}` | `tasks.${string}` | `messages.${string}` | `handoffs.${string}` | `agent.${string}`> | 'parts.wake',
+    Extract<keyof Handlers, `agents.${string}` | `panes.${string}` | `tasks.${string}` | `messages.${string}` | `handoffs.${string}` | `agent.${string}` | `notes.${string}`> | 'parts.wake',
     'agent.checks_run' | 'agent.verification_status' | 'agent.diff' | 'agent.report_submit' | 'agent.skills' | 'agent.skill' | 'panes.locks' | 'panes.release' | 'panes.takeover'
   >
 >;
@@ -69,8 +73,22 @@ export function taskPrompt(task: Task, snippets: SnippetSummary[], cicTools = tr
   );
 }
 
+/** The text pasted into an agent when a person cancels the task it is working on. `reason`: what they said, if anything. */
+export function cancelPrompt(task: Pick<Task, 'number' | 'title'>, by: string, reason: string | null): string {
+  return (
+    `[CIC] T-${task.number} “${task.title}” was cancelled by ${by}. ${reason ? `Their reason: ${reason}` : 'They gave no reason.'}\n` +
+    `Stop working on it now: don't finish it and don't call cic_task_complete for it. Leave your changes as they are.`
+  );
+}
+
+/** Why an agent may no longer move a task a person ended. */
+const endedMessage = (task: Task) =>
+  task.status === 'cancelled' && task.cancelReason
+    ? `T-${task.number} was cancelled: ${task.cancelReason}${/[.!?]$/.test(task.cancelReason) ? '' : '.'} Stop working on it.`
+    : `T-${task.number} is already ${task.status}.`;
+
 export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandlers {
-  const { projects, hub, panes, agents, indexStore, graph, activity, live, viewers, parts, handoffs } = deps;
+  const { projects, hub, panes, agents, indexStore, graph, activity, live, viewers, parts, briefs, notes, handoffs } = deps;
 
   const project = (id: string): Project => {
     const p = projects.get(id);
@@ -91,6 +109,8 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
     if (agents.requirePane(paneId).role !== 'worker') throw new RpcError('forbidden', 'Verifiers and reviewers report with cic_report_submit; the task belongs to the agent doing it.');
     if (task.paneId && task.paneId !== paneId) throw new RpcError('forbidden', `T-${task.number} belongs to another agent. Message it with cic_message, or add a note.`);
   };
+  /** Tasks given to an agent here whose text has not reached it yet: `${taskId} ${paneId}`. */
+  const onTheWay = new Set<string>();
   const assign = (task: Task, paneId: string, by: string | null): Task => {
     const pane = agents.requirePane(paneId);
     // Pasting a task into a pane someone else is typing in would mix into their input.
@@ -111,11 +131,30 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
       const now = agents.task(task.id);
       return now?.paneId === paneId && now.status === 'working';
     };
+    const key = `${task.id} ${paneId}`;
+    onTheWay.add(key);
     void current.then(() => panes.deliver(paneId, taskPrompt(updated, indexStore.summaries(task.projectId, task.snippetIds), profile.cicTools), itsOwn)).then((delivered) => {
       // The agent stopped before it ever saw the task: put it back on the board.
       if (!delivered && !panes.closing && itsOwn()) taskChanged(agents.updateTask(task.id, { status: 'queued', paneId: null }));
-    });
+    }).finally(() => onTheWay.delete(key));
     return taskChanged(updated);
+  };
+  /** A person cancels a task: keep why, and tell its agent right away if it is running, so it stops. */
+  const cancel = (task: Task, patch: Parameters<AgentStore['updateTask']>[1], reason: string | undefined, by: string): Task => {
+    const cancelReason = reason?.trim() || null;
+    const done = taskChanged(agents.updateTask(task.id, { ...patch, cancelReason }));
+    // Cancelled again: only what they said changes. Its agent was told the first time.
+    if (task.status === 'cancelled') return done;
+    const pane = task.paneId ? agents.pane(task.paneId) : null;
+    // Never paste into a plain shell: it would run the text as commands. A sleeping agent finds out when it next reports.
+    if (!pane || !panes.isLive(pane.id) || (resolveProfile(pane.agent)?.def.binary ?? null) === null) return done;
+    // The task's own text never reaches it now (it is only sent while the task is still wanted): nothing to stop.
+    if (onTheWay.has(`${task.id} ${pane.id}`) || handoffs.sending(task.id, pane.id)) return done;
+    const text = cancelPrompt(done, by, cancelReason);
+    const wanted = () => agents.task(task.id)?.status === 'cancelled';
+    // If someone is typing in that pane, the message waits until they leave it.
+    live.whenFree(pane.id, () => void panes.deliver(pane.id, text, wanted));
+    return done;
   };
 
   return {
@@ -208,7 +247,9 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
       const task = taskChanged(agents.createTask({ projectId, title, body: body ?? '', snippetIds: snippetIds ?? [], createdBy: `user:${by}` }));
       return paneId ? assign(task, paneId, by) : task;
     },
-    'tasks.update': async ({ id, signature, ...patch }, scope) => {
+    'tasks.update': async ({ id, signature, reason, ...patch }, scope) => {
+      if (reason !== undefined && patch.status !== 'cancelled') throw new RpcError('invalid_params', 'A reason can only be given when cancelling a task.');
+      if (patch.status === 'cancelled') return cancel(agents.requireTask(id), patch, reason, person(scope).name);
       if (patch.status !== 'approved') return taskChanged(agents.updateTask(id, patch));
       const task = agents.requireTask(id);
       const pane = task.paneId ? agents.pane(task.paneId) : null;
@@ -219,6 +260,15 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
       return taskChanged(agents.updateTask(id, { ...patch, approvedBy: person(scope).name, approvedSignature: current }));
     },
     'tasks.assign': ({ id, paneId }, scope) => assign(agents.requireTask(id), paneId, person(scope).userId),
+    'notes.list': ({ projectId }) => notes.list(project(projectId).id),
+    'notes.save': ({ projectId, id, part, text }, scope) => ({ id: notes.save(project(projectId).id, `user:${person(scope).userId}`, { id, part, text }) }),
+    'notes.remove': ({ projectId, id }) => ({ removed: notes.remove(project(projectId).id, id) }),
+    'agent.note': ({ text }, scope) => {
+      const { paneId, projectId } = agentScope(scope);
+      const { part } = agents.requirePane(paneId);
+      return { id: notes.add({ projectId, part, text, by: paneId }), part };
+    },
+    'tasks.pickUp': async ({ id }) => ({ paneId: (await handoffs.pickUp(id)).id }),
     'messages.list': ({ projectId }) => agents.listMessages(project(projectId).id),
 
     // ------------------------------------------------------------ agent tools
@@ -227,7 +277,7 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
       const p = project(projectId);
       const pane = agents.requirePane(paneId);
       const status = deps.index.status(p);
-      const shape = await graph.overview(projectId, version(p));
+      const [shape, standing] = await Promise.all([graph.overview(projectId, version(p)), briefs.tell(p, pane.part, agents.activeTask(paneId)?.id)]);
       return {
         project: p.name,
         workingDirectory: pane.cwd,
@@ -241,6 +291,7 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
         task: agents.activeTask(paneId),
         setup: deps.notices.get(paneId)?.setup?.state ?? null,
         part: pane.part,
+        standing,
       };
     },
     'agent.search': ({ query, limit }, scope) => indexStore.search(agentScope(scope).projectId, { query, limit: limit ?? 20 }).items,
@@ -291,6 +342,7 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
       // Anyone may leave a note; only the agent doing a task moves it, and never out of a person's decision.
       if (status) {
         mayMove(task, paneId);
+        if (task.status === 'cancelled' && task.cancelReason) throw new RpcError('forbidden', endedMessage(task));
         if (task.status === 'shipped' || task.status === 'cancelled' || (task.status === 'approved' && status !== 'working')) {
           throw new RpcError('forbidden', `T-${task.number} is ${task.status}: only a person can change that. Add a note instead.`);
         }
@@ -302,8 +354,10 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
       const { paneId, projectId } = agentScope(scope);
       const task = agents.requireTask(id, projectId);
       mayMove(task, paneId);
-      if (task.status === 'shipped' || task.status === 'cancelled') throw new RpcError('forbidden', `T-${task.number} is already ${task.status}.`);
+      if (task.status === 'shipped' || task.status === 'cancelled') throw new RpcError('forbidden', endedMessage(task));
       const done = taskChanged(agents.updateTask(id, { status: 'verifying', summary, paneId }));
+      // What it says when it is done is what the next agent here should know.
+      notes.finished(done, agents.requirePane(paneId).part);
       deps.onTaskComplete?.(done, task.status === 'verifying');
       return done;
     },
@@ -342,19 +396,28 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
     },
     'agent.parts': async ({ part }, scope) => {
       const { paneId, projectId } = agentScope(scope);
-      const tree = await parts.tree(project(projectId));
+      const p = project(projectId);
+      const tree = await parts.tree(p);
       const yours = agents.requirePane(paneId).part;
       const level = tree.level(part === undefined ? '' : (tree.named(part) ?? part));
+      const [words, standing] = await Promise.all([parts.wordsOn(p, tree, level), briefs.tell(p, level.part.id)]);
       return {
         part: level.part.id,
         yours,
-        parts: level.children.map((c) => {
+        standing,
+        parts: level.children.map((c, i) => {
           const a = handoffs.agentOf(projectId, c.id);
-          return { id: c.id, kind: c.kind, label: c.label, files: c.files, snippets: c.snippets, inside: c.inside, agent: !a ? ('asleep' as const) : agents.activeTask(a.id) ? ('working' as const) : ('idle' as const) };
+          const about = words[i + 1];
+          return { id: c.id, kind: c.kind, label: c.label, about: about ? `${about.of ? `${about.of}: ` : ''}${cut(about.words, 140)}` : null, files: c.files, snippets: c.snippets, inside: c.inside, agent: !a ? ('asleep' as const) : agents.activeTask(a.id) ? ('working' as const) : ('idle' as const) };
         }),
       };
     },
-    'agent.handoff': async ({ to, title, context, work, snippetIds, handoffId }, scope) => {
+    'agent.build_on': async ({ task }, scope) => {
+      const { paneId } = agentScope(scope);
+      if (agents.requirePane(paneId).role !== 'worker') throw new RpcError('forbidden', 'Verifiers and reviewers look at one frozen copy of the code.');
+      return handoffs.buildOn(paneId, task);
+    },
+    'agent.handoff': async ({ to, title, context, work, snippetIds, handoffId, startFrom }, scope) => {
       const { paneId, projectId } = agentScope(scope);
       const pane = agents.requirePane(paneId);
       if (pane.role !== 'worker') throw new RpcError('forbidden', 'Verifiers and reviewers report with cic_report_submit; they do not hand work on.');
@@ -363,7 +426,7 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
       if (target === null) throw new RpcError('not_found', `No single part called "${to}". Use an id from cic_parts.`);
       const asked = work !== false;
       if (asked && !title) throw new RpcError('invalid_params', 'Say in one line what should be done (title), or pass work=false to only share context.');
-      return handoffs.send({ projectId, kind: asked ? 'work' : 'context', fromPart: pane.part, fromPane: paneId, toPart: target, title: title ?? '', context, snippetIds: snippetIds ?? [], by: paneId });
+      return handoffs.send({ projectId, kind: asked ? 'work' : 'context', fromPart: pane.part, fromPane: paneId, toPart: target, title: title ?? '', context, snippetIds: snippetIds ?? [], by: paneId, ...(startFrom ? { startFrom } : {}) });
     },
     'agent.agents': (_p, scope) => {
       const { paneId, projectId } = agentScope(scope);

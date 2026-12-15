@@ -99,4 +99,6 @@ export const Topics = {
   skillsChanged: 'skills.changed',
   /** payload: AgentMessage & { projectId } */
   agentMessage: 'agent.message',
+  /** payload: { projectId } a note was written, corrected or removed */
+  notesChanged: 'notes.changed',
 } as const;

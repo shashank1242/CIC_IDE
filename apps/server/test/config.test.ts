@@ -21,11 +21,16 @@ describe('where CIC keeps its data', () => {
     expect(loadConfig({ CIC_HOME: home, CIC_WORKSPACES: blank }).workspaceRoot).toBe(path.join(home, 'workspaces'));
   });
 
+  it.each(['', '   ', '\t'])('treats a blank CIC_WEB_DIST (%j) as not set', (blank) => {
+    expect(loadConfig({ CIC_WEB_DIST: blank }).webDist).toBeNull();
+  });
+
   it('uses real paths as given', () => {
     const workspaces = path.join(os.tmpdir(), 'my repos');
     const c = loadConfig({ CIC_HOME: home, CIC_WORKSPACES: workspaces });
     expect(c.cicHome).toBe(home);
     expect(c.workspaceRoot).toBe(workspaces);
     expect(loadConfig({ CIC_HOME: 'rel' }).cicHome).toBe(path.resolve('rel'));
+    expect(loadConfig({ CIC_WEB_DIST: 'rel' }).webDist).toBe(path.resolve('rel'));
   });
 });

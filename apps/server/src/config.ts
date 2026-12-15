@@ -73,7 +73,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     extraAllowedPorts,
     forwardedPorts,
     remote,
-    webDist: env.CIC_WEB_DIST ? path.resolve(env.CIC_WEB_DIST) : null,
+    webDist: env.CIC_WEB_DIST?.trim() ? path.resolve(env.CIC_WEB_DIST) : null,
     token: env.CIC_TOKEN && env.CIC_TOKEN.length >= 32 ? env.CIC_TOKEN : null,
   };
 }

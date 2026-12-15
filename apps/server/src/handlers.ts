@@ -1,4 +1,4 @@
-import { Topics, type Project } from '@cic/protocol';
+import { Topics, type PartAbout, type Project } from '@cic/protocol';
 import type { Hub } from './hub.js';
 import type { IndexService } from './indexing/service.js';
 import type { IndexStore } from './indexing/store.js';
@@ -26,6 +26,8 @@ export interface HandlerDeps {
   clones: CloneManager;
   graph: GraphService;
   parts: PartsService;
+  about: (project: Project, part: string) => Promise<PartAbout>;
+  edited: (project: Project, file: string) => Promise<Record<string, string[]>>;
   /** Remember who did what. */
   audit: (userId: string, action: string, detail: string) => void;
   /** Stop every terminal of a project that is being forgotten, or not trusted any more. */
@@ -36,7 +38,7 @@ export interface HandlerDeps {
 
 export function createHandlers(
   deps: HandlerDeps,
-): Omit<Handlers, Extract<keyof Handlers, `agents.${string}` | `panes.${string}` | `tasks.${string}` | `messages.${string}` | `agent.${string}` | `checks.${string}` | `review.${string}` | `reports.${string}` | `verify.${string}` | `history.${string}` | `skills.${string}` | `ship.${string}` | `git.${string}` | `team.${string}` | `presence.${string}` | `sharing.${string}` | `coedit.${string}` | `repo.${string}` | `handoffs.${string}`> | 'parts.wake'> {
+): Omit<Handlers, Extract<keyof Handlers, `agents.${string}` | `panes.${string}` | `tasks.${string}` | `messages.${string}` | `agent.${string}` | `checks.${string}` | `review.${string}` | `reports.${string}` | `verify.${string}` | `history.${string}` | `skills.${string}` | `ship.${string}` | `git.${string}` | `team.${string}` | `presence.${string}` | `sharing.${string}` | `coedit.${string}` | `repo.${string}` | `handoffs.${string}` | `notes.${string}`> | 'parts.wake'> {
   const { projects, hub, index, indexStore, clones, graph, parts } = deps;
   const projectsChanged = () => hub.broadcast(Topics.projectsChanged, projects.list());
   const project = (id: string): Project => {
@@ -119,6 +121,8 @@ export function createHandlers(
     },
     'parts.level': async ({ projectId, part }) => (await parts.tree(project(projectId))).level(part),
     'parts.picture': ({ projectId, part }) => parts.picture(project(projectId), part),
+    'parts.about': ({ projectId, part }) => deps.about(project(projectId), part),
+    'parts.edited': ({ projectId, file }) => deps.edited(project(projectId), file),
     'parts.find': async ({ projectId, query, limit }) => (await parts.tree(project(projectId))).find(query, limit ?? 20),
     'parts.locate': ({ projectId, snippetId }) => {
       project(projectId);
