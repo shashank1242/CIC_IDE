@@ -204,6 +204,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
     ...createHandlers({
       version: VERSION, startedAt, audit: (userId, action, detail) => team.audit(userId, action, detail), cicHome: config.cicHome, projects, hub, index, indexStore, clones, graph, parts,
       about: (project, part) => briefs.about(project, part),
+      edited: (project, file) => briefs.edited(project, file),
       onAgentsChanged: (id) => void handoffs.pump(id),
       stopAgents: (id) => {
         history.forget(id);

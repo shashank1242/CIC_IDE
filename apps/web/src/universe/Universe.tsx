@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Handoff, Part, PartLevel, Project } from '@cic/protocol';
-import { isOpen, partHolds } from '@cic/protocol';
+import { isOpen, partFile, partHolds } from '@cic/protocol';
 import { useApp } from '../store';
 import { useAgents } from '../agents/store';
 import { useTeam } from '../team/store';
@@ -14,7 +14,7 @@ import { HandoffDialog, HandoffLog } from './HandoffDialog';
 import { CodeLegend, CodeMap, CodeThumb, type Lit, type Picked } from './CodeMap';
 import { PartCard, StateMark } from './PartCard';
 import { usePicture, useProofs, useWork } from './picture';
-import { reaching, tipOf, useAbout, useStrands, within } from './strands';
+import { reaching, tipOf, useAbout, useEdited, useStrands, within } from './strands';
 import { isNews, useVisit, watchVisit } from '../lib/away';
 import { useNow } from '../lib/clock';
 import { Thread } from './Thread';
@@ -75,6 +75,8 @@ export function Universe({ project, onList }: { project: Project; onList(): void
   // What became of the work here, what the parts are for, and which of it is news to this person.
   const strands = useStrands(project.id, proofs);
   const about = useAbout(project.id, level?.part.id ?? null);
+  // A file's snippets are told apart by their code in each agent's copy.
+  const edited = useEdited(project.id, level && (level.part.kind === 'file' || level.part.kind === 'snippet') ? partFile(level.part.id) : null, proofs);
   const visit = useVisit(project.id);
   const now = useNow();
   useEffect(() => watchVisit(project.id), [project.id]);
@@ -438,7 +440,8 @@ export function Universe({ project, onList }: { project: Project; onList(): void
         <p className="sr-only" id="surroundings">{surroundings(level, siblings)}</p>
         {!asCode && children.map((c, i) => {
           const f = facts(c);
-          const tip = tipOf(within(c, strands), visit, now);
+          const changedIt = c.snippet ? strands.filter((s) => isOpen(s) && s.pane && edited[c.snippet!.id]?.includes(s.pane.id)) : [];
+          const tip = tipOf([...within(c, strands), ...changedIt], visit, now);
           const a = about?.children.find((x) => x.part === c.id);
           const latest = tip?.strand ?? (a?.commits[0] && { at: a.commits[0].at, parts: [c.id] });
           return (

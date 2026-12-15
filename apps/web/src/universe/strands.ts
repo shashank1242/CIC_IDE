@@ -20,6 +20,21 @@ export function useStrands(projectId: string, proofs: Proof[]): Strand[] {
   }, [tasks, panes, handoffs, reports, proofs, ids, files]);
 }
 
+/** Which snippets of a file agents changed in their copies: snippet id to panes. Asked again when their changes move. */
+export function useEdited(projectId: string, file: string | null, proofs: Proof[]): Record<string, string[]> {
+  const [known, set] = useState<{ file: string; edited: Record<string, string[]> } | null>(null);
+  const touched = file !== null && proofs.some((p) => p.files.some((f) => f.file === file));
+  useEffect(() => {
+    if (!file || !touched) return;
+    let cancelled = false;
+    connection.request('parts.edited', { projectId, file }, 60_000).then((edited) => !cancelled && set({ file, edited }), () => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, file, touched, proofs]);
+  return touched && known?.file === file ? known.edited : {};
+}
+
 const cache = new Map<string, PartAbout>();
 
 /** What a part and those inside it are for, and what people did there. Null until it is known. */

@@ -196,6 +196,8 @@ export const PartMethods = {
   'parts.picture': { params: z.object({ projectId: Id, part: PartId }).strict(), result: CodePicture },
   /** What a part and the parts in it are for, what they are tied to, and their last commits. */
   'parts.about': { params: z.object({ projectId: Id, part: PartId }).strict(), result: PartAbout },
+  /** Which snippets of a file each agent changed in its own copy, by their exact code (after idle-a): snippet id to panes. */
+  'parts.edited': { params: z.object({ projectId: Id, file: PartId }).strict(), result: z.record(z.string(), z.array(z.string())) },
   /** The unmerged changes of a project's agents, and whether the checks passed on them. */
   'review.proofs': { params: z.object({ projectId: Id }).strict(), result: z.array(Proof) },
   /** Folders and files by name. */

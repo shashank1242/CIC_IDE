@@ -1,5 +1,7 @@
 import { ago, changeWords, cut, isOpen, notesOf, partFile, quoted, partHolds, standWord, strandsOf, type About, type Handoff, type Part, type PartAbout, type Project, type Proof, type Report, type Strand } from '@cic/protocol';
+import fs from 'node:fs';
 import type { Words } from '../about.js';
+import { insideProject } from '../edit.js';
 import { broughtIn, type History, type PastCommit } from '../history.js';
 import type { IndexStore } from '../indexing/store.js';
 import type { PartsService } from '../parts.js';
@@ -11,7 +13,7 @@ export interface BriefDeps {
   parts: PartsService;
   history: History;
   notes: Pick<Notes, 'list'>;
-  index: Pick<IndexStore, 'summaries' | 'get'>;
+  index: Pick<IndexStore, 'summaries' | 'get' | 'wholeFile'>;
   handoffs: (projectId: string) => Handoff[];
   reports: (projectId: string) => Report[];
   proofs: (projectId: string) => Promise<Proof[]>;
@@ -60,6 +62,29 @@ export class Briefs {
       ...ties,
       ...expert,
     };
+  }
+
+  /**
+   * Which snippets of a file each agent changed, told by whether its copy still holds their exact code.
+   * Line numbers can't say it: they move as soon as anything above changes.
+   */
+  async edited(project: Project, file: string): Promise<Record<string, string[]>> {
+    const out: Record<string, string[]> = {};
+    if (!project.trusted) return out;
+    const unix = (s: string) => s.replace(/\r\n/g, '\n');
+    const code = this.d.index.wholeFile(project.id, file);
+    for (const proof of await this.d.proofs(project.id)) {
+      const pane = proof.files.some((f) => f.file === file) ? this.d.agents.pane(proof.paneId) : null;
+      if (!pane) continue;
+      let text = '';
+      try {
+        text = unix(fs.readFileSync(insideProject(pane.cwd, file), 'utf8'));
+      } catch {
+        // Deleted there: all of it changed.
+      }
+      for (const s of code) if (!text.includes(unix(s.code))) (out[s.id] ??= []).push(pane.id);
+    }
+    return out;
   }
 
   private async strands(project: Project, part: Part): Promise<Strand[]> {

@@ -321,6 +321,26 @@ describe('handing work between parts', () => {
     await stopAll();
   }, 40_000);
 
+  it("tells which snippets of a file an agent changed, by their code in its copy", async () => {
+    await stopAll();
+    fs.writeFileSync(path.join(w.repo, 'server/db.py'), 'def db():\n    return 1\n\n\ndef other():\n    return 2\n');
+    await until(async () => (await w.ok('parts.level', { ...pid(), part: 'server/db.py' })).children.length === 2);
+    const h = await send({ toPart: 'server/db.py', work: 'Make db return two' });
+    await reaches(h.id, 'delivered');
+    const pane = (await at('server/db.py'))!;
+    // Lines above it move: line numbers alone would blame the wrong snippet.
+    fs.writeFileSync(path.join(pane.cwd, 'server/db.py'), '# The database.\n\ndef db():\n    return 2\n\n\ndef other():\n    return 2\n');
+    const level = await w.ok('parts.level', { ...pid(), part: 'server/db.py' });
+    const id = (label: string) => level.children.find((c: any) => c.label === label).snippet.id;
+    const edited = await until(async () => {
+      const e = await w.ok('parts.edited', { ...pid(), file: 'server/db.py' });
+      return Object.keys(e).length > 0 && e;
+    });
+    expect(edited).toEqual({ [id('db')]: [pane.id] });
+    expect(await w.ok('parts.edited', { ...pid(), file: 'server/api.py' })).toEqual({});
+    await stopAll();
+  }, 40_000);
+
   it('refuses what makes no sense', async () => {
     expect(await w.call('handoffs.send', { ...pid(), fromPart: null, toPart: 'server', work: ' ', note: '' })).toMatchObject({ ok: false, error: { code: 'invalid_params' } });
     expect(await w.call('handoffs.send', { ...pid(), fromPart: 'web', toPart: 'web', work: 'x', note: '' })).toMatchObject({ ok: false, error: { code: 'invalid_params' } });

@@ -27,6 +27,7 @@ export interface HandlerDeps {
   graph: GraphService;
   parts: PartsService;
   about: (project: Project, part: string) => Promise<PartAbout>;
+  edited: (project: Project, file: string) => Promise<Record<string, string[]>>;
   /** Remember who did what. */
   audit: (userId: string, action: string, detail: string) => void;
   /** Stop every terminal of a project that is being forgotten, or not trusted any more. */
@@ -121,6 +122,7 @@ export function createHandlers(
     'parts.level': async ({ projectId, part }) => (await parts.tree(project(projectId))).level(part),
     'parts.picture': ({ projectId, part }) => parts.picture(project(projectId), part),
     'parts.about': ({ projectId, part }) => deps.about(project(projectId), part),
+    'parts.edited': ({ projectId, file }) => deps.edited(project(projectId), file),
     'parts.find': async ({ projectId, query, limit }) => (await parts.tree(project(projectId))).find(query, limit ?? 20),
     'parts.locate': ({ projectId, snippetId }) => {
       project(projectId);
