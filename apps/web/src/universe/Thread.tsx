@@ -58,6 +58,8 @@ export function Thread({ project, level, strands, about }: Props) {
       <p className="for">{cut(words, origin || open.length > 2 ? 190 : 260)}</p>
       <p className="meta facts">
         <span>{sizeOf(part)}</span>
+        {/* Whose words these are: only the project's own are ever shown as what it is for. */}
+        {about?.here.from && <span>from <To part={about.here.from}>{about.here.from.slice(about.here.from.lastIndexOf('/') + 1)}</To></span>}
         <Ties label="uses" ties={about?.uses} />
         <Ties label="used by" ties={about?.usedBy} />
       </p>
