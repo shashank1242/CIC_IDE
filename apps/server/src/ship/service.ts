@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { Entry } from '@napi-rs/keyring';
-import { Topics, type GitProvider, type Pane, type Project, type ShipGate, type ShipStatus, type Task, type Together } from '@cic/protocol';
+import { Topics, agentWords, type FileChange, type GitProvider, type Pane, type Project, type ShipGate, type ShipStatus, type Task, type Together } from '@cic/protocol';
 import type { Db } from '../db.js';
 import { RpcError } from '../errors.js';
 import type { Hub } from '../hub.js';
@@ -72,6 +72,25 @@ function run(file: string, args: string[], cwd: string, input?: string): Promise
       child.stdin?.end();
     }
   });
+}
+
+export { agentWords };
+
+/** A commit message from the task, what changed, and what CIC knows of the checks and approval now. */
+export function commitMessage(task: Task | null, gate: ShipGate, evidence: string | null, changes: FileChange[]): string {
+  const lines = [task ? `${task.title} (T-${task.number})` : 'Agent changes', ''];
+  const words = agentWords(task?.summary ?? null);
+  if (words) lines.push(words, '');
+  if (changes.length) {
+    const verb = { added: 'Added', modified: 'Changed', deleted: 'Deleted', renamed: 'Renamed' } as const;
+    const shown = changes.slice(0, 12);
+    lines.push(...shown.map((c) => `- ${verb[c.status]} ${c.file}`));
+    if (changes.length > shown.length) lines.push(`- and ${changes.length - shown.length} more files`);
+    lines.push('');
+  }
+  lines.push(`Checks: ${gate.checks === 'verified' ? 'passed' : gate.checks.replace(/_/g, ' ')}${evidence ? ` (${evidence})` : ''}`);
+  if (gate.approvedBy) lines.push(`Approved by: ${gate.approvedBy}`);
+  return lines.join('\n');
 }
 
 /** Git refuses to commit or merge as nobody. Say so up front, before anything is touched. */
@@ -258,13 +277,8 @@ export class ShipService {
     return { url, github };
   }
 
-  message(task: Task | null, gate: ShipGate, evidence: string | null): string {
-    const title = task ? `${task.title} (T-${task.number})` : 'Agent changes';
-    const lines = [title, ''];
-    if (task?.summary) lines.push(task.summary, '');
-    lines.push(`Checks: ${gate.checks === 'verified' ? 'passed' : gate.checks.replace(/_/g, ' ')}${evidence ? ` (${evidence})` : ''}`);
-    if (gate.approvedBy) lines.push(`Approved by: ${gate.approvedBy}`);
-    return lines.join('\n');
+  message(task: Task | null, gate: ShipGate, evidence: string | null, changes: FileChange[] = []): string {
+    return commitMessage(task, gate, evidence, changes);
   }
 
   async status(paneId: string): Promise<ShipStatus> {
@@ -293,7 +307,7 @@ export class ShipService {
       prUrl: task?.prUrl ?? null,
       gate,
       provider,
-      message: this.message(task, gate, review.evidence),
+      message: this.message(task, gate, review.evidence, review.changes),
       together: await this.together(pane),
     };
   }

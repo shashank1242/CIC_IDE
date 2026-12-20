@@ -1,3 +1,4 @@
+import { agentWords, commitMessage } from '../src/ship/service.js';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -162,7 +163,8 @@ describe('shipping a pane', () => {
     cwd = pane.cwd;
     branch = pane.branch;
     const task = (await call('tasks.create', { projectId, title: 'Document add' })).result;
-    await server.invoke('agent.task_complete', { id: task.id, summary: 'Added a docstring' }, { kind: 'agent', paneId, projectId });
+    // What it says of its checks and commits is stale by the time anyone commits.
+    await server.invoke('agent.task_complete', { id: task.id, summary: 'Added a docstring\nChecks RED: 1 failed, will fix\nNot committed.' }, { kind: 'agent', paneId, projectId });
 
     fs.writeFileSync(path.join(cwd, 'calc.py'), 'def add(a, b):\n    """Add two numbers."""\n    return a + b\n');
     const first = await call('ship.status', { paneId });
@@ -170,6 +172,8 @@ describe('shipping a pane', () => {
     let status = first.result;
     expect(status).toMatchObject({ branch, base: 'main', uncommitted: 1, ahead: 0, pushed: false, gate: { ok: false, checks: 'never_checked', approved: false } });
     expect(status.message).toContain('Document add (T-1)');
+    expect(status.message).toContain('Added a docstring\n\n- Changed calc.py\n\nChecks: never checked');
+    expect(status.message).not.toMatch(/RED|Not committed/);
 
     const nobody = await asNobody(() => call('ship.commit', { paneId, message: status.message }));
     expect(nobody).toMatchObject({ ok: false, error: { code: 'invalid_params' } });
@@ -246,4 +250,20 @@ describe('shipping a pane', () => {
     await call('panes.close', { paneId: pane.id });
     await call('panes.close', { paneId });
   }, 60_000);
+});
+
+describe('the proposed commit message', () => {
+  const gate = { checks: 'verified' as const, approved: true, approvedBy: 'Ann', needsApproval: false, ok: true, reasons: [] };
+  const task = (summary: string) => ({ title: 'Fix the parser', number: 3, summary }) as never;
+  it('keeps what the agent did, and leaves out what it said of checks, commits and reviews', () => {
+    const said = ['Fixed the off-by-one in parse()', 'Tests: 2 failing (RED)', 'checks green now', 'Not committed yet', 'Status: ready for review', 'Pushed to origin', 'Renamed the helper to tokenize()', 'Needs approval'].join('\n');
+    expect(agentWords(said)).toBe('Fixed the off-by-one in parse()\nRenamed the helper to tokenize()');
+    expect(agentWords('Made the commit message builder skip empty lines')).toBe('Made the commit message builder skip empty lines');
+  });
+  it('is built from the task title and what changed', () => {
+    const changes = Array.from({ length: 14 }, (_, i) => ({ file: `src/f${i}.ts`, status: i ? 'modified' : 'added', additions: 1, deletions: 0, snippetIds: [], attention: 'read' }) as const);
+    expect(commitMessage(task('All tests pass.'), gate, '3 passed', [...changes])).toBe(
+      ['Fix the parser (T-3)', '', '- Added src/f0.ts', ...changes.slice(1, 12).map((c) => `- Changed ${c.file}`), '- and 2 more files', '', 'Checks: passed (3 passed)', 'Approved by: Ann'].join('\n'),
+    );
+  });
 });

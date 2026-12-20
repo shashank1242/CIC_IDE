@@ -101,3 +101,21 @@ export const ShipMethods = {
   'git.setToken': { params: z.object({ token: z.string().min(20).max(400) }).strict(), result: GitProvider },
   'git.deleteToken': { params: z.object({}).strict(), result: GitProvider },
 } as const;
+
+/**
+ * What an agent wrote about the state of its work when it finished, which goes stale: whether the checks passed, what
+ * is committed, pushed, merged or approved. CIC says those things itself, as they are when the commit is made.
+ */
+const STALE = [
+  /\b(checks?|tests?|ci|build|lint|typecheck|type check)\b[^.\n]{0,40}\b(red|green|pass(es|ed|ing)?|fail(s|ed|ing)?|broken|ok)\b/i,
+  /\b(red|green|passing|failing|broken)\b[^.\n]{0,20}\b(checks?|tests?|ci|build)\b/i,
+  /\b(not (yet )?committed|uncommitted|committed (as|in|to|on)|nothing (is )?committed|not (yet )?(pushed|merged|shipped)|(pushed|merged) (to|into|as))\b/i,
+  /\b(ready (to|for) (ship|merge|review|commit)|(awaiting|needs|waiting for|pending) (a )?(review|approval|verification)|(verified|approved) by)\b/i,
+  /^\W*(status|state|next steps?)\s*:/i,
+];
+
+/** The agent's summary, without what no longer holds by the time it is committed. */
+export function agentWords(summary: string | null): string {
+  const kept = (summary ?? '').split(/\r?\n/).filter((l) => !STALE.some((r) => r.test(l)));
+  return kept.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
