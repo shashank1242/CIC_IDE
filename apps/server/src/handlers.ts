@@ -40,7 +40,7 @@ export interface HandlerDeps {
 
 export function createHandlers(
   deps: HandlerDeps,
-): Omit<Handlers, Extract<keyof Handlers, `agents.${string}` | `panes.${string}` | `tasks.${string}` | `messages.${string}` | `agent.${string}` | `checks.${string}` | `review.${string}` | `reports.${string}` | `verify.${string}` | `history.${string}` | `skills.${string}` | `ship.${string}` | `git.${string}` | `team.${string}` | `presence.${string}` | `sharing.${string}` | `coedit.${string}` | `repo.${string}` | `handoffs.${string}` | `notes.${string}`> | 'parts.wake'> {
+): Omit<Handlers, Extract<keyof Handlers, `agents.${string}` | `panes.${string}` | `tasks.${string}` | `messages.${string}` | `agent.${string}` | `checks.${string}` | `review.${string}` | `reports.${string}` | `verify.${string}` | `history.${string}` | `skills.${string}` | `ship.${string}` | `git.${string}` | `team.${string}` | `presence.${string}` | `sharing.${string}` | `coedit.${string}` | `repo.${string}` | `handoffs.${string}` | `notes.${string}` | `subtrees.${string}`> | 'parts.wake'> {
   const { projects, hub, index, indexStore, clones, graph, parts } = deps;
   const projectsChanged = () => hub.broadcast(Topics.projectsChanged, projects.list());
   const project = (id: string): Project => {

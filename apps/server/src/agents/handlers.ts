@@ -53,7 +53,7 @@ type PaneAndAgentHandlers = Pick<
   Handlers,
   Exclude<
     Extract<keyof Handlers, `agents.${string}` | `panes.${string}` | `tasks.${string}` | `messages.${string}` | `handoffs.${string}` | `agent.${string}` | `notes.${string}`> | 'parts.wake',
-    'agent.checks_run' | 'agent.verification_status' | 'agent.diff' | 'agent.report_submit' | 'agent.skills' | 'agent.skill' | 'panes.locks' | 'panes.release' | 'panes.takeover'
+    'agent.checks_run' | 'agent.verification_status' | 'agent.relevant' | 'agent.subtree' | 'agent.ask' | 'agent.fetch' | 'agent.report' | 'agent.diff' | 'agent.report_submit' | 'agent.skills' | 'agent.skill' | 'panes.locks' | 'panes.release' | 'panes.takeover'
   >
 >;
 

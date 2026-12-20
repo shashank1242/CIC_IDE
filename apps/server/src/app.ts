@@ -20,6 +20,8 @@ import { GraphService } from './graph.js';
 import { PartsService } from './parts.js';
 import { Handoffs } from './agents/handoffs.js';
 import { Briefs } from './agents/brief.js';
+import { Subtrees } from './agents/subtrees.js';
+import { createSubtreeHandlers } from './agents/subtree-handlers.js';
 import { History } from './history.js';
 import { Notes } from './agents/notes.js';
 import { dispatch, type Scope } from './rpc.js';
@@ -147,6 +149,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
       clocksChanged(pane);
       void review.prepare(project, pane).catch((err) => app.log.warn({ err, pane: pane.id }, 'worktree setup failed'));
       void handoffs.pump(project.id);
+      void subtrees.pump(project.id);
     },
     // Another lockfile may have arrived with the newer code.
     onCaughtUp: (project, pane) => {
@@ -157,6 +160,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
       clocksChanged(pane);
       live.forgetPane(pane.id);
       void handoffs.pump(pane.projectId);
+      void subtrees.pump(pane.projectId);
     },
     held: (paneId) => live.lockOf(paneId).userId !== null,
     ...(config.delivery ? { delivery: config.delivery } : {}),
@@ -179,6 +183,11 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
   const briefs = new Briefs({
     agents, parts, history, notes, index: indexStore,
     handoffs: (id) => handoffs.list(id), reports: (id) => review.listReports(id), proofs: (id) => review.proofs(id),
+  });
+  const subtrees = new Subtrees({
+    db, hub, projects, agents, panes, parts, handoffs, notes, log: app.log,
+    brief: (project, part, most) => briefs.tell(project, part, null, most),
+    whenFree: (paneId, fn) => live.whenFree(paneId, fn),
   });
   const sharing = new SharingService({
     db,
@@ -224,6 +233,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
       stopAgents: (id) => {
         history.forget(id);
         handoffs.stopping(id);
+        subtrees.stopping(id);
         for (const pane of agents.listPanes(id)) panes.close(pane.id);
       },
       whatStops: (id, userId) => ({
@@ -242,6 +252,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
       onDiscard: (pane) => review.forgetPane(pane),
     }),
     ...createReviewHandlers({ projects, agents, review }),
+    ...createSubtreeHandlers({ projects, agents, subtrees }),
     ...createSkillHandlers({ projects, skills, panes, hub }),
     ...createTeamHandlers({ team, live, hub, sharing, agents, coedit, viewers }),
     ...createRepoHandlers({ projects, branches, hub, team }),
@@ -490,6 +501,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
       // Only now is it certain that no other CIC is running these panes.
       agents.markAllExited();
       handoffs.afterRestart();
+      subtrees.afterRestart();
       activity.start();
       team.tidy();
       // One project at a time, in the background: snapshots pile up as loose files.
@@ -508,6 +520,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
       await tidying;
       clones.closeAll();
       handoffs.close();
+      subtrees.close();
       await activity.stop();
       panes.closeAll();
       agents.saveClocks();
