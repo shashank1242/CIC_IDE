@@ -83,7 +83,7 @@ code { font-family: var(--mono); font-size: 0.92em; overflow-wrap: anywhere; }
   display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 0 12px;
   border: 1px solid var(--line-2); border-radius: var(--r-2); background: var(--raised); color: var(--text);
   font-size: var(--t-2); font-weight: 500; white-space: nowrap; text-decoration: none;
-  transition: background-color 0.15s var(--ease), border-color 0.15s var(--ease), translate 0.12s var(--ease), scale 0.09s var(--ease);
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), translate var(--fast) var(--ease), scale var(--fast) var(--ease);
 }
 .btn:hover:not(:disabled) { background: var(--hover); }
 .btn:active:not(:disabled) { translate: 0 1px; scale: 0.985; }
@@ -107,7 +107,7 @@ a:hover, .link:hover:not(:disabled) { text-decoration-color: var(--accent); }
 
 .input {
   min-height: 32px; padding: 5px 10px; width: 100%; min-width: 0; background: var(--well); color: var(--text);
-  border: 1px solid var(--line-2); border-radius: var(--r-2); font-size: var(--t-2); transition: border-color 0.15s var(--ease);
+  border: 1px solid var(--line-2); border-radius: var(--r-2); font-size: var(--t-2); transition: border-color var(--fast) var(--ease);
 }
 .input:hover:not(:disabled) { border-color: color-mix(in srgb, var(--text) 32%, transparent); }
 .input:focus { outline: 3px solid color-mix(in srgb, var(--accent) 22%, transparent); outline-offset: 0; border-color: var(--accent); }
@@ -148,7 +148,7 @@ button.chip.on, button.tag.on { background: color-mix(in srgb, var(--accent) 22%
 .kbd { font: var(--t-1)/1.4 var(--mono); border: 1px solid var(--line-2); border-radius: 3px; padding: 0 4px; color: var(--text-3); }
 
 .progress { height: 4px; background: var(--hover); border-radius: 2px; overflow: hidden; }
-.progress > div { height: 100%; background: var(--accent); transition: width 0.2s var(--ease); }
+.progress > div { height: 100%; background: var(--accent); transition: width var(--base) var(--ease); }
 .skeleton { display: grid; gap: 10px; padding: 16px; }
 .skeleton i { height: 14px; border-radius: var(--r-1); background: var(--raised); animation: breathe 1.6s ease-in-out infinite; }
 @keyframes breathe { 50% { opacity: 0.45; } }
@@ -173,7 +173,7 @@ button.chip.on, button.tag.on { background: color-mix(in srgb, var(--accent) 22%
   width: min(560px, calc(100vw - 24px)); max-width: none; max-height: min(86vh, 900px); overflow: auto; box-shadow: var(--shadow);
 }
 .dialog::backdrop { background: rgb(6 6 6 / 0.7); }
-.dialog[open] { animation: rise 0.18s var(--ease); }
+.dialog[open] { animation: rise var(--base) var(--ease); }
 @keyframes rise { from { opacity: 0.4; translate: 0 8px; } }
 .dialog-body, .dialog-body > form { display: grid; gap: 14px; }
 .dialog-body { padding: 20px; }
@@ -191,7 +191,7 @@ button.chip.on, button.tag.on { background: color-mix(in srgb, var(--accent) 22%
   position: fixed; inset: auto; margin: 0; padding: 4px; min-width: 220px; max-width: calc(100vw - 16px); background: var(--raised); color: var(--text);
   border: 1px solid var(--line-2); border-radius: var(--r-2); box-shadow: var(--shadow);
 }
-.menu:popover-open { display: grid; animation: rise 0.14s var(--ease); }
+.menu:popover-open { display: grid; }
 .menu-item { display: grid; gap: 1px; padding: 6px 10px; text-align: left; background: none; border: none; border-radius: var(--r-1); font-size: var(--t-2); }
 .menu-item:hover, .menu-item:focus-visible { background: var(--hover); outline: none; }
 
@@ -214,9 +214,25 @@ button.chip.on, button.tag.on { background: color-mix(in srgb, var(--accent) 22%
 @media (pointer: coarse) {
   .btn, .btn.small, .tab, .segmented button, .input, button.chip, button.tag { min-height: 40px; }
 }
-[data-motion='calm'] {
-  .dialog[open], .menu:popover-open { animation: none; }
-  .skeleton i { animation-duration: 4s; }
-}
+/* ------------------------------------------------------------- motion
+   Durations come from lib/motion.ts as --fast, --base and --move (all 0ms when holding still). */
+/* One view becoming another (pages, Terminals and Code, the list): a short cross-fade, under a still top bar. */
+.topbar { view-transition-name: topbar; }
+::view-transition { pointer-events: none; } /* clicks go to the new view at once, not to the picture of the old */
+::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation-duration: var(--base); animation-timing-function: var(--ease); }
+::view-transition-old(topbar), ::view-transition-new(topbar) { animation: none; }
+
+/* Menus fade out as well as in. */
+.menu { opacity: 0; translate: 0 4px; transition: opacity var(--fast) var(--ease), translate var(--fast) var(--ease), overlay var(--fast) allow-discrete, display var(--fast) allow-discrete; }
+.menu:popover-open { opacity: 1; translate: 0 0; }
+@starting-style { .menu:popover-open { opacity: 0; translate: 0 4px; } }
+
+/* A picture of something that has just gone (lib/motion leave): it fades where it was, and nothing can touch it. */
+.leaving { position: fixed; inset: 0; z-index: 2147483647; pointer-events: none; }
+
+/* Holding still: everything is simply there. Only the signs that something is loading keep going, slowly. */
+[data-motion='calm'] :is(*, *::before, *::after) { transition-duration: 0s !important; transition-delay: 0s !important; animation-duration: 0s !important; animation-delay: 0s !important; }
+[data-motion='calm'] .skeleton i { animation-duration: 4s !important; }
+[data-motion='calm'] .center .spinner { animation-duration: 6s !important; }
 
 .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
