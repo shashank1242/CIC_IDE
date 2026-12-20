@@ -670,3 +670,7 @@ details.more > div { display: grid; gap: 10px; justify-items: start; padding-top
 .around:has(.ptag) > header .age { visibility: hidden; }
 .ptag { position: absolute; top: 7px; right: 10px; padding: 1px 8px; border-radius: 999px; background: var(--blue-deep); border: 1px solid var(--blue); color: var(--text); font: 500 var(--t-1)/1.4 var(--sans); font-variant-numeric: tabular-nums; }
 .around.spot .ptag { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.around:not(.asleep) .node-body { justify-content: flex-start; }
+.around:has(.ptag) > header .mark { visibility: hidden; }
+.story-tree li { overflow: hidden; }
+.story-tree .why { flex: 1; }

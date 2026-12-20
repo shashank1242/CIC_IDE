@@ -1,6 +1,8 @@
 import type { Part, PartLevel } from '@cic/protocol';
 import type { Arrangement, Rect } from './layout';
 
+const PER_ROW = 4;
+
 /** "a uses b": a's code relies on b's, `weight` times. `weak`: so little next to the rest that it is drawn faint. */
 export interface Relation {
   from: string;
@@ -85,7 +87,20 @@ export function tiers(children: Pick<Part, 'id'>[], rel: Relation[]): Tiers {
     }
     row.forEach((id, j) => order.set(id, j / Math.max(1, row.length - 1)));
   });
-  return { rows: rows.filter((r) => r.length), aside };
+  let out = rows.filter((r) => r.length);
+  // A long chain would make rows too thin to read: keep the order from top to bottom, in at most a few rows.
+  const most = Math.max(3, Math.ceil(main.length / PER_ROW));
+  if (out.length > most) {
+    const flat = out.flat();
+    const per = Math.ceil(flat.length / most);
+    out = Array.from({ length: most }, (_, i) => flat.slice(i * per, (i + 1) * per)).filter((r) => r.length);
+  }
+  return { rows: out, aside };
+}
+
+/** The arrows drawn at rest: the strongest few. The rest appear when a part they join is pointed at or told of. */
+export function quiet(rel: Relation[], most: number): Set<Relation> {
+  return new Set(rel.filter((r) => !r.weak).slice(0, most));
 }
 
 export interface MapPlan extends Arrangement {
@@ -98,7 +113,6 @@ export interface MapPlan extends Arrangement {
 }
 
 const PAD = 20;
-const PER_ROW = 4;
 
 /**
  * The working view: the map of parts on the left, in rows by what they stand on, and the panel (the terminal you
@@ -134,8 +148,8 @@ export function mapPlan(children: Pick<Part, 'id'>[], t: Tiers, width: number, h
   });
   if (t.aside.length) {
     const n = t.aside.length;
-    const h = Math.round(Math.min(cardH, 128, (usable - 12 * (n - 1)) / n));
-    const ys = y0 + Math.max(0, (block - (h * n + 12 * (n - 1))) / 2);
+    const h = Math.round(Math.max(60, Math.min(cardH, 128, (usable - 12 * (n - 1)) / n)));
+    const ys = Math.max(top, y0 + (block - (h * n + 12 * (n - 1))) / 2);
     t.aside.forEach((id, i) => slots.set(id, { x: map.x + map.w - asideW, y: Math.round(ys + i * (h + 12)), w: asideW, h }));
   }
   const outside: Rect = { x: map.x + mainW - 150, y: map.y, w: 150, h: 28 };

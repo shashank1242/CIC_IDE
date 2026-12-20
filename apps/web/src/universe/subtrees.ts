@@ -33,7 +33,15 @@ export function useProcesses(projectId: string, origin: PartLevel | null): Proce
   const ids = origin?.children.map((c) => c.id).join('\n') ?? '';
   useEffect(() => {
     if (fixture) {
-      if (origin) set(made(projectId, origin.children.map((c) => c.id)));
+      // The seed of swarm/subtrees (tools/subtree-seed.cjs fixture()), put in by a script, else a made-up one.
+      let given: Processes | null = null;
+      try {
+        given = JSON.parse(localStorage.getItem('cic.subtrees.data') ?? 'null') as Processes | null;
+      } catch {
+        given = null;
+      }
+      if (given?.subtrees) set(given);
+      else if (origin) set(made(projectId, origin.children.map((c) => c.id)));
       return;
     }
     let live = true;

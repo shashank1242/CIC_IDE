@@ -21,7 +21,7 @@ import { Trail } from './Trail';
 import { fly, receive, survey, travel, type Seen } from './flight';
 import { PENDING, STATE_WORD, linkedTo, loadLevel, mainSession, sessionsHere, standsFor, stateOf, surroundings, useLevel, useNeedsYou } from './level';
 import { arrange, cable, neighbour, route, type Direction, type Rect } from './layout';
-import { arrow, mapPlan, relations, tidy, tiers, type MapPlan } from './architecture';
+import { arrow, mapPlan, quiet, relations, tidy, tiers, type MapPlan } from './architecture';
 import { tourOf } from './tour';
 import { cast, headline, tell, treeOf } from './story';
 import { useProcesses } from './subtrees';
@@ -115,6 +115,7 @@ export function Universe({ project, onList }: { project: Project; onList(): void
   const all = useMemo(() => (level ? relations(level) : []), [level]);
   const rows = useMemo(() => tiers(children, all), [children, all]);
   const rel = useMemo(() => tidy(all, rows), [all, rows]);
+  const atRest = useMemo(() => quiet(rel, Math.max(8, children.length + 4)), [rel, children.length]);
   const plan = useMemo<MapPlan | null>(() => {
     if (children.length) return mapPlan(children, rows, size.w, size.h);
     const a = arrange(0, size.w, size.h);
@@ -597,8 +598,8 @@ export function Universe({ project, onList }: { project: Project; onList(): void
                 </ul>
               )}
             </div>
-            {lastRow > 0 && <p className="row-cap" style={{ top: rowTop(0) - plan.map.y - 22 }}>Where things start</p>}
-            {lastRow > 0 && <p className="row-cap" style={{ top: rowTop(lastRow) - plan.map.y - 22 }}>What the rest stands on</p>}
+            {lastRow > 0 && <p className="row-cap" style={{ top: rowTop(0) - plan.map.y - 22 }}>Uses what is below</p>}
+            {lastRow > 0 && <p className="row-cap" style={{ top: rowTop(lastRow) - plan.map.y - 22 }}>What the rest relies on</p>}
             {rows.aside.length > 0 && <p className="row-cap aside-cap" style={{ top: (plan.slots[children.findIndex((c) => c.id === rows.aside[0])]?.y ?? 0) - plan.map.y - 22, right: 0 }}>On their own</p>}
             <p className="map-legend" aria-hidden="true">
               <span><svg width="34" height="10"><path d="M2 5H28" className="lg-line" /><path d="M26 1.5 31 5 26 8.5" className="lg-head" /></svg>uses (thicker: more of it)</span>
@@ -617,6 +618,8 @@ export function Universe({ project, onList }: { project: Project; onList(): void
               const b = placeOf(r.to);
               if (!a || !b) return null;
               const k = edgeClass(r.from, r.to, r.weak);
+              // Only the strongest at rest, or a large project is a tangle; all of a part's when it is pointed at or told of.
+              if (!atRest.has(r) && !(r.weak && rel.length <= 16) && (k === '' || k === 'weak' || k === 'dim')) return null;
               return <path key={`${r.from}>${r.to}`} d={arrow(a, b)} className={`rel ${k}`} markerEnd={`url(#head-${k === 'hot' ? 'hot' : k === 'lit' ? 'lit' : k === 'dim' ? 'dim' : 'n'})`} style={{ strokeWidth: r.weak ? 1 : Math.min(3.5, 1 + Math.log10(r.weight)) }} />;
             })}
           </svg>
