@@ -160,6 +160,8 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
     },
     held: (paneId) => live.lockOf(paneId).userId !== null,
     ...(config.delivery ? { delivery: config.delivery } : {}),
+    ...(config.stallMs ? { stallMs: config.stallMs } : {}),
+    onStalled: clocksChanged,
   });
   const viewers = new Viewers((paneId, cols, rows) => void panes.resize(paneId, cols, rows));
   const review = new ReviewService({ db, hub, projects, agents, panes, index, indexStore, graph, cicHome: config.cicHome, notices, log: app.log, skills, live });

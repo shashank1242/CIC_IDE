@@ -82,6 +82,7 @@ export class AgentStore {
   }
 
   setPaneStatus(id: string, status: Pane['status'], exitCode: number | null): Pane {
+    this.stalled.delete(id);
     this.db.prepare('UPDATE panes SET status = ?, exit_code = ?, stopped_at = ? WHERE id = ?').run(status, exitCode, status === 'exited' ? this.now() : null, id);
     this.setClocks(id, status === 'running');
     return this.requirePane(id);
@@ -89,6 +90,7 @@ export class AgentStore {
 
   /** The pane's agent was started again. */
   setPaneRelaunched(id: string, sessionId: string | null, continued: boolean): Pane {
+    this.stalled.delete(id);
     this.db.prepare("UPDATE panes SET status = 'running', exit_code = NULL, stopped_at = NULL, launches = launches + 1, session_id = ?, spoken = spoken AND ? WHERE id = ?").run(sessionId, continued ? 1 : 0, id);
     this.setClocks(id, true);
     return this.requirePane(id);
@@ -124,6 +126,28 @@ export class AgentStore {
   }
 
   // ---------------------------------------------------------------- how long tasks take
+
+  /** Awake agents that are not moving: waiting out a usage limit, or silent with nobody typing to them. */
+  private readonly stalled = new Set<string>();
+
+  /**
+   * An awake agent stalled (`since` it last moved) or moves again (null). Its tasks' clocks stop at `since`, and go
+   * on from now: waiting out a usage limit is not work.
+   */
+  setStalled(paneId: string, since: number | null): void {
+    if (since === null) {
+      if (!this.stalled.delete(paneId)) return;
+      if (this.pane(paneId)?.status === 'running') this.setClocks(paneId, true);
+      return;
+    }
+    this.stalled.add(paneId);
+    const at = Math.min(since, this.now());
+    this.db.prepare('UPDATE tasks SET worked_ms = worked_ms + MAX(0, ? - working_since), working_since = NULL WHERE pane_id = ? AND working_since IS NOT NULL').run(at, paneId);
+  }
+
+  isStalled(paneId: string): boolean {
+    return this.stalled.has(paneId);
+  }
 
   /** An agent woke up or stopped: the clocks of the tasks it is working on do the same. */
   private setClocks(paneId: string, running: boolean): void {
@@ -189,7 +213,7 @@ export class AgentStore {
     // Why it was cancelled only stays while it is cancelled (e.g. "Put back in the queue" forgets it).
     if (next.status !== 'cancelled') next.cancelReason = null;
     // Its clock runs while it is being worked on by an agent that is awake.
-    if (next.status === 'working' && next.paneId && this.pane(next.paneId)?.status === 'running') next.workingSince ??= next.updatedAt;
+    if (next.status === 'working' && next.paneId && this.pane(next.paneId)?.status === 'running' && !this.stalled.has(next.paneId)) next.workingSince ??= next.updatedAt;
     else if (next.workingSince !== null) {
       next.workedMs += Math.max(0, next.updatedAt - next.workingSince);
       next.workingSince = null;

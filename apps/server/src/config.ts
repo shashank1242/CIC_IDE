@@ -37,6 +37,8 @@ export interface ServerConfig {
   printLink?: () => void;
   /** Tests only: faster checks of whether an agent is ready for text. */
   delivery?: Partial<import('./agents/delivery.js').DeliveryOptions>;
+  /** How long an agent at work may print nothing, and nobody type to it, before CIC counts it as stalled (tests shorten it). */
+  stallMs?: number;
   /** Fixed token (tests). When null a random token is generated at startup. */
   token: string | null;
 }

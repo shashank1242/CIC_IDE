@@ -43,8 +43,11 @@ process.stdin.on('data', (chunk) => {
       if (pasted) log('prompt', pasted);
       const print = /Print: (.*)/.exec(pasted)?.[1];
       if (print) process.stdout.write(`\r\n${print}\r\n`);
+      // Like a real CLI that hit a usage limit: it says so, and stays there until someone presses Enter again.
+      const limit = /Limit: (.*)/.exec(pasted)?.[1];
       pasted = '';
-      composer();
+      if (limit) draw([' Claude Code (fake)', '', `  ⎿  ${limit}`]);
+      else composer();
     } else if (asking && part.includes('y')) {
       asking = false;
       composer();

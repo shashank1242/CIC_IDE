@@ -21,6 +21,36 @@ const UNREAD_OK = 16 * 1024;
 const PICTURE_MS = 500;
 const PICTURE_LINES = 14;
 const WORKING_MS = 1600;
+/** An agent at work that prints nothing for this long, with nobody typing to it, counts as stalled. */
+const STALL_MS = 3 * 60_000;
+/** What agents show while they wait out a usage or rate limit. */
+const LIMITED = [
+  /\busage limit\b/i,
+  /\b(rate|session|weekly|5-hour|hourly|daily)[ -]limit\b[^\n]{0,40}\b(reached|hit|exceeded|resets?)\b/i,
+  /\blimit (reached|exceeded)\b[^\n]{0,60}\bresets?\b/i,
+  /\brate limited\b/i,
+  /\b429\b[^\n]{0,40}\b(too many requests|rate)/i,
+  /\btoo many requests\b/i,
+  /\bquota (exceeded|reached)\b/i,
+];
+/** A limit on screen counts once the agent has printed nothing for this long: code it shows may talk about limits too. */
+const LIMIT_QUIET_MS = 15_000;
+/** How often to look. */
+const STALL_LOOK_MS = 2000;
+/** Only the bottom of the screen says what is going on now; a limit it waited out earlier scrolls up. */
+const LIMIT_TAIL = 8;
+
+/** The agent's own words when a request failed and it waits to try again. */
+const RETRYING = /\bAPI Error\b[^\n]{0,120}\b(429|529|overloaded|rate)|\brate_limit_error\b|\bretrying in \d+/i;
+
+/** Is this agent screen waiting out a usage or rate limit? `retrying`: in the agent's own error format, for certain. */
+export function showsLimit(screen: string): 'retrying' | 'limit' | false {
+  const lines = screen.split('\n').map((l) => l.trimEnd());
+  while (lines.length && !lines.at(-1)) lines.pop();
+  const tail = lines.slice(-LIMIT_TAIL).join('\n');
+  return RETRYING.test(tail) ? 'retrying' : LIMITED.some((r) => r.test(tail)) ? 'limit' : false;
+}
+
 /** What an agent says when the conversation it should continue does not exist (it was opened before, but never used). */
 const NO_CONVERSATION = /No conversation found/i;
 /** It says so right after it was started. */
@@ -45,6 +75,10 @@ interface Live {
   picture?: { json: string; upTo: number; screen: PaneScreen };
   /** When a person last typed here, and when they last gave the agent something to do. */
   typedAt?: number;
+  /** When anything (a person, CIC) last wrote to it. */
+  inputAt?: number;
+  /** It has work but isn't moving (see `stall`). */
+  stalled?: { since: number; why: 'quiet' | 'limit' } | null;
   toldAt?: number;
 }
 
@@ -68,6 +102,10 @@ export interface PaneManagerDeps {
   onCaughtUp?: (project: Project, pane: Pane) => void;
   /** An agent stopped. */
   onExited?: (pane: Pane) => void;
+  /** An agent with work stalled or moves again: the clocks of its tasks changed. */
+  onStalled?: (pane: Pane) => void;
+  /** See STALL_MS. */
+  stallMs?: number;
   /** Does a person have this pane's keyboard? */
   held?: (paneId: string) => boolean;
   delivery?: Partial<DeliveryOptions>;
@@ -114,10 +152,42 @@ export class PaneManager {
     const printing = Date.now() - l.lastOutputAt < WORKING_MS;
     const shows = screenState(l.pane.agent, l.screen.text());
     const state = shows === 'question' ? 'asking' : printing ? (shows === 'unknown' && Date.now() - l.startedAt < 8000 ? 'starting' : 'working') : 'ready';
-    return { paneId: l.pane.id, projectId: l.pane.projectId, state, lines: l.screen.picture(PICTURE_LINES) };
+    return { paneId: l.pane.id, projectId: l.pane.projectId, state, stalled: l.stalled ?? null, lines: l.screen.picture(PICTURE_LINES) };
   }
 
+  /**
+   * Is an agent with work moving? Not when it shows a usage or rate limit, nor when it printed nothing and nobody wrote
+   * to it for a while. Its work clock stops from when it last moved, and goes on when it moves again.
+   */
+  private stall(l: Live, now: number): void {
+    if (l.stopping || l.pane.agent === 'shell') return;
+    const busy = this.deps.store.listTasks(l.pane.projectId).some((t) => t.paneId === l.pane.id && t.status === 'working');
+    const last = Math.max(l.lastOutputAt, l.inputAt ?? 0, l.startedAt);
+    const shows = busy ? showsLimit(l.screen.text()) : false;
+    // Retrying after an error prints a countdown, so it never goes quiet; other words about limits could be code it shows.
+    const limit = shows === 'retrying' || (shows === 'limit' && (l.stalled?.why === 'limit' || now - l.lastOutputAt >= Math.min(LIMIT_QUIET_MS, this.deps.stallMs ?? LIMIT_QUIET_MS)));
+    const quiet = busy && now - last >= (this.deps.stallMs ?? STALL_MS);
+    const was = l.stalled ?? null;
+    // A limit counts from when it was first seen: it may have printed a countdown since.
+    const next = limit ? { since: was?.why === 'limit' ? was.since : was?.since ?? now, why: 'limit' as const } : quiet ? { since: was?.since ?? last, why: 'quiet' as const } : null;
+    if (JSON.stringify(next) === JSON.stringify(was)) return;
+    l.stalled = next;
+    if (Boolean(next) !== Boolean(was)) {
+      this.deps.store.setStalled(l.pane.id, next?.since ?? null);
+      this.deps.onStalled?.(l.pane);
+    }
+    // The card says so at once, even with no new output.
+    l.picture = undefined;
+  }
+
+  private lookedForStalls = 0;
+
   private paint(): void {
+    const now = Date.now();
+    if (now - this.lookedForStalls >= Math.min(STALL_LOOK_MS, (this.deps.stallMs ?? STALL_MS) / 4)) {
+      this.lookedForStalls = now;
+      for (const l of this.live.values()) this.stall(l, now);
+    }
     if (this.deps.hub.size === 0) return;
     for (const l of this.live.values()) {
       // Nothing printed since, and its state has settled: the last picture still holds.
@@ -447,6 +517,7 @@ export class PaneManager {
   write(paneId: string, data: string): boolean {
     const l = this.live.get(paneId);
     if (!l || l.stopping) return false;
+    l.inputAt = Date.now();
     try {
       l.proc.write(data);
     } catch (err) {
