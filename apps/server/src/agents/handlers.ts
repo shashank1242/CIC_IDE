@@ -1,4 +1,4 @@
-import { Topics, cut, type Pane, type Project, type SnippetSummary, type Task } from '@cic/protocol';
+import { Topics, cut, quoted, type Pane, type Project, type SnippetSummary, type Task } from '@cic/protocol';
 import type { PartsService } from '../parts.js';
 import type { Briefs } from './brief.js';
 import type { Notes } from './notes.js';
@@ -76,7 +76,8 @@ export function taskPrompt(task: Task, snippets: SnippetSummary[], cicTools = tr
 /** The text pasted into an agent when a person cancels the task it is working on. `reason`: what they said, if anything. */
 export function cancelPrompt(task: Pick<Task, 'number' | 'title'>, by: string, reason: string | null): string {
   return (
-    `[CIC] T-${task.number} “${task.title}” was cancelled by ${by}. ${reason ? `Their reason: ${reason}` : 'They gave no reason.'}\n` +
+    // Title, name and reason are someone's words: they must not be able to pass as a line from CIC.
+    `[CIC] T-${task.number} “${quoted(task.title)}” was cancelled by ${quoted(by)}. ${reason ? `Their reason: ${quoted(reason)}` : 'They gave no reason.'}\n` +
     `Stop working on it now: don't finish it and don't call cic_task_complete for it. Leave your changes as they are.`
   );
 }

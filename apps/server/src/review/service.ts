@@ -296,8 +296,22 @@ export class ReviewService {
     return { ...this.judge(pane, signature, changes, smells), smells, signature, changes };
   }
 
-  /** Every agent's change that isn't merged yet, and how far it is proven. One agent whose folder is gone doesn't hide the others. */
-  async proofs(projectId: string): Promise<Proof[]> {
+  private readonly proving = new Map<string, Promise<Proof[]>>();
+
+  /**
+   * Every agent's change that isn't merged yet, and how far it is proven. One agent whose folder is gone doesn't
+   * hide the others. It runs git in every agent's folder: whoever asks while a run is under way shares it.
+   */
+  proofs(projectId: string): Promise<Proof[]> {
+    let p = this.proving.get(projectId);
+    if (!p) {
+      p = this.prove(projectId).finally(() => this.proving.delete(projectId));
+      this.proving.set(projectId, p);
+    }
+    return p;
+  }
+
+  private async prove(projectId: string): Promise<Proof[]> {
     // Telling what changed takes git, which runs nowhere a person doesn't trust (any more).
     if (!this.project(projectId).trusted) return [];
     const tasks = this.d.agents.listTasks(projectId);

@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import { ago, changeWords, cut, isOpen, needsPerson, notesOf, partFile, partHolds, standWord, type Careful, type PartAbout, type PartLevel, type Piece, type Project, type Strand } from '@cic/protocol';
+import { ago, changeWords, clean, cut, isOpen, needsPerson, notesOf, partFile, partHolds, standWord, type Careful, type PartAbout, type PartLevel, type Piece, type Project, type Strand } from '@cic/protocol';
 import { connection, message, useApp } from '../store';
 import { useAgents } from '../agents/store';
 import { creatorName, useTeam } from '../team/store';
@@ -91,7 +91,7 @@ export function Thread({ project, level, strands, about, onLight }: Props) {
             {'strand' in p ? (
               <p className="line"><span className="lead">{standWord(p.strand)}<Where s={p.strand} here={part.id} />:</span><Work s={p.strand} one /></p>
             ) : 'commit' in p ? (
-              <p className="line" title={`Committed by ${p.commit.by}: ${p.commit.title}`}><span className="lead">{p.commit.by}:</span><Fit className="own one" text={p.commit.title} /></p>
+              <p className="line" title={clean(`Committed by ${p.commit.by}: ${p.commit.title}`)}><Fit className="own one" text={p.commit.title} /><span className="by">{cut(p.commit.by, 24)}</span></p>
             ) : (
               <p className="line"><span className="lead">{p.told.fromPart === null ? 'You' : partName(p.told.fromPart, '')} told it:</span><Fit className="own one" text={`“${p.told.context || p.told.title}”`} /></p>
             )}
@@ -119,7 +119,7 @@ function Headline({ open }: { open: Strand[] }) {
 }
 
 const go = (part: string) => useApp.getState().goTo(part);
-const To = ({ part, children }: { part: string; children: ReactNode }) => <button className="link" onClick={() => go(part)} title={part || 'Origin'}>{children}</button>;
+const To = ({ part, children }: { part: string; children: ReactNode }) => <button className="link" onClick={() => go(part)} title={clean(part) || 'Origin'}>{children}</button>;
 
 const Age = ({ at, now, news }: { at: number; now: number; news: boolean }) => (
   <span className={`age ${news ? 'news' : ''}`} title={new Date(at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}>{news && <><b>new</b>{' '}</>}{ago(at, now)}</span>
@@ -131,7 +131,7 @@ const Where = ({ s, here }: { s: Strand; here: string }) => (s.parts[0] === here
 /** The name of a piece of work. Leads to its change when it has one, else to the board. */
 function Work({ s, one }: { s: Strand; one?: boolean }) {
   const open = () => (s.pane && s.stand !== 'working' ? useAgents.getState().openReview(s.pane.id) : useApp.getState().setPage('tasks'));
-  if (one) return <button className="link own one-line" onClick={open} title={s.title}><Fit className="one" text={s.title || 'its work'} /></button>;
+  if (one) return <button className="link own one-line" onClick={open} title={clean(s.title)}><Fit className="one" text={s.title || 'its work'} /></button>;
   return <button className="link own" onClick={open} title={s.task ? `T-${s.task.number}: ${s.pane ? 'show the change' : 'show it on the board'}` : 'Show the change'}>{cut(s.title, 110) || (s.proof ? count(s.proof.files.length, 'file') : 'its work')}</button>;
 }
 
@@ -146,7 +146,8 @@ function Notes({ project, level, strands }: { project: Project; level: PartLevel
   const now = useNow();
   const [writing, setWriting] = useState<{ id?: string; part: string; text: string } | null>(null);
   const [more, setMore] = useState(false);
-  const notes = notesOf(part, all, strands);
+  const tasks = useAgents((s) => s.tasks);
+  const notes = notesOf(part, all, tasks);
   const who = (by: string) => {
     if (by === `user:${me?.id}`) return 'you';
     if (by.startsWith('user:')) return creatorName(by, users) ?? 'someone';
@@ -236,10 +237,13 @@ function Open({ s, first, news, level, trusted, now }: { s: Strand; first: boole
   // For the others a title will do, unless somebody objects.
   const light = useLight(changed(s));
   const quote = s.said && (first || !s.title || s.stand === 'changes' || s.stand === 'lost') && cut(s.said, first ? 330 : 120);
+  // Work of another part that changed code here: whose it is comes first, and it is not this part's to review.
+  const foreign = !s.parts.some((p) => partHolds(level.part, p));
+  const owner = partName(s.parts[0]!, '');
   return (
-    <li className={`open ${needsPerson(s) ? 'needs' : ''} ${first ? 'first' : ''}`} {...light}>
-      <Knot s={s} />
-      <p className="stand"><b>{standWord(s)}</b><Where s={s} here={here} /></p>
+    <li className={`open ${needsPerson(s) && !foreign ? 'needs' : ''} ${first ? 'first' : ''}`} {...light}>
+      <Knot s={s} by={foreign ? owner : undefined} />
+      <p className="stand">{foreign ? <>Changed here for <To part={s.parts[0]!}>{owner}</To>: {standWord(s).toLowerCase()}</> : <><b>{standWord(s)}</b><Where s={s} here={here} /></>}</p>
       <Age at={s.at} now={now} news={news} />
       <div className="told">
         {(s.title || s.proof) && <p><Work s={s} /></p>}
@@ -257,11 +261,19 @@ function Open({ s, first, news, level, trusted, now }: { s: Strand; first: boole
 function Findings({ s }: { s: Strand }) {
   return (
     <ul className="wanted">
-      {s.report!.findings.slice(0, 3).map((f, i) => (
-        <li key={i}>{cut(f.message, 160)} {f.file && <button className="link mono" onClick={() => (f.snippetId ? useApp.getState().showSnippet(f.snippetId) : go(f.file!))}>{f.file.split('/').pop()}{f.line ? `:${f.line}` : ''}</button>}</li>
-      ))}
+      {s.report!.findings.slice(0, 3).map((f, i) => <Finding key={i} f={f} />)}
       {s.report!.findings.length > 3 && <li>and {s.report!.findings.length - 3} more</li>}
     </ul>
+  );
+}
+
+/** One thing a reviewer wants changed: pointing at it lights the line it names. */
+function Finding({ f }: { f: NonNullable<Strand['report']>['findings'][number] }) {
+  const light = useLight(f.file && f.line ? [{ file: f.file, from: f.line - 1, to: f.line - 1 }] : []);
+  return (
+    <li {...light}>
+      {cut(f.message, 160)} {f.file && <button className="link mono" onClick={() => (f.snippetId ? useApp.getState().showSnippet(f.snippetId) : go(f.file!))}>{f.file.split('/').pop()}{f.line ? `:${f.line}` : ''}</button>}
+    </li>
   );
 }
 

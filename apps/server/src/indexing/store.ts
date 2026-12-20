@@ -42,6 +42,9 @@ function summary(r: SnippetRow): SnippetSummary {
   };
 }
 
+/** Files that mostly pass on what other files define. */
+const PASSES_ON = /(^|\/)(index|__init__|mod)\.[^/]+$/;
+
 function escapeLike(s: string): string {
   return s.replace(/[\\%_]/g, (c) => `\\${c}`);
 }
@@ -271,8 +274,12 @@ export class IndexStore {
       )
       .all(projectId) as { f: string; t: string; w: number; i: number }[];
     const link = (by: 'w' | 'i') => pairs.filter((r) => r[by] > 0).map((r): [number, number, number] => [at.get(r.f)!, at.get(r.t)!, Number(r[by])]);
-    // An import names a file; a link by name can be a coincidence. Together they are a use. Weighed by the names used.
-    const imports = pairs.filter((r) => r.i > 0 && r.w > r.i).map((r): [number, number, number] => [at.get(r.f)!, at.get(r.t)!, Number(r.w - r.i)]);
+    // An import names a file; a link by name can be a coincidence. Together they are a use, weighed by the names used.
+    // A package is imported through its index file, while the names link to the files behind it: one step through counts.
+    const direct = new Map<string, Set<string>>();
+    for (const r of pairs) if (r.i > 0) direct.set(r.f, (direct.get(r.f) ?? new Set()).add(r.t));
+    const reaches = (f: string, t: string) => direct.get(f)?.has(t) || [...(direct.get(f) ?? [])].some((x) => PASSES_ON.test(x) && direct.get(x)?.has(t));
+    const imports = pairs.filter((r) => r.w > r.i && reaches(r.f, r.t)).map((r): [number, number, number] => [at.get(r.f)!, at.get(r.t)!, Number(r.w - r.i)]);
     return { files, links: link('w'), imports };
   }
 

@@ -20,6 +20,8 @@ export interface ExpertInput {
   files: string[];
   /** When the part is one snippet: its place. */
   snippet: { file: string; from: number; to: number } | null;
+  /** Snippets on its level, to count the files that use each. */
+  count: string[];
 }
 
 /** Past this many files, warnings are only looked for in those others use most. */
@@ -203,7 +205,7 @@ function says(root: string, u: Used): string | null {
   return c && worded(c.text) ? (sentences(c.text)[0] ?? null) : null;
 }
 
-export function expertOn(store: Pick<IndexStore, 'users' | 'imports'>, { projectId, root, version, files, snippet }: ExpertInput): { careful: Careful[]; pieces: Piece[] } {
+export function expertOn(store: Pick<IndexStore, 'users' | 'imports'>, { projectId, root, version, files, snippet, count }: ExpertInput): { careful: Careful[]; pieces: Piece[]; usedIn: Record<string, number> } {
   const within = new Set(files);
   const used = usageOf(store, projectId, version).filter((u) => within.has(u.file) && (!snippet || (u.file === snippet.file && u.from >= snippet.from && u.to <= snippet.to)));
   const taking = (f: string, name: string) => {
@@ -228,5 +230,9 @@ export function expertOn(store: Pick<IndexStore, 'users' | 'imports'>, { project
     .filter((u) => !seen.has(`${u.file} ${u.name}`) && seen.add(`${u.file} ${u.name}`))
     .slice(0, 4)
     .map((u): Piece => ({ id: `${u.file}#${u.id}`, name: u.name, file: u.file, from: u.from, to: u.to, users: u.users.length, more: u.more, says: says(root, u) }));
-  return { careful: warnings(root, files, snippet ? [] : used), pieces };
+  // How many other files import each snippet of a file's level and seem to use it.
+  const asked = new Set(count);
+  const usedIn: Record<string, number> = {};
+  for (const u of usageOf(store, projectId, version)) if (asked.has(u.id)) usedIn[u.id] = u.users.length;
+  return { careful: warnings(root, files, snippet ? [] : used), pieces, usedIn };
 }

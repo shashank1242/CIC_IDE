@@ -58,7 +58,11 @@ export function Universe({ project, onList }: { project: Project; onList(): void
       return false;
     }
   });
+  // What the keys see at once: a key pressed right after Z must not see the screen as it was before Z.
+  const fullNow = useRef(full);
+  fullNow.current = full;
   const setFull = useCallback((v: boolean) => {
+    fullNow.current = v;
     setFullState(v);
     try {
       localStorage.setItem(FULL_KEY, v ? '1' : '0');
@@ -257,12 +261,20 @@ export function Universe({ project, onList }: { project: Project; onList(): void
   }, [asking, activePane]);
 
   const typed = useRef<{ into: Element; at: number } | null>(null);
+  // The keys read everything through this, filled in on every render: the listener below stays the same, so
+  // there is no moment between a change and React putting in a new listener in which a key sees the old state.
+  const keyState = useRef({ up, asking, nextAsking, level, siblings, go, trusted: project.trusted, look, setLook, asCode, picked });
+  keyState.current = { up, asking, nextAsking, level, siblings, go, trusted: project.trusted, look, setLook, asCode, picked };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const { up, asking, nextAsking, level, siblings, go, trusted, look, setLook, asCode, picked } = keyState.current;
+      const full = fullNow.current;
       // Out of the terminal (or the code) and back, with a key no program in it uses.
       if (e.ctrlKey && e.code === 'Backquote') {
         e.preventDefault();
         e.stopPropagation();
+        // The person decides where the keyboard is now: a terminal that was about to take it doesn't.
+        useAgents.setState({ focusPane: null });
         const inside = keyboardOf(stage.current);
         if (inside && !inside.matches(':focus, :focus-within')) inside.focus();
         else stage.current?.querySelector<HTMLElement>('[data-center]')?.focus();
@@ -302,7 +314,7 @@ export function Universe({ project, onList }: { project: Project; onList(): void
       else if (key === 'm') setLook(look === 'code' ? 'terminals' : 'code');
       else if (key === 'z' && !asCode) setFull(!full);
       else if (key === 'n' && asking.length) nextAsking();
-      else if (key === 'h' && level && project.trusted) {
+      else if (key === 'h' && level && trusted) {
         // With a terminal around it chosen, that is the one to hand to: what dragging does, with two keys.
         const to = document.activeElement?.closest<HTMLElement>('.around')?.dataset.part ?? null;
         setHanding({ from: level.part.id, to: to?.includes('//') ? null : to });
@@ -315,7 +327,7 @@ export function Universe({ project, onList }: { project: Project; onList(): void
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [up, full, setFull, asking, nextAsking, level, siblings, go, project.trusted, look, setLook, asCode, picked]);
+  }, [setFull]);
 
   // ---------------------------------------------------------------- what is where
 
@@ -460,7 +472,9 @@ export function Universe({ project, onList }: { project: Project; onList(): void
         {!asCode && children.map((c, i) => {
           const f = facts(c);
           const changedIt = c.snippet ? strands.filter((s) => isOpen(s) && s.pane && edited[c.snippet!.id]?.includes(s.pane.id)) : [];
-          const tip = tipOf([...within(c, strands), ...changedIt], visit, now);
+          // Another part's work that changed code here says whose it is and what for, but waits for nobody here.
+          const others = [...new Set([...changedIt, ...reaching(c, strands)])];
+          const tip = tipOf(within(c, strands), visit, now) ?? (others[0] ? { strand: others[0], more: others.length - 1, by: partName(others[0].parts[0]!, '') } : null);
           const a = about?.children.find((x) => x.part === c.id);
           const latest = tip?.strand ?? (a?.commits[0] && { at: a.commits[0].at, parts: [c.id] });
           return (
@@ -474,7 +488,7 @@ export function Universe({ project, onList }: { project: Project; onList(): void
               onFocus={() => setHover(c.id)}
               onBlur={() => setHover(null)}
             >
-              <PartCard part={c} {...f} links={linkedTo(level, c.id)} onOpen={() => go(c.id)} onGrab={(e) => grab(c.id, e)} code={picture && c.kind !== 'snippet' ? <CodeThumb picture={picture} child={i} work={work} /> : undefined} about={a} tip={tip} news={Boolean(latest && isNews(visit, latest.parts[0]!, latest.at))} now={now} />
+              <PartCard part={c} {...f} links={linkedTo(level, c.id)} onOpen={() => go(c.id)} onGrab={(e) => grab(c.id, e)} code={picture && c.kind !== 'snippet' ? <CodeThumb picture={picture} child={i} work={work} /> : undefined} about={a} used={c.snippet ? about?.usedIn[c.snippet.id] : undefined} tip={tip} news={Boolean(latest && isNews(visit, latest.parts[0]!, latest.at))} now={now} />
             </article>
           );
         })}

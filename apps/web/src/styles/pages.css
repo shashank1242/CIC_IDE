@@ -207,6 +207,8 @@ button.stop:hover > i, li[data-drop] .stop > i { border-color: var(--text); back
 .past { color: var(--text-3); padding-bottom: 9px !important; }
 .past > .line { display: flex; gap: 5px; min-width: 0; }
 .line > .lead { flex: none; white-space: nowrap; }
+.line > .by { flex: none; color: var(--text-3); white-space: nowrap; }
+.line > .one { flex: 0 1 auto; }
 .line .one, .line > .one-line { flex: 1 1 auto; min-width: 0; }
 .fit { display: block; }
 .one { max-height: 1lh; overflow: hidden; overflow-wrap: anywhere; }
@@ -270,6 +272,7 @@ button.stop:hover > i, li[data-drop] .stop > i { border-color: var(--text); back
 .age.news, .age b { color: var(--text); }
 .what { flex: none; max-height: 1lh; overflow: hidden; margin: 0 0 8px; font-size: var(--t-1); line-height: 1.4; color: var(--text-3); overflow-wrap: anywhere; text-wrap: wrap; min-height: 1lh; }
 .what.roomy { max-height: 2lh; }
+.node-body > .used { flex: none; margin: -4px 0 6px; }
 .tip { flex: none; padding: 0 0 5px; }
 .around.asleep .node-body { padding-bottom: 12px; }
 .around.asleep .node-body > :first-child { margin-top: -3px; }
@@ -290,6 +293,7 @@ button.stop:hover > i, li[data-drop] .stop > i { border-color: var(--text); back
 .knot.stopped { border-right-color: transparent; rotate: 45deg; }
 .knot.waiting { border-style: dashed; }
 .knot:is(.working, .checking) { border: none; background: var(--accent); }
+.knot.touched { border-style: dotted; border-color: var(--text-3); }
 .knot.done { border: none; background: var(--text-3); width: 6px; height: 6px; margin: 0 1px; }
 /* The whole card opens its part: the picture lets the click through */
 .code-thumb { pointer-events: none; }
