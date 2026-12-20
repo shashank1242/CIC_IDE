@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CheckRun, Finding, Pane, Review, VerificationState } from '@cic/protocol';
 import { connection, message, useApp } from '../store';
 import { useAgents } from '../agents/store';
@@ -51,7 +51,8 @@ export function ReportsPage({ projectId }: { projectId: string }) {
     <div className="reports">
       <aside className="reports-side">
         <h2>Work to review</h2>
-        {waiting && <p className="waiting-count">{waiting.length > 0 ? `${waiting.length} waiting for your approval` : 'Nothing is waiting for your approval'}</p>}
+        {/* Its line is there from the start, so that the list below doesn't move down when the answer comes. */}
+        <p className="waiting-count">{waiting === null ? '\u00a0' : waiting.length > 0 ? `${waiting.length} waiting for your approval` : 'Nothing is waiting for your approval'}</p>
         <ul>
           {waitingFirst(workers, waiting ?? []).map((p) => {
             const t = taskOf(tasks, p.id);
@@ -83,12 +84,14 @@ function useWaiting(projectId: string): string[] | null {
   const runs = useAgents((s) => s.runs);
   const snapshotTick = useAgents((s) => s.snapshotTick);
   const [waiting, setWaiting] = useState<string[] | null>(null);
+  const asked = useRef(false);
   useEffect(() => {
     let cancelled = false;
-    // Agents save often: ask once things are quiet for a moment.
+    // Agents save often: ask once things are quiet for a moment. The first time, at once.
     const t = setTimeout(() => {
+      asked.current = true;
       connection.request('ship.waiting', { projectId }, 60_000).then((w) => !cancelled && setWaiting(w), () => !cancelled && setWaiting(null));
-    }, 300);
+    }, asked.current ? 300 : 0);
     return () => {
       cancelled = true;
       clearTimeout(t);

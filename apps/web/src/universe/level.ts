@@ -4,16 +4,18 @@ import { connection, message, useApp } from '../store';
 import { useAgents } from '../agents/store';
 
 const cache = new Map<string, Promise<PartLevel>>();
+/** The levels already here: shown at once, without a moment of "Opening…" in between. */
+const known = new Map<string, PartLevel>();
+const keyOf = (projectId: string, part: string) => `${projectId}:${useApp.getState().indexStatus[projectId]?.stats?.indexedAt ?? 0}:${part}`;
 
 /** One level of the project, fetched once per version of its code. */
 export function loadLevel(projectId: string, part: string): Promise<PartLevel> {
-  const version = useApp.getState().indexStatus[projectId]?.stats?.indexedAt ?? 0;
-  const key = `${projectId}:${version}:${part}`;
+  const key = keyOf(projectId, part);
   let l = cache.get(key);
   if (!l) {
-    if (cache.size > 200) cache.clear();
+    if (cache.size > 200) (cache.clear(), known.clear());
     l = connection.request('parts.level', { projectId, part });
-    l.catch(() => cache.delete(key));
+    l.then((level) => cache.get(key) === l && known.set(key, level), () => cache.delete(key));
     cache.set(key, l);
   }
   return l;
@@ -35,7 +37,9 @@ export function useLevel(projectId: string, part: string): { level: PartLevel | 
       cancelled = true;
     };
   }, [projectId, part, version, online]);
-  return state;
+  // Already here: shown in this very render, not after a round trip with the last level (or "Opening…") meanwhile.
+  const ready = known.get(`${projectId}:${version}:${part}`);
+  return ready ? { level: ready, error: null } : state;
 }
 
 /** Where you are, in a sentence: what the picture around a terminal shows at a glance. */

@@ -17,6 +17,8 @@ export interface Picture {
 }
 
 const cache = new Map<string, Promise<Picture>>();
+/** Pictures already drawn once: shown at once when you come back, instead of drawing in again. */
+const known = new Map<string, Picture>();
 
 function load(projectId: string, part: string, version: number): Promise<Picture> {
   const key = `${projectId}:${version}:${part}`;
@@ -26,8 +28,13 @@ function load(projectId: string, part: string, version: number): Promise<Picture
       const files = r.files.map((f) => ({ ...f, rows: Uint8Array.from(atob(f.rows), (c) => c.charCodeAt(0)) }));
       return { files, at: new Map(files.map((f, i) => [f.path, i])) };
     });
-    p.catch(() => cache.delete(key));
-    if (cache.size > 24) cache.delete(cache.keys().next().value!);
+    const mine = p;
+    p.then((picture) => cache.get(key) === mine && known.set(key, picture), () => cache.delete(key));
+    if (cache.size > 24) {
+      const old = cache.keys().next().value!;
+      cache.delete(old);
+      known.delete(old);
+    }
     cache.set(key, p);
   }
   return p;
@@ -45,7 +52,8 @@ export function usePicture(projectId: string, part: string | null): Picture | nu
       cancelled = true;
     };
   }, [projectId, part, version]);
-  return state && state.part === part ? state.picture : null;
+  const ready = part === null ? undefined : known.get(`${projectId}:${version}:${part}`);
+  return ready ?? (state && state.part === part ? state.picture : null);
 }
 
 // ---------------------------------------------------------------- what is going on in the code
