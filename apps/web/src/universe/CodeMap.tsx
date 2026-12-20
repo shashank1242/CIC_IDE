@@ -38,8 +38,19 @@ function prepare(canvas: HTMLCanvasElement, { w, h }: { w: number; h: number }):
   return g;
 }
 
-/** Lines of code as they look from far away: where they start, how long they are, and bright where much else relies on them. */
+/** Shades of ink a line can have: few enough to draw each shade at once, many enough not to see the steps. */
+const SHADES = 48;
+const shade = (i: number) => `rgba(${INK},${(i / SHADES).toFixed(3)})`;
+
+/**
+ * Lines of code as they look from far away: where they start, how long they are, and bright where much else relies on them.
+ * Drawn shade by shade, not line by line: a large project has many thousands of lines, and changing the colour for each
+ * one made a frame of its own wait (lib/motion: nothing may stutter).
+ */
 function drawCode(g: CanvasRenderingContext2D, picture: Picture, pieces: Piece[], work: Work, dim: number, least = 0.17) {
+  const plain: number[][] = Array.from({ length: SHADES + 1 }, () => []);
+  const marked = new Map<Tone, number[]>();
+  const bars: [string, number, number, number][] = [];
   for (const p of pieces) {
     const f = picture.files[p.i]!;
     const known = f.rows.length / 3;
@@ -50,6 +61,7 @@ function drawCode(g: CanvasRenderingContext2D, picture: Picture, pieces: Piece[]
     const ch = p.w / WIDE;
     const marks = work.lines.get(f.path);
     const half = Math.max(0.5, (p.to - p.from) / rows / 2);
+    const h = Math.max(0.8, rowH * 0.62);
     for (let r = 0; r < rows; r++) {
       const line = p.from + ((r + 0.5) * (p.to - p.from)) / rows;
       const k = Math.min(known - 1, Math.floor((line * known) / f.lines)) * 3;
@@ -59,21 +71,24 @@ function drawCode(g: CanvasRenderingContext2D, picture: Picture, pieces: Piece[]
       let tone: Tone | undefined;
       // A changed line must not fall between two rows: any change in the lines this row stands for counts.
       if (marks) for (const m of marks) if (m.from < line + half && m.to + 1 > line - half) tone = m.tone;
-      if (tone) {
-        g.globalAlpha = 0.9;
-        g.fillStyle = TONE[tone];
-      } else {
-        g.globalAlpha = dim;
-        g.fillStyle = `rgba(${INK},${Math.max(least, 0.17 + (0.72 * f.rows[k + 2]!) / 255).toFixed(3)})`;
-      }
-      g.fillRect(p.x + indent * ch, p.y + r * rowH, Math.max(1, Math.min(WIDE - indent, length) * ch), Math.max(0.8, rowH * 0.62));
+      const into = tone ? (marked.get(tone) ?? marked.set(tone, []).get(tone)!) : plain[Math.round(Math.max(least, 0.17 + (0.72 * f.rows[k + 2]!) / 255) * SHADES)]!;
+      into.push(p.x + indent * ch, p.y + r * rowH, Math.max(1, Math.min(WIDE - indent, length) * ch), h);
     }
-    g.globalAlpha = 1;
     const tone = work.files.get(f.path);
-    if (tone) {
-      g.fillStyle = TONE[tone];
-      g.fillRect(p.x - 4, p.y, 2, p.h);
-    }
+    if (tone) bars.push([TONE[tone], p.x - 4, p.y, p.h]);
+  }
+  const draw = (style: string, alpha: number, rects: number[]) => {
+    if (!rects.length) return;
+    g.globalAlpha = alpha;
+    g.fillStyle = style;
+    for (let i = 0; i < rects.length; i += 4) g.fillRect(rects[i]!, rects[i + 1]!, rects[i + 2]!, rects[i + 3]!);
+  };
+  plain.forEach((rects, i) => draw(shade(i), dim, rects));
+  for (const [tone, rects] of marked) draw(TONE[tone], 0.9, rects);
+  g.globalAlpha = 1;
+  for (const [style, x, y, h] of bars) {
+    g.fillStyle = style;
+    g.fillRect(x, y, 2, h);
   }
 }
 
