@@ -227,6 +227,7 @@ export function createAgentHandlers(deps: AgentHandlerDeps): PaneAndAgentHandler
         }
       }
       live.forgetPane(paneId);
+      handoffs.paneDeleted(pane);
       await deps.onDiscard?.(pane);
       await panes.discard(p, paneId);
       activity.forget(paneId);

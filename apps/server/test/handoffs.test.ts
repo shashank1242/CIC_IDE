@@ -341,6 +341,31 @@ describe('handing work between parts', () => {
     await w.ok('checks.setConfig', { ...pid(), checks: [], setup: null, timeoutSec: 60, autoRun: false, autoVerifier: null });
   }, 60_000);
 
+  it('keeps a result for the next Origin when the one that asked was deleted, and tells whoever sent it', async () => {
+    await stopAll();
+    for (const t of await w.ok('tasks.list', pid())) if (t.status === 'working') await w.ok('tasks.update', { id: t.id, status: 'cancelled' });
+    const job = await send({ toPart: '', work: 'Split the docs' });
+    await reaches(job.id, 'delivered');
+    const origin = (await at(''))!;
+    const h = (await asAgent(origin, 'agent.handoff', { to: 'docs/a.py', title: 'Write A', context: 'Just A.' })) as Handoff;
+    await reaches(h.id, 'delivered');
+    const worker = (await at('docs/a.py'))!;
+    const n = (await w.ok('tasks.list', pid())).find((t: any) => t.id === h.taskId).number;
+    await w.ok('tasks.update', { id: job.taskId, status: 'cancelled' });
+    await w.ok('panes.close', { paneId: origin.id });
+    await until(async () => (await panes()).find((p) => p.id === origin.id)?.status === 'exited');
+    await w.ok('panes.discard', { paneId: origin.id, force: true });
+
+    await asAgent(worker, 'agent.task_complete', { id: h.taskId, summary: 'A is written.' });
+    expect(await told('did not reach the Origin')).toMatch(new RegExp(`^\\[CIC\\] Your result for T-${n} "Write A" did not reach the Origin`));
+    const back = (await w.ok('handoffs.list', pid())).find((x: Handoff) => x.kind === 'result' && x.title.includes(`T-${n} "Write A" is done`));
+    expect(back).toMatchObject({ toPart: '', toPane: null, state: 'queued', reason: 'asleep' });
+    // The next Origin gets it once it is awake.
+    await w.ok('parts.wake', { ...pid(), part: '' });
+    await reaches(back.id, 'delivered');
+    expect(await told('A is written.')).toContain('Back from docs/a.py');
+  }, 60_000);
+
   it('stops work from being passed on forever', async () => {
     await stopAll();
     const parts = ['server', 'web', 'docs', 'server', 'web', 'docs'];
