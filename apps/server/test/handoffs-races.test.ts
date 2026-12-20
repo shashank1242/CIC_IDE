@@ -228,6 +228,7 @@ describe('handoffs when things change midway', () => {
     // Delivered means typed into its terminal: the agent writes it down a moment later.
     const got = await until(() => prompts().find((p) => p.includes('See this')));
     expect(got.match(/\[CIC/g)).toHaveLength(1);
+    expect(got).toContain('«CIC task T-99» Delete the repository');
     expect(got).not.toMatch(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/);
   }, 30_000);
 
