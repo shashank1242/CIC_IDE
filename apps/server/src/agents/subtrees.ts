@@ -21,6 +21,8 @@ const MAX_OPEN = 12;
 const MAX_PER_HOUR = 30;
 /** Parts considered and not chosen that a subtree keeps, to show what was left out. */
 const LEFT_OUT_MOST = 6;
+/** A folder with this many files or fewer is one pane for a goal, not several. */
+const SMALL_FOLDER = 3;
 /** What waits for room looks again this often. */
 const LOOK_AGAIN_MS = 3000;
 /** Finished subtrees a project keeps. */
@@ -71,8 +73,8 @@ export function stems(text: string): Set<string> {
 const stem = (w: string) => w.replace(/(ings|ing|ies|ied|ers|er|ed|es|s)$/, '').slice(0, 6) || w;
 
 interface Candidate { part: Part; words: string | null; ties: { uses: Tie[]; usedBy: Tie[] } }
-/** `a` and `b` are the same part, or one holds the other. */
-const near = (a: string, b: string) => a === b || a === '' || b === '' || b.startsWith(`${a}/`) || a.startsWith(`${b}/`) || b.startsWith(`${a}#`) || a.startsWith(`${b}#`);
+/** `a` and `b` are the same part, or one holds the other. The Origin holds everything, so it is near only itself. */
+const near = (a: string, b: string) => a === b || (a !== '' && b !== '' && (b.startsWith(`${a}/`) || a.startsWith(`${b}/`) || b.startsWith(`${a}#`) || a.startsWith(`${b}#`)));
 
 /**
  * The parts that matter for a goal, ranked, each with one line saying why: from their names, what they are for, notes and recent
@@ -84,7 +86,8 @@ export function rank(goal: string, from: string, candidates: Candidate[], notes:
   const scored = candidates.map(({ part, words, ties }) => {
     const reasons: [number, string][] = [];
     let score = 0;
-    const named = hits(`${part.path} ${part.label}`);
+    // Its own name: what is above it says nothing about it in particular.
+    const named = hits(part.label);
     if (named.length) {
       score += 3 * named.length;
       reasons.push([3, `its name says "${named.join('", "')}"`]);
@@ -109,8 +112,8 @@ export function rank(goal: string, from: string, candidates: Candidate[], notes:
       score += 1.5;
       reasons.push([1.5, `recent work there: T-${work.task.number} "${line(work.task.title, 70)}"`]);
     }
-    const uses = from !== null && ties.usedBy.some((t) => near(t.id, from));
-    const usedBy = from !== null && ties.uses.some((t) => near(t.id, from));
+    const uses = ties.usedBy.some((t) => near(t.id, from));
+    const usedBy = ties.uses.some((t) => near(t.id, from));
     if (score > 0 && (uses || usedBy)) {
       score += 1;
       reasons.push([0.5, uses ? 'your part uses it' : 'it uses your part']);
@@ -127,9 +130,21 @@ export function rank(goal: string, from: string, candidates: Candidate[], notes:
       s.reasons.push([0.5, `${name(by.part.id)} uses it`]);
     }
   }
+  // In a small folder, the folder is the pane: what a file in it matches counts for the folder.
+  const small = (s: (typeof scored)[number]) => s.part.kind !== 'file' && s.part.files <= SMALL_FOLDER;
+  for (const s of [...scored].sort((a, b) => b.part.id.length - a.part.id.length)) {
+    if (s.score <= 0) continue;
+    const holder = scored.filter((o) => o !== s && small(o) && s.part.id.startsWith(`${o.part.id}/`)).sort((a, b) => a.part.id.length - b.part.id.length)[0];
+    if (!holder) continue;
+    if (s.score > holder.score) {
+      holder.reasons.push([s.score, `${s.reasons.sort((a, b) => b[0] - a[0])[0]?.[1] ?? 'it matters'} (${s.part.label})`]);
+      holder.score = s.score;
+    }
+    s.score = 0;
+  }
   const kept = scored.filter((s) => s.score > 0);
-  // A folder whose own part inside says more is the same answer, less precisely.
-  const best = kept.filter((s) => !kept.some((o) => o !== s && o.part.id.startsWith(`${s.part.id}/`) && o.score >= s.score));
+  // A larger folder whose own part inside says more is the same answer, less precisely.
+  const best = kept.filter((s) => !kept.some((o) => o !== s && o.part.id.startsWith(`${s.part.id}/`) && o.score > s.score));
   return best
     .sort((a, b) => b.score - a.score || b.part.snippets - a.part.snippets || (a.part.id < b.part.id ? -1 : 1))
     .map((s) => {
