@@ -72,6 +72,9 @@ export function stems(text: string): Set<string> {
 }
 const stem = (w: string) => w.replace(/(ings|ing|ies|ied|ers|er|ed|es|s)$/, '').slice(0, 6) || w;
 
+/** Files that are documents or settings rather than code. */
+const META = /\.(md|markdown|txt|rst|json|jsonc|ya?ml|toml|ini|lock|cfg|conf)$/i;
+
 interface Candidate { part: Part; words: string | null; ties: { uses: Tie[]; usedBy: Tie[] } }
 /** `a` and `b` are the same part, or one holds the other. The Origin holds everything, so it is near only itself. */
 const near = (a: string, b: string) => a === b || (a !== '' && b !== '' && (b.startsWith(`${a}/`) || a.startsWith(`${b}/`) || b.startsWith(`${a}#`) || a.startsWith(`${b}#`)));
@@ -92,12 +95,14 @@ export function rank(goal: string, from: string, candidates: Candidate[], notes:
       score += 3 * named.length;
       reasons.push([3, `its name says "${named.join('", "')}"`]);
     }
-    const purpose = hits(words);
+    // Documents and settings describe the whole project in its own words: only their names count.
+    const meta = part.kind === 'file' && META.test(part.id);
+    const purpose = meta ? [] : hits(words);
     if (purpose.length) {
       score += 2 * purpose.length;
       reasons.push([2, `it is for: ${line(words!, 110)}`]);
     }
-    const inside = part.inside.filter((n) => hits(n).length).slice(0, 3);
+    const inside = meta ? [] : part.inside.filter((n) => hits(n).length).slice(0, 3);
     if (inside.length) {
       score += inside.length;
       reasons.push([1, `it holds ${inside.join(', ')}`]);
@@ -123,7 +128,7 @@ export function rank(goal: string, from: string, candidates: Candidate[], notes:
   // What the strongest ones lean on matters too, even when its words don't say so.
   const top = scored.filter((s) => s.score > 0).sort((a, b) => b.score - a.score).slice(0, 3);
   for (const s of scored) {
-    if (s.score > 0) continue;
+    if (s.score > 0 || (s.part.kind === 'file' && META.test(s.part.id))) continue;
     const by = top.find((t) => t.ties.uses.some((u) => near(u.id, s.part.id)));
     if (by) {
       s.score = 0.75;
@@ -144,7 +149,10 @@ export function rank(goal: string, from: string, candidates: Candidate[], notes:
   }
   const kept = scored.filter((s) => s.score > 0);
   // A larger folder whose own part inside says more is the same answer, less precisely.
-  const best = kept.filter((s) => !kept.some((o) => o !== s && o.part.id.startsWith(`${s.part.id}/`) && o.score > s.score));
+  // And a part inside a folder that matters as much is that folder's business.
+  const best = kept.filter(
+    (s) => !kept.some((o) => o !== s && ((o.part.id.startsWith(`${s.part.id}/`) && o.score > s.score) || (s.part.id.startsWith(`${o.part.id}/`) && s.score <= o.score))),
+  );
   return best
     .sort((a, b) => b.score - a.score || b.part.snippets - a.part.snippets || (a.part.id < b.part.id ? -1 : 1))
     .map((s) => {
@@ -338,7 +346,7 @@ export class Subtrees {
     }));
     for (const r of all) {
       if (members.length >= chosen.length + LEFT_OUT_MOST) break;
-      if ((pane.part !== '' && near(r.part.id, pane.part)) || chosen.some((c) => near(c.part, r.part.id))) continue;
+      if ((pane.part !== '' && near(r.part.id, pane.part)) || [...chosen.map((c) => c.part), ...members.map((m) => m.part)].some((c) => near(c, r.part.id))) continue;
       members.push({ part: r.part.id, paneId: null, ask: '', why: r.why, state: 'left-out' });
     }
     const now = Date.now();
