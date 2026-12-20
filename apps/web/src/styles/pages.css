@@ -630,16 +630,18 @@ details.more > div { display: grid; gap: 10px; justify-items: start; padding-top
 .narr-stops .here i { width: 22px; border-radius: 4px; border-color: var(--accent); background: var(--accent); }
 .narrator > footer { flex: none; display: flex; align-items: center; gap: 8px; padding: 12px 16px 16px 24px; }
 
-.story-lines { display: grid; gap: 4px; padding: 0; list-style: none; }
+.story-lines { display: grid; align-content: start; gap: 4px; padding: 0 4px 0 0; margin: 0; list-style: none; flex: 1; min-height: 0; overflow: auto; }
+.narrator.story .narr-body { overflow: hidden; padding-top: 20px; gap: 12px; }
+.story-tree { flex: none; }
 .story-lines > li { border-left: 2px solid var(--line-2); transition: opacity var(--base) var(--ease), border-color var(--fast) var(--ease); }
-.story-lines > li.later { opacity: 0.4; }
-.story-lines > li.here { border-left-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.story-lines > li.is-later { opacity: 0.4; }
+.story-lines > li.is-now { border-left-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, transparent); }
 .story-line { display: flex; gap: 12px; width: 100%; padding: 8px 10px; border: none; background: none; text-align: left; color: var(--text-2); font-size: var(--t-2); line-height: 1.5; }
-.story-line .kind { flex: none; width: 66px; padding-top: 1px; font-size: var(--t-1); color: var(--text-3); }
-.here > .story-line .kind { color: var(--accent); }
-.story-line .said { min-width: 0; }
+.story-line .sl-kind { flex: none; width: 66px; padding-top: 1px; font-size: var(--t-1); color: var(--text-3); }
+.is-now > .story-line .sl-kind { color: var(--accent); }
+.story-line .sl-said { flex: 1; min-width: 0; }
 .story-line q { display: block; margin-top: 3px; color: var(--text); quotes: '“' '”'; }
-.story-lines > li.fetch q { font-style: italic; }
+.story-lines > li.k-fetch q { font-style: italic; }
 .story-out { display: grid; gap: 2px; margin: 0 0 8px 88px; padding: 0; list-style: none; font-size: var(--t-1); color: var(--text-3); }
 .story-out .pname { background: none; border: 1px dashed var(--line-2); }
 .narr-ties .inside { color: var(--text-2); font-size: var(--t-2); white-space: pre-wrap; }
@@ -654,3 +656,17 @@ details.more > div { display: grid; gap: 10px; justify-items: start; padding-top
 .relcard dt { font-size: var(--t-1); color: var(--text-3); }
 .relcard dd { margin: 0; display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: var(--t-1); color: var(--text-3); }
 .relcard dd.mono { color: var(--text-2); }
+
+/* The process as a tree of panes, above its story */
+.story-tree { display: grid; gap: 2px; padding: 10px 12px; margin: 0; list-style: none; border: 1px solid var(--line); border-radius: var(--r-2); background: var(--bg); font-size: var(--t-1); }
+.story-tree li { position: relative; display: flex; align-items: center; gap: 8px; min-height: 24px; color: var(--text-3); }
+.story-tree .twig { width: 12px; height: 12px; margin-top: -10px; border-left: 1.5px solid var(--line-2); border-bottom: 1.5px solid var(--line-2); border-bottom-left-radius: 4px; flex: none; }
+.story-tree .st { flex: none; }
+.story-tree .why { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.story-tree li.left-out .pname { background: none; border: 1px dashed var(--line-2); color: var(--text-2); }
+.story-tree li.hot .pname { background: var(--accent); color: var(--accent-ink); }
+.story-tree li.hot .st { color: var(--accent); }
+.story-tree li.working .st, .story-tree li.asked .st { color: var(--blue-text); }
+.around:has(.ptag) > header .age { visibility: hidden; }
+.ptag { position: absolute; top: 7px; right: 10px; padding: 1px 8px; border-radius: 999px; background: var(--blue-deep); border: 1px solid var(--blue); color: var(--text); font: 500 var(--t-1)/1.4 var(--sans); font-variant-numeric: tabular-nums; }
+.around.spot .ptag { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }

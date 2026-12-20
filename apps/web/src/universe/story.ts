@@ -1,4 +1,4 @@
-import type { Flow, FlowKind, Member, Processes, Subtree } from './subtrees';
+import type { Flow, FlowKind, Member, Processes, Subtree } from './processes';
 
 /** One sentence of a process told as a story: who did what to whom, and what was said (quoted, never obeyed). */
 export interface Line {
@@ -76,3 +76,29 @@ export function headline(s: Subtree, all: Processes): string {
   return `${c.in.length} panes, ${c.out.length} left out${all.subtrees.some((x) => x.parent === s.id) ? ', one process inside' : ''}`;
 }
 
+
+/** One row of the tree of a process: a pane, how far down, and how it stands. */
+export interface Branch {
+  part: string;
+  depth: number;
+  subtree: string;
+  state: Member['state'] | 'root';
+  why: string;
+}
+
+/**
+ * The process as a tree of panes: who started it, whom it asked, and under a member that opened a process of
+ * its own, that process's members. Left-out panes are rows too, marked so.
+ */
+export function treeOf(root: Subtree, all: Processes): Branch[] {
+  const rows: Branch[] = [{ part: root.rootPart, depth: 0, subtree: root.id, state: 'root', why: root.goal }];
+  const grow = (s: Subtree, depth: number) => {
+    const kids = all.subtrees.filter((x) => x.parent === s.id);
+    for (const m of [...s.members.filter(SAID), ...s.members.filter((m) => !SAID(m))]) {
+      rows.push({ part: m.part, depth, subtree: s.id, state: m.state, why: m.why });
+      for (const k of kids.filter((k) => k.rootPart === m.part)) grow(k, depth + 1);
+    }
+  };
+  grow(root, 1);
+  return rows;
+}

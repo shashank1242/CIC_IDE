@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { Icon } from '../ui/Icon';
 import type { Stop, Words } from './tour';
-import type { Line } from './story';
+import type { Branch, Line } from './story';
 import type { Subtree } from './subtrees';
 
 /** A sentence whose names of parts stand out (and say which part they are). Words from the project are shown as text, never run. */
@@ -51,16 +51,17 @@ export function Tour({ stops, at, onAt, onEnd, name }: { stops: Stop[]; at: numb
 }
 
 const KIND_WORD: Record<Line['kind'], string> = { open: 'opened', ask: 'asked', answer: 'answered', context: 'context', result: 'reported', fetch: 'fetched', now: 'now' };
+const BRANCH: Record<Branch['state'], string> = { root: 'started it', waiting: 'waits its turn', asked: 'was asked', working: 'at work', answered: 'answered', 'left-out': 'left out' };
 const STATE: Record<Subtree['state'], string> = { gathering: 'choosing panes', working: 'at work', reporting: 'reporting', done: 'done', failed: 'failed', cancelled: 'cancelled' };
 
 /** A process told as a story: who asked whom and what came back, a line at a time, lit on the map as it goes. */
-export function Story({ root, lines, at, playing, onAt, onPlay, onClose, onTalk, name }: {
-  root: Subtree; lines: Line[]; at: number; playing: boolean; onAt(i: number): void; onPlay(p: boolean): void; onClose(): void; onTalk(): void; name(part: string): string;
+export function Story({ root, tree, lines, at, playing, onAt, onPlay, onClose, onTalk, name }: {
+  root: Subtree; tree: Branch[]; lines: Line[]; at: number; playing: boolean; onAt(i: number): void; onPlay(p: boolean): void; onClose(): void; onTalk(): void; name(part: string): string;
 }) {
   const list = useRef<HTMLOListElement>(null);
   useEffect(() => {
     // Newer browsers answer scrolling with a promise: never hand that to React as a cleanup.
-    void list.current?.querySelector('.here')?.scrollIntoView({ block: 'nearest' });
+    void list.current?.querySelector('.is-now')?.scrollIntoView({ block: 'nearest' });
   }, [at]);
   const close = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -75,12 +76,28 @@ export function Story({ root, lines, at, playing, onAt, onPlay, onClose, onTalk,
       </header>
       <div className="narr-body">
         <h2>{root.goal}</h2>
+        <ul className="story-tree" aria-label="The panes in it">
+          {tree.map((b, i) => {
+            const line = lines[at];
+            // The pane that opened a smaller process speaks in it too: from its own row.
+            const opens = tree[i + 1] && tree[i + 1]!.depth === b.depth + 1 && tree[i + 1]!.subtree !== b.subtree ? tree[i + 1]!.subtree : null;
+            const hot = line && (line.subtree === b.subtree || line.subtree === opens) && (b.part === line.from || b.part === line.to) && b.state !== 'left-out';
+            return (
+              <li key={`${b.subtree}:${b.part}:${i}`} className={`${b.state} ${hot ? 'hot' : ''}`} style={{ paddingInlineStart: b.depth * 22 }} title={b.state === 'root' ? undefined : b.why}>
+                {b.depth > 0 && <span className="twig" aria-hidden="true" />}
+                <b className="pname">{name(b.part)}</b>
+                <span className="st">{BRANCH[b.state]}</span>
+                {b.state === 'left-out' && <span className="why">{b.why}</span>}
+              </li>
+            );
+          })}
+        </ul>
         <ol className="story-lines" ref={list}>
           {lines.map((l, i) => (
-            <li key={l.id} className={`${l.kind} ${i === at ? 'here' : i < at ? 'told' : 'later'}`} style={{ marginInlineStart: l.depth * 22 }} aria-current={i === at ? 'step' : undefined}>
+            <li key={l.id} className={`k-${l.kind} ${i === at ? 'is-now' : i < at ? 'is-past' : 'is-later'}`} style={{ marginInlineStart: l.depth * 22 }} aria-current={i === at ? 'step' : undefined}>
               <button className="story-line" onClick={() => onAt(i)} tabIndex={i === at ? 0 : -1}>
-                <span className="kind" aria-hidden="true">{KIND_WORD[l.kind]}</span>
-                <span className="said">
+                <span className="sl-kind" aria-hidden="true">{KIND_WORD[l.kind]}</span>
+                <span className="sl-said">
                   <Said words={l.words} name={name} />
                   {l.quote && <q>{l.quote}</q>}
                 </span>

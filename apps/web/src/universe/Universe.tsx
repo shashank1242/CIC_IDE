@@ -23,7 +23,7 @@ import { PENDING, STATE_WORD, linkedTo, loadLevel, mainSession, sessionsHere, st
 import { arrange, cable, neighbour, route, type Direction, type Rect } from './layout';
 import { arrow, mapPlan, relations, tidy, tiers, type MapPlan } from './architecture';
 import { tourOf } from './tour';
-import { cast, headline, tell } from './story';
+import { cast, headline, tell, treeOf } from './story';
 import { useProcesses } from './subtrees';
 import { Story, Tour } from './Narrator';
 
@@ -472,11 +472,12 @@ export function Universe({ project, onList }: { project: Project; onList(): void
     const onMap = (p: string) => (p === 'outside' ? 'outside' : (standsFor(level, p)?.id ?? null));
     if (touring !== null && stops[touring]) {
       const s = stops[touring]!;
-      return { spot: new Set(s.spot), lit: new Set(s.lit), out: new Map<string, string>(), edges: new Set(s.edges.map(([a, b]) => `${a}\n${b}`)), flow: null as null | { from: string; to: string; kind: string } };
+      return { spot: new Set(s.spot), lit: new Set(s.lit), out: new Map<string, string>(), edges: new Set(s.edges.map(([a, b]) => `${a}\n${b}`)), flow: null as null | { from: string; to: string; kind: string }, tags: new Map<string, string>() };
     }
     if (story && telling) {
       const line = lines[telling.at];
-      const c = cast(story, processes);
+      // What is lit is the process this line belongs to: inside a smaller one, only its panes, and those it left out.
+      const c = cast(processes.subtrees.find((x) => x.id === line?.subtree) ?? story, processes);
       const lit = new Set(c.in.flatMap((p) => onMap(p) ?? []));
       const out = new Map<string, string>();
       for (const o of c.out) {
@@ -485,7 +486,20 @@ export function Universe({ project, onList }: { project: Project; onList(): void
       }
       const spot = new Set([line?.from, line?.to].flatMap((p) => (p == null ? [] : (onMap(p) ?? []))));
       const flow = line && line.to !== null && line.kind !== 'open' && line.kind !== 'now' ? { from: onMap(line.from) ?? '', to: line.to === 'outside' || line.kind === 'fetch' ? 'outside' : (onMap(line.to) ?? ''), kind: line.kind } : null;
-      return { spot, lit, out, edges: new Set<string>(), flow };
+      // Which process each pane on the map is in: "1", or "1 › 2" inside a smaller one.
+      const tags = new Map<string, string>();
+      const chain = (st: typeof story): string => {
+        const up = processes.subtrees.find((x) => x.id === st.parent);
+        return up ? `${chain(up)} › ${st.number}` : `${st.number}`;
+      };
+      for (const st of processes.subtrees) {
+        if (st.id !== story.id && !lines.some((l) => l.subtree === st.id)) continue;
+        for (const m of st.members) {
+          const id = m.state === 'left-out' ? null : onMap(m.part);
+          if (id && (!tags.has(id) || chain(st).length > tags.get(id)!.length)) tags.set(id, chain(st));
+        }
+      }
+      return { spot, lit, out, edges: new Set<string>(), flow, tags };
     }
     return null;
   }, [level, touring, stops, story, telling, lines, processes]);
@@ -605,9 +619,6 @@ export function Universe({ project, onList }: { project: Project; onList(): void
               const k = edgeClass(r.from, r.to, r.weak);
               return <path key={`${r.from}>${r.to}`} d={arrow(a, b)} className={`rel ${k}`} markerEnd={`url(#head-${k === 'hot' ? 'hot' : k === 'lit' ? 'lit' : k === 'dim' ? 'dim' : 'n'})`} style={{ strokeWidth: r.weak ? 1 : Math.min(3.5, 1 + Math.log10(r.weight)) }} />;
             })}
-            {light?.flow && placeOf(light.flow.from) && placeOf(light.flow.to) && light.flow.from !== light.flow.to && (
-              <path className={`flow ${light.flow.kind}`} d={route(placeOf(light.flow.kind === 'fetch' ? 'outside' : light.flow.from)!, placeOf(light.flow.kind === 'fetch' ? light.flow.from : light.flow.to)!)} />
-            )}
           </svg>
         )}
         {story && lines.some((l) => l.kind === 'fetch') && plan && (
@@ -619,7 +630,7 @@ export function Universe({ project, onList }: { project: Project; onList(): void
           </div>
         ) : story && telling ? (
           <div className="narr-slot" style={style(plan?.center)}>
-            <Story root={story} lines={lines} at={Math.min(telling.at, lines.length - 1)} playing={telling.playing} onAt={(i) => setTelling({ ...telling, at: i, playing: false })} onPlay={(p) => setTelling({ ...telling, at: p && telling.at >= lines.length - 1 ? 0 : telling.at, playing: p })} onClose={() => setTelling(null)} onTalk={() => { setTelling(null); if (story.rootPart !== level.part.id) go(story.rootPart); }} name={labelOf} />
+            <Story root={story} tree={treeOf(story, processes)} lines={lines} at={Math.min(telling.at, lines.length - 1)} playing={telling.playing} onAt={(i) => setTelling({ ...telling, at: i, playing: false })} onPlay={(p) => setTelling({ ...telling, at: p && telling.at >= lines.length - 1 ? 0 : telling.at, playing: p })} onClose={() => setTelling(null)} onTalk={() => { setTelling(null); if (story.rootPart !== level.part.id) go(story.rootPart); }} name={labelOf} />
           </div>
         ) : (
         <section key={`c:${level.part.id}`} className="node center-node" data-part={level.part.id} data-center="" data-home="" tabIndex={-1} style={style(plan?.center)} aria-label={`${hereName}, ${STATE_WORD[state]}, the terminal you are at`} aria-describedby="surroundings">
@@ -667,6 +678,7 @@ export function Universe({ project, onList }: { project: Project; onList(): void
             >
               <PartCard part={c} {...f} links={linkedTo(level, c.id)} onOpen={() => go(c.id)} onGrab={(e) => grab(c.id, e)} ties={tiesOf(c.id)} about={a} used={c.snippet ? about?.usedIn[c.snippet.id] : undefined} tip={tip} news={Boolean(latest && isNews(visit, latest.parts[0]!, latest.at))} now={now} />
               {why && <p className="out-why"><b>Left out:</b> {why}</p>}
+              {light?.tags.get(c.id) && <span className="ptag" title="The process it is in">{light.tags.get(c.id)}</span>}
             </article>
           );
         })}
@@ -693,6 +705,13 @@ export function Universe({ project, onList }: { project: Project; onList(): void
             </aside>
           );
         })()}
+        {showRel && light?.flow && (
+          <svg className="cables relations flowing" aria-hidden="true">
+            {light?.flow && placeOf(light.flow.from) && placeOf(light.flow.to) && light.flow.from !== light.flow.to && (
+              <path className={`flow ${light.flow.kind}`} d={route(placeOf(light.flow.kind === 'fetch' ? 'outside' : light.flow.from)!, placeOf(light.flow.kind === 'fetch' ? light.flow.from : light.flow.to)!)} />
+            )}
+          </svg>
+        )}
         <div className="flights" ref={flights} aria-hidden="true" />
       </div>
       {handing && <HandoffDialog key={`${handing.from}>${handing.to}`} level={level} from={handing.from} to={handing.to} onClose={() => setHanding(null)} />}
