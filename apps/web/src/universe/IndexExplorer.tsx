@@ -103,11 +103,13 @@ function IndexFacts({ status, projectId }: { status: IndexStatus | undefined; pr
   if (!stats) return status?.state === 'error' ? <p className="index-facts error small">Couldn't read the code: {status.error}</p> : null;
   const skipped = Object.entries(stats.skipped).sort((a, b) => b[1] - a[1]);
   return (
-    <div className="index-facts meta">
+    // Folded: it is about CIC's reading of the code, not the code, and on a phone it took half the list's room.
+    <details className="index-facts meta">
+      <summary>{stats.files.toLocaleString()} files read in {(stats.durationMs / 1000).toFixed(1)} s</summary>
       <span>{stats.files.toLocaleString()} files, {stats.edges.toLocaleString()} links. {stats.languages.slice(0, 4).map((l) => l.lang).join(', ')}{stats.languages.length > 4 ? ` and ${stats.languages.length - 4} more languages` : ''}.</span>
       {skipped.length > 0 && <span>Skipped: {skipped.map(([r, n]) => `${n} ${r.replace('_', ' ')}`).join(', ')}.</span>}
       <span>Read in {(stats.durationMs / 1000).toFixed(1)} s. <button className="link" onClick={() => void connection.request('index.rebuild', { projectId, full: true }).catch((e) => useApp.getState().setError(message(e)))}>Read everything again</button></span>
-    </div>
+    </details>
   );
 }
 

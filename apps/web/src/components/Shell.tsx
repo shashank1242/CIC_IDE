@@ -102,7 +102,8 @@ export function Shell() {
         </button>
       </header>
       <ErrorBanner />
-      {project && <TrustBanner project={project} />}
+      {/* The terminals say it themselves, where the prompt would be: once is enough. */}
+      {project && page !== 'universe' && <TrustBanner project={project} />}
       <main className="workspace">
         <section className="stage" tabIndex={-1} data-home="page" aria-label={PAGES.find((p) => p.id === page)?.label}>
           <Guard key={`${page}:${project?.id}`} what={PAGES.find((p) => p.id === page)?.label ?? 'This page'}>

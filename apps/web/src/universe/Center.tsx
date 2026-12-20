@@ -10,6 +10,7 @@ import { tabKeys } from '../ui/tabs';
 import { Menu, type MenuItem } from '../ui/Menu';
 import { Inspector } from './Inspector';
 import { useTeam } from '../team/store';
+import { TrustButton } from '../components/Trust';
 import { Knot, gistOf } from './CardWords';
 import { KIND_ICON, Picture, StateMark, count, waitingWord } from './PartCard';
 import { TRAVEL_MS } from './flight';
@@ -233,7 +234,11 @@ function Asleep({ project, level, session, agent, onWake, code, thread, text, on
         {code}
       </div>
       {!project.trusted ? (
-        <p className="notice"><Icon name="lock" />Agents can run commands, so they only start in a project {owner ? 'you trust. Use “Review and trust” above.' : 'the owner of this CIC trusts. Ask them to.'}</p>
+        <div className="notice" role="status">
+          <Icon name="lock" />
+          <span className="grow"><b>Read only.</b> CIC reads this project but runs nothing in it. Agents can run commands, so they start only once {owner ? 'you trust it.' : 'the owner of this CIC trusts it.'}</span>
+          {owner && <TrustButton project={project} />}
+        </div>
       ) : !agent ? (
         <p className="notice warn"><Icon name="alert" />No agent was found on this computer. Install Claude Code or Codex, then reload this page.</p>
       ) : (

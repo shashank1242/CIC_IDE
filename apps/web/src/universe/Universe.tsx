@@ -415,9 +415,10 @@ export function Universe({ project, onList }: { project: Project; onList(): void
         </button>
         <button className="btn ghost small" onClick={onList} aria-label="List" title="Search and read the code as a list"><Icon name="list" size={14} /> <span className="word">List</span></button>
       </div>
-      {motion.systemCalm && motion.choice === null && (
+      {/* Asked when it matters: once there is a handoff that could have been shown moving. Settings has the switch too. */}
+      {motion.systemCalm && motion.choice === null && handoffs.length > 0 && (
         <div className="notice still" role="status">
-          <span className="grow">This computer has animations turned off, so handoffs between terminals won&apos;t be shown moving.</span>
+          <span className="grow">Animations are off on this computer, so handoffs aren&apos;t shown moving.</span>
           <button className="btn small" onClick={() => setMotion('on')}>Show them in CIC</button>
           <button className="btn ghost small" onClick={() => setMotion('off')}>Keep them off</button>
         </div>

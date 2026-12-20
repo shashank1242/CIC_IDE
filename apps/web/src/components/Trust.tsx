@@ -30,6 +30,17 @@ export function TrustBanner({ project }: { project: Project }) {
   );
 }
 
+/** The one button that leads to trusting a project, for where a person would look for it. */
+export function TrustButton({ project }: { project: Project }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button className="btn small" onClick={() => setOpen(true)}>Review and trust…</button>
+      {open && <TrustDialog project={project} onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
 function TrustDialog({ project, onClose }: { project: Project; onClose: () => void }) {
   const [info, setInfo] = useState<TrustInfo | null>(null);
   const [error, setError] = useState<string | null>(null);

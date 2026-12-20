@@ -12,6 +12,9 @@ const INK = '243,243,240';
 export const TONE: Record<Tone, string> = { live: '#dafa9c', open: '#f2b955', proven: '#74d8a0', broken: '#ff857c' };
 
 /** The size of an element, kept up to date. */
+/** Narrower than this, an area's name would be cut to a letter or two. */
+const NAME_ROOM = 72;
+
 function useSize(ref: RefObject<HTMLElement | null>): { w: number; h: number } {
   const [size, set] = useState({ w: 0, h: 0 });
   useLayoutEffect(() => {
@@ -312,7 +315,8 @@ export const CodeMap = memo(function CodeMap({ projectId, part, picture, regions
         return (
           <div key={r.id} className="area" style={{ left: b.x, top: b.y, width: b.w, height: b.h }} {...(anchors ? { 'data-part': r.id } : {})}>
             <div className="area-name">
-              <button className="node-open" onClick={() => onGo(r.id)} title={`Go into ${r.label}`}><span className="clip">{r.label}</span></button>
+              {/* Too narrow for a name that can be read: "6…" looks broken. The picture and the tooltip say what it is. */}
+              <button className="node-open" onClick={() => onGo(r.id)} title={`Go into ${r.label}`}><span className={b.w < NAME_ROOM ? 'sr-only' : 'clip'}>{r.label}</span></button>
               {fresh(r) > 0 && <span className="meta" title="Made by agents. They get a place here once they are merged.">{fresh(r) === 1 ? '1 new file' : `${fresh(r)} new files`}</span>}
               {beside?.(r)}
               {onGrab && <button className="port" tabIndex={-1} aria-hidden="true" title="Drag onto another part to hand something over" onPointerDown={(e) => onGrab(r.id, e)} />}

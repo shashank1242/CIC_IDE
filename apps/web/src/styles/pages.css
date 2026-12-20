@@ -366,7 +366,8 @@ button.stop:hover > i, li[data-drop] .stop > i { border-color: var(--text); back
 .snippet-row .meta { grid-column: 2; }
 .snippet-row:hover { background: var(--raised); }
 .snippet-row[aria-current='true'] { background: var(--hover); }
-.index-facts { padding: 10px 14px; border-top: 1px solid var(--line); display: grid; gap: 4px; }
+.index-facts { padding: 8px 14px; border-top: 1px solid var(--line); display: grid; gap: 4px; }
+.index-facts > summary { cursor: pointer; width: fit-content; min-height: 24px; display: flex; align-items: center; }
 .snippet-view { padding: 16px 20px 32px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .snippet-view header { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .code { display: grid; grid-template-columns: auto minmax(0, 1fr); margin: 0; background: var(--well); border: 1px solid var(--line); border-radius: var(--r-2); padding: 10px 0; font: 12.5px/1.55 var(--mono); overflow: auto; max-height: 58vh; white-space: pre; }
@@ -555,6 +556,7 @@ details.more > div { display: grid; gap: 10px; justify-items: start; padding-top
 @container stage (max-width: 720px) {
   .reports, .skills, .explorer { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .reports-side, .skills-side, .explorer-side { border-right: none; border-bottom: 1px solid var(--line); max-height: 40vh; }
+  .explorer-side { max-height: 62vh; }
   .reports-side { padding: 8px; }
   .reports-side > h2, .project-checks, .skills-side > .hint { display: none; }
   .reports-side ul { display: flex; gap: 4px; overflow-x: auto; }

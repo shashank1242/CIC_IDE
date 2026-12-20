@@ -199,7 +199,8 @@ export class IndexStore {
   ): { total: number; items: SnippetSummary[] } {
     const where = ['project_id = ?'];
     const args: (string | number)[] = [projectId];
-    let order = 'file, start_line';
+    // With nothing searched for, named code comes first: a list that opens on the keys of a CI file tells a person nothing.
+    let order = opts.file ? 'file, start_line' : "(lang IN ('json', 'jsonc', 'yaml', 'toml', 'ini')), (kind IN ('constant', 'section', 'block', 'rule')), file, start_line";
     const q = opts.query?.trim();
     if (q) {
       const like = `%${escapeLike(q)}%`;

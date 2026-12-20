@@ -51,7 +51,7 @@ export function StartScreen() {
           <>
             <div className="intro">
               <h2>See your whole codebase, and put agents to work in it</h2>
-              <p>Open a project and CIC draws it as a map: every function, class and style is a point, linked to what it uses. Then hand pieces of it to Claude Code, Codex or other agents, and review exactly what they changed.</p>
+              <p>Open a project and each part of it gets a terminal with its own agent, drawn as its own code. Tell the main one what you want: it does the work or hands pieces to the others, and you review exactly what they changed before anything is merged.</p>
             </div>
             <div className="start-add first"><OpenFolder /><Clone /></div>
           </>
