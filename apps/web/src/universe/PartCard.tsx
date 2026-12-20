@@ -93,12 +93,13 @@ export const PartCard = memo(function PartCard({ part, state, screen, inside, ch
   const asking = inside.filter((x) => x.state === 'asking').length;
   const awake = inside.filter((x) => x.state !== 'asleep').length;
   const notes = [
+    state !== 'asleep' && !!screen?.stalled && { text: stalledWord(screen.stalled, now), tone: 'warn' },
     arriving && { text: waitingWord(arriving), tone: arriving.state === 'failed' ? 'bad' : 'live' },
     asking > 0 && { text: `${asking} inside needs you`, tone: 'warn' },
     asking === 0 && awake > 0 && { text: `${count(awake, 'agent')} inside`, tone: '' },
     problems > 0 && { text: count(problems, 'finding'), tone: 'bad' },
     changed > 0 && { text: `${count(changed, 'file')} changed`, tone: '' },
-  ].filter((x) => x !== false && x !== undefined);
+  ].filter((x): x is { text: string; tone: string } => Boolean(x));
   // Everything the card shows with colours, dots and lines, in words.
   const more = [people.length > 0 && `${people.map((p) => p.says).join('. ')}.`, links.length > 0 && `Linked to ${links.slice(0, 4).join(', ')}${links.length > 4 ? ` and ${links.length - 4} more` : ''}.`].filter(Boolean).join(' ');
   if (state === 'asleep') {
@@ -150,4 +151,11 @@ export function waitingWord(h: Handoff): string {
   if (h.state === 'failed') return 'did not arrive';
   if (h.state === 'queued') return h.reason === 'limit' ? 'waiting for a free place' : h.reason === 'busy' ? 'waiting its turn' : h.reason === 'asleep' ? 'read when it wakes' : 'on its way';
   return h.state === 'cancelled' ? 'cancelled' : 'delivered';
+}
+
+/** An awake agent with a task that isn't moving, in words. Its work clock is stopped meanwhile. */
+export function stalledWord(s: NonNullable<PaneScreen['stalled']>, now: number): string {
+  if (s.why === 'limit') return 'waiting out a usage limit';
+  const min = Math.max(1, Math.round((now - s.since) / 60_000));
+  return `quiet ${min < 60 ? `${min} min` : `${Math.round(min / 60)} h`}, task not done`;
 }

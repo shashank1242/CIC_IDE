@@ -138,8 +138,17 @@ export function changeWords(p: Proof): string {
  */
 export const clean = (text: string): string => text.replace(/\p{Cf}+/gu, '').replace(/[\p{Cc}\u2028\u2029]/gu, (c) => (c === '\n' || c === '\t' ? c : ' '));
 
-/** Words from files, agents and people, to be told to an agent: clean, and never able to pass as CIC's own lines. */
-export const quoted = (text: string): string => clean(text).replace(/\[(?=\s*CIC\b)/gi, '(');
+/** Brackets that could make a line pass as one of CIC's own ("[CIC task T-3] …"), and what closes each. */
+const OPENS = '[［⟦〔【⁅';
+const CLOSES = ']］⟧〕】⁆';
+const TAG = new RegExp(`[${OPENS.replace(/[[\]]/g, '\\$&')}](\\s*CIC\\b[^${CLOSES.replace(/[[\]]/g, '\\$&')}\\n]{0,120})[${CLOSES.replace(/[[\]]/g, '\\$&')}]`, 'giu');
+const OPEN = new RegExp(`[${OPENS.replace(/[[\]]/g, '\\$&')}](?=\\s*CIC\\b)`, 'giu');
+
+/**
+ * Words from files, agents and people, to be told to an agent: clean, and never able to pass as CIC's own lines. A
+ * bracketed CIC tag in them is shown in guillemets, «CIC task T-3», which reads as a quote of one, not as a typo.
+ */
+export const quoted = (text: string): string => clean(text).replace(TAG, '«$1»').replace(OPEN, '«');
 
 /** Abbreviations whose dot ends no sentence. */
 const SHORT = /\b(e\.g|i\.e|etc|vs|cf|approx|no|mr|mrs|ms|dr|st)\.$/i;

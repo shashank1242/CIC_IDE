@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { Entry } from '@napi-rs/keyring';
-import { Topics, type GitProvider, type Pane, type Project, type ShipGate, type ShipStatus, type Task } from '@cic/protocol';
+import { Topics, agentWords, type FileChange, type GitProvider, type Pane, type Project, type ShipGate, type ShipStatus, type Task, type Together } from '@cic/protocol';
 import type { Db } from '../db.js';
 import { RpcError } from '../errors.js';
 import type { Hub } from '../hub.js';
@@ -72,6 +72,25 @@ function run(file: string, args: string[], cwd: string, input?: string): Promise
       child.stdin?.end();
     }
   });
+}
+
+export { agentWords };
+
+/** A commit message from the task, what changed, and what CIC knows of the checks and approval now. */
+export function commitMessage(task: Task | null, gate: ShipGate, evidence: string | null, changes: FileChange[]): string {
+  const lines = [task ? `${task.title} (T-${task.number})` : 'Agent changes', ''];
+  const words = agentWords(task?.summary ?? null);
+  if (words) lines.push(words, '');
+  if (changes.length) {
+    const verb = { added: 'Added', modified: 'Changed', deleted: 'Deleted', renamed: 'Renamed' } as const;
+    const shown = changes.slice(0, 12);
+    lines.push(...shown.map((c) => `- ${verb[c.status]} ${c.file}`));
+    if (changes.length > shown.length) lines.push(`- and ${changes.length - shown.length} more files`);
+    lines.push('');
+  }
+  lines.push(`Checks: ${gate.checks === 'verified' ? 'passed' : gate.checks.replace(/_/g, ' ')}${evidence ? ` (${evidence})` : ''}`);
+  if (gate.approvedBy) lines.push(`Approved by: ${gate.approvedBy}`);
+  return lines.join('\n');
 }
 
 /** Git refuses to commit or merge as nobody. Say so up front, before anything is touched. */
@@ -168,7 +187,7 @@ export class ShipService {
     const reasons: string[] = [];
     const before = pane.buildsOn ? this.d.agents.task(pane.buildsOn) : null;
     if (before && before.status !== 'shipped') {
-      reasons.push(before.status === 'cancelled' ? `This builds on T-${before.number} “${before.title}”, which was cancelled. Tell the agent to do without it.` : `This builds on T-${before.number} “${before.title}”. Ship that first.`);
+      reasons.push(before.status === 'cancelled' ? `This builds on T-${before.number} “${before.title}”, which was cancelled. Tell the agent to do without it.` : `This builds on T-${before.number} “${before.title}”. Ship that first, or ship the two together.`);
     }
     if (state === 'checks_altered') {
       // Passing checks prove less when the change also touched the checks: an agent's word isn't enough.
@@ -258,13 +277,8 @@ export class ShipService {
     return { url, github };
   }
 
-  message(task: Task | null, gate: ShipGate, evidence: string | null): string {
-    const title = task ? `${task.title} (T-${task.number})` : 'Agent changes';
-    const lines = [title, ''];
-    if (task?.summary) lines.push(task.summary, '');
-    lines.push(`Checks: ${gate.checks === 'verified' ? 'passed' : gate.checks.replace(/_/g, ' ')}${evidence ? ` (${evidence})` : ''}`);
-    if (gate.approvedBy) lines.push(`Approved by: ${gate.approvedBy}`);
-    return lines.join('\n');
+  message(task: Task | null, gate: ShipGate, evidence: string | null, changes: FileChange[] = []): string {
+    return commitMessage(task, gate, evidence, changes);
   }
 
   async status(paneId: string): Promise<ShipStatus> {
@@ -293,8 +307,124 @@ export class ShipService {
       prUrl: task?.prUrl ?? null,
       gate,
       provider,
-      message: this.message(task, gate, review.evidence),
+      message: this.message(task, gate, review.evidence, review.changes),
+      together: await this.together(pane),
     };
+  }
+
+  // ---------------------------------------------------------------- together
+
+  /**
+   * This pane's task and the unshipped tasks it builds on, oldest first. Work that only compiles with what it builds on
+   * can't pass its checks alone, so these ship as one: checked once combined, approved once, merged in order.
+   */
+  private chain(pane: Pane): { pane: Pane; task: Task }[] {
+    const own = this.task(pane);
+    if (!own) throw new RpcError('invalid_params', 'This work belongs to no task. Give the agent a task first.');
+    const out = [{ pane, task: own }];
+    for (let next = pane.buildsOn; next; ) {
+      const task = this.d.agents.task(next);
+      if (!task || task.status === 'shipped') break;
+      const name = `T-${task.number} “${task.title}”`;
+      if (task.status === 'cancelled') throw new RpcError('invalid_params', `This builds on ${name}, which was cancelled. Tell the agent to do without it.`);
+      const under = task.paneId ? this.d.agents.pane(task.paneId) : null;
+      if (!under || under.role !== 'worker' || !under.isolated || !under.branch) throw new RpcError('invalid_params', `This builds on ${name}, which has no branch of its own to ship.`);
+      if (this.task(under)?.id !== task.id) throw new RpcError('invalid_params', `The agent of ${name} has gone on to other work since. Ship ${name} on its own first.`);
+      if (out.some((o) => o.pane.id === under.id) || out.length >= 10) throw new RpcError('invalid_params', 'These tasks build on each other in a circle, so they cannot be put in order.');
+      out.unshift({ pane: under, task });
+      next = under.buildsOn;
+    }
+    return out;
+  }
+
+  /** What shipping together needs, or null when this work builds on nothing unshipped. */
+  async together(pane: Pane): Promise<Together | null> {
+    if (!pane.buildsOn) return null;
+    let chain: { pane: Pane; task: Task }[];
+    try {
+      chain = this.chain(pane);
+    } catch (err) {
+      return { parts: [], ok: false, needsApproval: false, reasons: [(err as Error).message] };
+    }
+    if (chain.length < 2) return null;
+    const reasons: string[] = [];
+    let needsApproval = false;
+    const parts: Together['parts'] = [];
+    for (const { pane: p, task } of chain) {
+      const name = `T-${task.number} “${task.title}”`;
+      const { state, signature, smells } = await this.d.review.status(p);
+      const approval = this.d.review.approval(p, task, signature);
+      // The same rule as for one task: some changes need a person, whatever an agent said.
+      const personNeeded = state === 'checks_altered' || smells.some((s) => NEEDS_PERSON.has(s.rule));
+      if (!(approval.person || (approval.by && !personNeeded))) needsApproval = true;
+      const uncommitted = (await git(p.cwd, ['status', '--porcelain'])).stdout.split('\n').filter(Boolean).length;
+      if (state === 'no_changes') reasons.push(`${name} has no changes to ship.`);
+      else if (uncommitted) reasons.push(`Commit ${name} first.`);
+      parts.push({ taskId: task.id, number: task.number, title: task.title, paneId: p.id, signature, approvedBy: approval.by, uncommitted });
+    }
+    if (needsApproval) reasons.push(`Not approved yet. One approval covers ${parts.map((x) => `T-${x.number}`).join(' and ')}.`);
+    return { parts, ok: reasons.length === 0, needsApproval, reasons };
+  }
+
+  /** A person approves this work and all it builds on at once, each exactly as it is now. */
+  async approveTogether(paneId: string, signatures: (string | null)[], by: By): Promise<{ approved: string[] }> {
+    const chain = this.chain(this.pane(paneId));
+    if (chain.length < 2) throw new RpcError('invalid_params', 'This work builds on nothing that is not shipped yet. Approve it on its own.');
+    const now = await Promise.all(chain.map((c) => this.d.review.signature(c.pane)));
+    if (now.length !== signatures.length || now.some((s, i) => !s || s !== signatures[i])) {
+      throw new RpcError('conflict', 'The code changed since you looked at it. Look at the changes again, then approve.');
+    }
+    chain.forEach(({ task }, i) => this.d.hub.broadcast(Topics.taskChanged, this.d.agents.updateTask(task.id, { status: 'approved', approvedBy: by.name, approvedSignature: now[i]! })));
+    this.d.audit?.(by.userId, 'ship.approve', `together: ${chain.map((c) => `T-${c.task.number} “${c.task.title}”`).join(', ')}`);
+    return { approved: chain.map((c) => c.task.id) };
+  }
+
+  /**
+   * Merge this work and all it builds on, oldest first, in a throwaway worktree; run the checks once on the result; only
+   * then move the main checkout there. There is no override: none of it was checked on its own.
+   */
+  async mergeTogether(paneId: string, base: string, by?: By): Promise<{ commit: string; shipped: string[] }> {
+    const pane = this.pane(paneId);
+    const together = await this.together(pane);
+    if (!together) throw new RpcError('invalid_params', 'This work builds on nothing that is not shipped yet. Merge it on its own.');
+    if (!together.ok) throw new RpcError('forbidden', `Ship gate: ${together.reasons.join(' ')}`);
+    const chain = this.chain(pane);
+    if (chain.map((c) => c.task.id).join() !== together.parts.map((p) => p.taskId).join()) throw new RpcError('conflict', 'The tasks changed while you looked. Try again.');
+    const project = this.d.projects.get(pane.projectId)!;
+    const root = project.root;
+    await requireIdentity(root);
+    const works: string[] = [];
+    for (const c of chain) works.push(await this.checkedCommit(c.pane));
+    const head = await git(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
+    if (head.stdout.trim() !== base) throw new RpcError('conflict', `The main checkout is on "${head.stdout.trim()}", not "${base}". Switch it to ${base} first.`);
+    if ((await git(root, ['status', '--porcelain', '--untracked-files=no'])).stdout.trim()) throw new RpcError('conflict', 'The main checkout has uncommitted changes. Commit or stash them first.');
+    const names = chain.map((c) => `T-${c.task.number}`).join(' and ');
+    const start = (await git(root, ['rev-parse', 'HEAD'])).stdout.trim();
+    const dir = path.join(this.d.worktreesRoot, project.id, `merge-${crypto.randomUUID().slice(0, 8)}`);
+    try {
+      await addDetachedWorktree(root, dir, start);
+      for (const [i, c] of chain.entries()) {
+        const message = `Merge ${c.pane.branch} (T-${c.task.number}, shipped together with ${names})`;
+        const before = (await git(dir, ['rev-parse', 'HEAD'])).stdout.trim();
+        if (c.pane.buildsOn) await this.ownPart(c.pane, dir, works[i]!, before, base, message);
+        else await mergeInto(dir, works[i]!, message);
+      }
+      const merged = (await git(dir, ['rev-parse', 'HEAD'])).stdout.trim();
+      const checks = await this.d.review.checkMerge(project, pane, dir, base, `Checks on ${names} together, merged with the latest ${base}.`);
+      if (checks.status !== 'passed') {
+        throw new RpcError('conflict', `The checks fail on ${names} together with the latest ${base} (${evidenceLine(checks.results) ?? 'no output'}). ${base} was not changed.`);
+      }
+      const ff = await run('git', ['merge', '--ff-only', merged], root);
+      const now = (await git(root, ['rev-parse', 'HEAD'])).stdout.trim();
+      if (ff.code !== 0 || now !== merged) throw new RpcError('conflict', `${base} changed while the merge was being checked, so nothing was merged. Try again.`);
+      for (const c of chain) if (c.pane.buildsOn && (await git(c.pane.cwd, ['reset', '--keep', merged])).code === 0) this.d.setBase(project, c.pane.id, start);
+    } finally {
+      await this.d.review.setup.forget(dir);
+      await removeWorktree(root, dir, null, this.d.worktreesRoot).catch(() => undefined);
+    }
+    if (by) this.d.audit?.(by.userId, 'ship.merge', `together: ${chain.map((c) => `T-${c.task.number} “${c.task.title}”`).join(', ')}`);
+    for (const c of chain) this.markShipped(c.pane, {});
+    return { commit: (await git(root, ['rev-parse', 'HEAD'])).stdout.trim(), shipped: chain.map((c) => c.task.id) };
   }
 
   // ---------------------------------------------------------------- actions

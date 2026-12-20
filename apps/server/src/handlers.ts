@@ -32,6 +32,8 @@ export interface HandlerDeps {
   audit: (userId: string, action: string, detail: string) => void;
   /** Stop every terminal of a project that is being forgotten, or not trusted any more. */
   stopAgents?: (projectId: string) => void;
+  /** What removing a project would stop, for `userId` to see before they do it. */
+  whatStops?: (projectId: string, userId: string | null) => { awake: string[]; openTasks: number; people: string[] };
   /** More agents may be awake now, or any at all. */
   onAgentsChanged?: (projectId: string) => void;
 }
@@ -61,6 +63,10 @@ export function createHandlers(
       const { project: p, created } = projects.add(path);
       if (created) projectsChanged();
       return p;
+    },
+    'projects.removal': ({ id }, scope) => {
+      project(id);
+      return deps.whatStops?.(id, scope.kind === 'user' ? scope.userId : null) ?? { awake: [], openTasks: 0, people: [] };
     },
     'projects.remove': ({ id }) => {
       deps.stopAgents?.(id);

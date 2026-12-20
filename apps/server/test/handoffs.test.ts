@@ -286,6 +286,86 @@ describe('handing work between parts', () => {
     await w.ok('checks.setConfig', { ...pid(), checks: [], setup: null, timeoutSec: 60, autoRun: false, autoVerifier: null });
   }, 60_000);
 
+  it('ships work together with the unshipped work it builds on: checked once combined, approved once, merged in order', async () => {
+    await stopAll();
+    for (const t of await w.ok('tasks.list', pid())) if (t.status === 'working') await w.ok('tasks.update', { id: t.id, status: 'cancelled' });
+    const task = async (h: Handoff) => (await w.ok('tasks.list', pid())).find((t: any) => t.id === h.taskId);
+    const state = async (pane: Pane) => (await w.ok('review.get', { paneId: pane.id })).state;
+    // (Concatenated names: a check that names a file makes that file part of the checks.)
+    // The two halves only make sense together: a number nobody shows, or a page showing a number that isn't there.
+    const check = "node -e \"const fs=require('fs');const a=fs.existsSync('server/num'+'.py');const b=fs.readFileSync('web/page'+'.py','utf8').includes('NUMBER');console.log(a===b?'1 passed':'1 failed');process.exit(a===b?0:1)\"";
+    await w.ok('checks.setConfig', { ...pid(), checks: [{ name: 'agree', command: check }], setup: null, timeoutSec: 60, autoRun: true, autoVerifier: null });
+
+    const first = await send({ toPart: 'server/db.py', work: 'Add the number' });
+    await reaches(first.id, 'delivered');
+    const under = (await at('server/db.py'))!;
+    fs.writeFileSync(path.join(under.cwd, 'server/num.py'), 'NUMBER = 7\n');
+    const n = (await task(first)).number;
+    const second = (await asAgent(under, 'agent.handoff', { to: 'web/page.py', title: 'Show the number', context: 'It is in server/num.py.', startFrom: `T-${n}` })) as Handoff;
+    await reaches(second.id, 'delivered');
+    const top = (await at('web/page.py'))!;
+    fs.writeFileSync(path.join(top.cwd, 'web/page.py'), 'from server.num import NUMBER\n\ndef page():\n    return NUMBER\n');
+    const m = (await task(second)).number;
+
+    await asAgent(under, 'agent.task_complete', { id: first.taskId, summary: 'Done.' });
+    await asAgent(top, 'agent.task_complete', { id: second.taskId, summary: 'Done.' });
+    await until(async () => (await state(under)) === 'failed' && (await state(top)) === 'verified');
+    for (const [pane, h] of [[under, first], [top, second]] as const) expect(await w.call('ship.commit', { paneId: pane.id, message: (await task(h)).title })).toMatchObject({ ok: true });
+
+    // Alone, neither can ship: one fails its checks, the other has to wait for it.
+    expect((await w.ok('ship.status', { paneId: under.id })).together).toBeNull();
+    const status = await w.ok('ship.status', { paneId: top.id });
+    expect(status.gate.reasons[0]).toContain(`This builds on T-${n} “Add the number”. Ship that first, or ship the two together.`);
+    expect(status.together).toMatchObject({ ok: false, needsApproval: true, parts: [{ number: n }, { number: m }], reasons: [`Not approved yet. One approval covers T-${n} and T-${m}.`] });
+    expect(await w.call('ship.mergeTogether', { paneId: top.id, base: 'main' })).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+
+    // One approval, for exactly the code that was looked at.
+    expect(await w.call('ship.approveTogether', { paneId: top.id, signatures: ['x', 'y'] })).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    const signatures = status.together.parts.map((p: any) => p.signature);
+    expect((await w.ok('ship.approveTogether', { paneId: top.id, signatures })).approved).toEqual([first.taskId, second.taskId]);
+    expect((await task(first)).status).toBe('approved');
+    expect((await w.ok('ship.status', { paneId: top.id })).together).toMatchObject({ ok: true, needsApproval: false, reasons: [] });
+
+    const before = git(w.repo, 'rev-parse', 'HEAD').trim();
+    const done = await w.ok('ship.mergeTogether', { paneId: top.id, base: 'main' });
+    expect(done.shipped).toEqual([first.taskId, second.taskId]);
+    const inMain = (f: string) => fs.readFileSync(path.join(w.repo, f), 'utf8').replace(/\r\n/g, '\n');
+    expect([inMain('server/num.py'), inMain('web/page.py')]).toEqual(['NUMBER = 7\n', 'from server.num import NUMBER\n\ndef page():\n    return NUMBER\n']);
+    // In order: the one built on is merged first.
+    expect(git(w.repo, 'log', '--format=%s', '--first-parent', `${before}..HEAD`).trim().split('\n').reverse()).toEqual([
+      expect.stringContaining(`(T-${n}, shipped together with T-${n} and T-${m})`),
+      expect.stringContaining(`(T-${m}, shipped together with T-${n} and T-${m})`),
+    ]);
+    expect([(await task(first)).status, (await task(second)).status]).toEqual(['shipped', 'shipped']);
+    expect((await at('web/page.py'))!).toMatchObject({ buildsOn: null });
+    await w.ok('checks.setConfig', { ...pid(), checks: [], setup: null, timeoutSec: 60, autoRun: false, autoVerifier: null });
+  }, 60_000);
+
+  it('keeps a result for the next Origin when the one that asked was deleted, and tells whoever sent it', async () => {
+    await stopAll();
+    for (const t of await w.ok('tasks.list', pid())) if (t.status === 'working') await w.ok('tasks.update', { id: t.id, status: 'cancelled' });
+    const job = await send({ toPart: '', work: 'Split the docs' });
+    await reaches(job.id, 'delivered');
+    const origin = (await at(''))!;
+    const h = (await asAgent(origin, 'agent.handoff', { to: 'docs/a.py', title: 'Write A', context: 'Just A.' })) as Handoff;
+    await reaches(h.id, 'delivered');
+    const worker = (await at('docs/a.py'))!;
+    const n = (await w.ok('tasks.list', pid())).find((t: any) => t.id === h.taskId).number;
+    await w.ok('tasks.update', { id: job.taskId, status: 'cancelled' });
+    await w.ok('panes.close', { paneId: origin.id });
+    await until(async () => (await panes()).find((p) => p.id === origin.id)?.status === 'exited');
+    await w.ok('panes.discard', { paneId: origin.id, force: true });
+
+    await asAgent(worker, 'agent.task_complete', { id: h.taskId, summary: 'A is written.' });
+    expect(await told('did not reach the Origin')).toMatch(new RegExp(`^\\[CIC\\] Your result for T-${n} "Write A" did not reach the Origin`));
+    const back = (await w.ok('handoffs.list', pid())).find((x: Handoff) => x.kind === 'result' && x.title.includes(`T-${n} "Write A" is done`));
+    expect(back).toMatchObject({ toPart: '', toPane: null, state: 'queued', reason: 'asleep' });
+    // The next Origin gets it once it is awake.
+    await w.ok('parts.wake', { ...pid(), part: '' });
+    await reaches(back.id, 'delivered');
+    expect(await told('A is written.')).toContain('Back from docs/a.py');
+  }, 60_000);
+
   it('stops work from being passed on forever', async () => {
     await stopAll();
     const parts = ['server', 'web', 'docs', 'server', 'web', 'docs'];
@@ -343,7 +423,8 @@ describe('handing work between parts', () => {
     await reaches(h.id, 'delivered');
     // Delivered means typed into its terminal: the agent writes it down a moment later.
     const letter = await told('Tidy up');
-    const brief = letter.slice(letter.indexOf('Where web/page.py stands'), letter.indexOf('Use the cic tools'));
+    // (Up to the blank line before what comes next.)
+    const brief = letter.slice(letter.indexOf('Where web/page.py stands'), letter.indexOf('Use the cic tools')).trimEnd();
     expect(brief.length).toBeLessThanOrEqual(2000);
     expect(brief).toContain('- More: cic_overview has all of it.');
     // What it can't learn from its task stays; what matters least goes first.

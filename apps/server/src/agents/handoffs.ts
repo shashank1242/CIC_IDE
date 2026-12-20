@@ -37,6 +37,29 @@ const toHandoff = (r: Row): Handoff => ({
 
 /** Words that come from an agent or a file: only CIC's own lines may start the way CIC's lines do. */
 const said = quoted;
+/** `by` of what CIC says itself. */
+const CIC = 'cic';
+
+/** Finished handoffs a project keeps beyond its last day, and the age past which even those go. */
+export const KEEP_HANDOFFS = 300;
+const KEEP_DAYS = 90;
+const DAY = 24 * 60 * 60_000;
+
+/**
+ * Forget old, finished handoffs: those past the newest `keep` of a project, and all past 90 days. Never what is still
+ * under way, the last day (the hourly limits count it), or a job whose task is still open: its result goes back to
+ * whoever handed it over, and that is where CIC finds out who did.
+ */
+export function pruneHandoffs(db: Db, projectId: string, now = Date.now(), keep = KEEP_HANDOFFS): number {
+  const r = db
+    .prepare(
+      `DELETE FROM handoffs WHERE project_id = ? AND state IN ('delivered', 'cancelled', 'failed') AND created_at < ?
+         AND (created_at < ? OR id NOT IN (SELECT id FROM handoffs WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?))
+         AND NOT (kind = 'work' AND task_id IN (SELECT id FROM tasks WHERE project_id = ? AND status NOT IN ('shipped', 'cancelled')))`,
+    )
+    .run(projectId, now - DAY, now - KEEP_DAYS * DAY, projectId, keep, projectId);
+  return Number(r.changes);
+}
 
 export interface HandoffDeps {
   db: Db;
@@ -108,6 +131,30 @@ export class Handoffs {
     // Waking agents by itself after a restart would surprise people: they can send it again.
     db.prepare("UPDATE handoffs SET state = 'failed', reason = 'CIC was restarted before this arrived.' WHERE state IN ('writing', 'queued', 'sending') AND kind != 'result'").run();
     db.prepare("UPDATE handoffs SET state = 'queued', reason = 'asleep' WHERE state = 'sending' AND kind = 'result'").run();
+    for (const { id } of db.prepare('SELECT id FROM projects').all() as { id: string }[]) pruneHandoffs(db, id);
+  }
+
+  private inserted = 0;
+
+  /**
+   * Its agents are being stopped (trust withdrawn): what is on its way now arrives nowhere. Say so at once, rather than
+   * once the agent it was waking for fails to start, which can take a while.
+   */
+  stopping(projectId: string): void {
+    this.era.set(projectId, (this.era.get(projectId) ?? 0) + 1);
+    // Who wakes one of them from now on starts it anew, rather than wait for one that was asked for before.
+    for (const key of [...this.starting.keys()]) if (key.startsWith(`${projectId}\n`)) this.starting.delete(key);
+    const sending = (this.d.db.prepare("SELECT * FROM handoffs WHERE project_id = ? AND state = 'sending'").all(projectId) as unknown as Row[]).map(toHandoff);
+    for (const h of sending) {
+      if (h.kind === 'result') {
+        this.set(h.id, { state: 'queued', reason: 'asleep' });
+        continue;
+      }
+      // Its agent never saw this work, so it is nobody's: otherwise it could not be sent again.
+      const task = h.taskId ? this.d.agents.task(h.taskId) : null;
+      if (task?.status === 'working') this.taskChanged(this.d.agents.updateTask(task.id, { status: 'queued', paneId: null }));
+      this.set(h.id, { state: 'failed', reason: 'The agents here were stopped before this arrived. Send it again.' });
+    }
   }
 
   close(): void {
@@ -147,6 +194,7 @@ export class Handoffs {
       .run(h.id, h.projectId, h.kind, h.fromPart, h.fromPane, h.toPart, h.toPane ?? null, h.title, h.context, JSON.stringify(h.snippetIds), h.taskId, h.by, h.state, hops, now, now, h.buildsOn ?? null, start);
     const saved = this.require(h.id);
     this.d.hub.broadcast(Topics.handoff, saved);
+    if (++this.inserted % 25 === 0) pruneHandoffs(this.d.db, h.projectId);
     return saved;
   }
 
@@ -202,11 +250,25 @@ export class Handoffs {
     const key = `${project.id}\n${part}`;
     let p = this.starting.get(key);
     if (!p) {
-      p = this.start(project, part, by, { ...(size.cols ? { cols: size.cols } : {}), ...(size.rows ? { rows: size.rows } : {}) }).finally(() => this.starting.delete(key));
+      const era = this.era.get(project.id) ?? 0;
+      const started: Promise<Pane> = this.start(project, part, by, { ...(size.cols ? { cols: size.cols } : {}), ...(size.rows ? { rows: size.rows } : {}) })
+        .then((pane) => {
+          // The project's agents were stopped while this one was starting, and perhaps trusted again since: it was asked for before.
+          if ((this.era.get(project.id) ?? 0) === era) return pane;
+          this.d.panes.close(pane.id);
+          throw new RpcError('forbidden', 'The agents in this project were stopped while this one was starting.');
+        })
+        .finally(() => {
+          if (this.starting.get(key) === started) this.starting.delete(key);
+        });
+      p = started;
       this.starting.set(key, p);
     }
     return p;
   }
+
+  /** Counts how often a project's agents were stopped: an agent that was starting meanwhile mustn't stay. */
+  private readonly era = new Map<string, number>();
 
   private async start(project: Project, part: string, by: string | null, size: { cols?: number; rows?: number }): Promise<Pane> {
     if (!project.trusted) throw new RpcError('forbidden', 'Trust this project before starting agents in it.');
@@ -521,6 +583,7 @@ export class Handoffs {
     const title = said(h.title.replace(/\s+/g, ' '));
     if (h.kind === 'work') out.push(`[CIC task T-${task?.number}${h.fromPart === null ? '' : `, handed over by ${from}`}] ${title}`);
     else if (h.kind === 'context') out.push(`[CIC] Shared with you by ${from}${title ? `: ${title}` : ''}. There is nothing to do yet; keep it in mind.`);
+    else if (h.by === CIC) out.push(`[CIC] ${title}`);
     else out.push(`[CIC] Back from ${from}: ${title}`);
     if (h.context) out.push(said(h.context));
     const facts = h.kind === 'result' ? null : await this.facts(h);
@@ -607,21 +670,52 @@ export class Handoffs {
     const r = this.d.db.prepare("SELECT * FROM handoffs WHERE task_id = ? AND kind = 'work' AND from_part IS NOT NULL ORDER BY created_at DESC LIMIT 1").get(task.id) as Row | undefined;
     const worker = task.paneId ? this.d.agents.pane(task.paneId) : null;
     // Saying it twice is no news.
-    if (!again && r?.from_pane && worker && this.d.agents.pane(r.from_pane)) {
+    if (!again && r?.from_pane && worker) {
+      // The agent that handed it over was deleted since: whoever looks after its part next gets it, and the sender hears so.
+      const gone = !this.d.agents.pane(r.from_pane);
       const branch = worker.branch
         ? `The changes are in that agent's own copy, not merged: nobody else has them yet. CIC checks them next, and then they can ship. Read them with cic_diff, taskId ${task.id}. To work on top of them, bring them into your copy with cic_build_on, or hand work over with startFrom "T-${task.number}".`
         : '';
       this.insert(
         {
-          id: crypto.randomUUID(), projectId: r.project_id, kind: 'result', fromPart: r.to_part, fromPane: worker.id, toPart: r.from_part!, toPane: r.from_pane,
+          id: crypto.randomUUID(), projectId: r.project_id, kind: 'result', fromPart: r.to_part, fromPane: worker.id, toPart: r.from_part!, toPane: gone ? null : r.from_pane,
           title: `T-${task.number} "${task.title}" is done`, context: [task.summary ?? '', branch].filter(Boolean).join('\n\n'), snippetIds: [], taskId: null, by: worker.id, state: 'queued',
         },
         // Back with whoever handed it over, and as far along as they were.
         Math.max(0, Number(r.hops) - 1),
       );
+      if (gone) this.tellSender(worker, r.from_part!, `T-${task.number} "${task.title}"`);
     }
     void this.tellThoseOnTop(task).catch((err) => this.d.log.warn({ err }, 'could not tell who builds on this work'));
     void this.pump(task.projectId);
+  }
+
+  /**
+   * What `sender` sent can't reach the agent it was for: that one was deleted. It waits for the next agent of `part`,
+   * which may never come, so the sender should know.
+   */
+  private tellSender(sender: Pane, part: string, what: string): void {
+    const name = this.nameOf(part);
+    this.insert(
+      {
+        id: crypto.randomUUID(), projectId: sender.projectId, kind: 'result', fromPart: null, fromPane: null, toPart: sender.part, toPane: sender.id,
+        title: `Your result for ${what} did not reach ${name}`,
+        context: `The agent of ${name} that handed you this was deleted. CIC keeps your result for the next agent of ${name}. If it matters now, say so in your terminal, where a person reads it.`,
+        snippetIds: [], taskId: null, by: CIC, state: 'queued',
+      },
+      0,
+    );
+  }
+
+  /** An agent is about to be deleted: what was on its way to it goes to the next agent of its part, and its senders hear so. */
+  paneDeleted(pane: Pane): void {
+    const waiting = (this.d.db.prepare("SELECT * FROM handoffs WHERE to_pane = ? AND kind = 'result' AND state = 'queued'").all(pane.id) as unknown as Row[]).map(toHandoff);
+    for (const h of waiting) {
+      this.set(h.id, { toPane: null });
+      const sender = h.fromPane ? this.d.agents.pane(h.fromPane) : null;
+      // A finished job's result is worth telling about; news that code changed goes to whoever looks after the part next.
+      if (sender && sender.id !== pane.id && h.by !== CIC && h.title.endsWith(' is done')) this.tellSender(sender, pane.part, h.title.slice(0, -' is done'.length));
+    }
   }
 
   /** Work that others started from changed after they did. */

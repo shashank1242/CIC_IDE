@@ -109,6 +109,11 @@ export const PaneScreen = z.object({
   projectId: z.string(),
   /** asking: it needs an answer. working: it is printing. ready: waiting for you. */
   state: z.enum(['asking', 'working', 'ready', 'starting']),
+  /**
+   * It has a task to work on but isn't moving: it printed nothing and nobody typed to it for a while (quiet), or it
+   * shows a usage or rate limit (limit). Since when. Its work clock is stopped meanwhile.
+   */
+  stalled: z.object({ since: z.number(), why: z.enum(['quiet', 'limit']) }).nullable().default(null),
   /** Lines from the bottom of the screen, as [text, colour] runs. */
   lines: z.array(z.array(z.tuple([z.string(), z.string().nullable()]))),
 });

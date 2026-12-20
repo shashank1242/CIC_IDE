@@ -1,12 +1,13 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createServer } from '../src/app.js';
 import { openDb, type Db } from '../src/db.js';
 import { AgentStore } from '../src/agents/store.js';
 import { ProjectRegistry } from '../src/projects/registry.js';
-import { until, world, type World } from './harness.js';
+import { showsLimit } from '../src/agents/panes.js';
+import { sleep, until, world, type World } from './harness.js';
 
 const MIN = 60_000;
 
@@ -99,6 +100,29 @@ describe('how long a task was worked on', () => {
     expect(worked(t.id)).toBe(15 * MIN);
   });
 
+  it('stops from when the agent last moved while it is stalled, and goes on from when it moves again', () => {
+    const p = pane();
+    const t = task();
+    store.updateTask(t.id, { paneId: p.id, status: 'working' });
+    later(4 * MIN);
+    const lastMoved = clock;
+    later(3 * MIN); // nothing happened: CIC notices only now
+    store.setStalled(p.id, lastMoved);
+    expect(store.requireTask(t.id)).toMatchObject({ workedMs: 4 * MIN, workingSince: null });
+    later(4 * 60 * MIN); // waiting out a usage limit
+    store.updateTask(t.id, { intent: 'still waiting' }); // nothing restarts it but moving
+    expect(worked(t.id)).toBe(4 * MIN);
+    store.setStalled(p.id, null);
+    later(MIN);
+    expect(worked(t.id)).toBe(5 * MIN);
+    // Asleep, it isn't stalled any more: waking it starts the clock.
+    store.setStalled(p.id, clock);
+    store.setPaneStatus(p.id, 'exited', 0);
+    store.setPaneRelaunched(p.id, null, true);
+    later(MIN);
+    expect(worked(t.id)).toBe(6 * MIN);
+  });
+
   it('never runs backwards when the computer clock does', () => {
     const p = pane();
     const t = task();
@@ -153,4 +177,83 @@ describe('the work clock in a running CIC', () => {
       await server.close();
     }
   }, 60_000);
+});
+
+describe('what an agent waiting out a limit looks like', () => {
+  it('knows the words, only at the bottom of the screen', () => {
+    expect(showsLimit('...\n  ⎿  Claude usage limit reached. Your limit will reset at 5pm (Europe/Berlin).\n')).toBe('limit');
+    expect(showsLimit("5-hour limit reached ∙ resets 3pm\n/upgrade to increase your usage limit.")).toBe('limit');
+    expect(showsLimit('  ⎿  API Error (429 {"type":"error","error":{"type":"rate_limit_error"}}) · Retrying in 7 seconds… (attempt 2/10)')).toBe('retrying');
+    expect(showsLimit('■ stream error: Too many requests; try again later')).toBe('limit');
+    expect(showsLimit(`usage limit reached\n${'working on it\n'.repeat(10)}`)).toBe(false);
+    expect(showsLimit('Edited src/limits.ts: const MAX = 5;\n> all good')).toBe(false);
+  });
+});
+
+describe('the work clock while an agent is stalled', () => {
+  let w: World;
+  const oldPath = process.env.PATH;
+  beforeAll(async () => {
+    w = await world({ 'a.txt': 'a\n' }, { stallMs: 700 });
+    const bin = path.join(w.tmp, 'bin');
+    const script = path.join(import.meta.dirname, 'fake-agent.cjs');
+    fs.mkdirSync(bin);
+    if (process.platform === 'win32') fs.writeFileSync(path.join(bin, 'claude.cmd'), `@"${process.execPath}" "${script}" %*\r\n`);
+    else fs.writeFileSync(path.join(bin, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 });
+    process.env.PATH = bin + path.delimiter + oldPath;
+    process.env.FAKE_AGENT_LOG = path.join(w.tmp, 'agent.log');
+  }, 60_000);
+  afterAll(async () => {
+    process.env.PATH = oldPath;
+    delete process.env.FAKE_AGENT_LOG;
+    await w.close();
+  });
+
+  it('stops while the agent is silent or waits out a usage limit, says so on its card, and goes on when it moves', async () => {
+    const pane = await w.ok('panes.create', { projectId: w.projectId, agent: 'claude', title: 'Worker' });
+    const task = await w.ok('tasks.create', { projectId: w.projectId, title: 'Timed' });
+    await w.server.invoke('agent.task_update', { id: task.id, status: 'working' }, { kind: 'agent', paneId: pane.id, projectId: w.projectId });
+    const screen = async () => (await w.ok('panes.screens', { projectId: w.projectId })).find((s: any) => s.paneId === pane.id);
+    const now = async () => (await w.ok('tasks.list', { projectId: w.projectId })).find((t: any) => t.id === task.id);
+
+    // Silent, nobody typing: stalled since it last printed, and the browsers hear the clock stopped.
+    const from = w.events.length;
+    const quiet = await until(async () => ((await screen())?.stalled?.why === 'quiet' ? (await screen()).stalled : null), 10_000);
+    expect(quiet.since).toBeLessThan(Date.now() - 600);
+    await until(() => w.events.slice(from).some((e) => e.topic === 'task.changed' && e.data.id === task.id && e.data.workingSince === null));
+    expect((await now()).workingSince).toBeNull();
+    // Someone types: it moves again.
+    await w.ok('panes.input', { paneId: pane.id, data: 'x' });
+    await until(async () => (await screen())?.stalled === null && (await now()).workingSince !== null);
+
+    // A usage limit: stalled for as long as it shows, even past the quiet time, and the clock doesn't move.
+    await w.ok('panes.input', { paneId: pane.id, data: '\x1b[200~Limit: Claude usage limit reached. Your limit will reset at 5pm.\x1b[201~\r' });
+    const limit = await until(async () => ((await screen())?.stalled?.why === 'limit' ? (await screen()).stalled : null)).catch(async () => {
+      const sc = await screen();
+      throw new Error(`no limit seen: ${JSON.stringify({ stalled: sc?.stalled, state: sc?.state, lines: sc?.lines.map((l: any) => l.map((r: any) => r[0]).join('')) })}`);
+    });
+    const stopped = await until(async () => { const t = await now(); return t.workingSince === null ? t : null; });
+    await sleep(1500);
+    expect((await screen()).stalled).toEqual(limit);
+    expect((await now()).workedMs).toBe(stopped.workedMs);
+    // Enter: the agent goes on, and so does its clock.
+    await w.ok('panes.input', { paneId: pane.id, data: '\r' });
+    await until(async () => (await screen())?.stalled === null && (await now()).workingSince !== null);
+    await w.ok('panes.close', { paneId: pane.id });
+  }, 60_000);
+  afterEach(async () => {
+    for (const p of await w.ok('panes.list', { projectId: w.projectId })) if (p.status === 'running') await w.ok('panes.close', { paneId: p.id });
+    await until(async () => (await w.ok('panes.list', { projectId: w.projectId })).every((p: any) => p.status === 'exited'));
+  });
+
+  it('says, before a project is removed, which agents it stops and who else is in it', async () => {
+    const shell = await w.ok('panes.create', { projectId: w.projectId, agent: 'shell', title: 'Builder' });
+    await w.ok('presence.update', { projectId: w.projectId, page: 'universe', part: null, snippetId: null, editingSnippetId: null, paneId: null });
+    const asMember = { kind: 'user' as const, userId: 'someone-else', role: 'member' as const, name: 'Bo' };
+    const r: any = await w.server.invoke('projects.removal', { id: w.projectId }, asMember);
+    expect(r.result).toEqual({ awake: ['Builder'], openTasks: 1, people: [w.server.team.owner().name] });
+    // Not yourself.
+    expect((await w.ok('projects.removal', { id: w.projectId })).people).toEqual([]);
+    await w.ok('panes.close', { paneId: shell.id });
+  }, 30_000);
 });

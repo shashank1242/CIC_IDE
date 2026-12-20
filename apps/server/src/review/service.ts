@@ -274,11 +274,11 @@ export class ReviewService {
    * Check a merge commit in a throwaway worktree. Both sides can pass on their own and
    * still break together, so this runs before the merge reaches the main checkout.
    */
-  async checkMerge(project: Project, pane: Pane, worktree: string, base: string): Promise<CheckRun> {
+  async checkMerge(project: Project, pane: Pane, worktree: string, base: string, note?: string): Promise<CheckRun> {
     const cfg = this.settings.get(project.id, project.root);
     const run: CheckRun = {
       id: crypto.randomUUID(), projectId: project.id, paneId: pane.id, taskId: null, signature: null, status: 'running',
-      note: `Checks on this work merged together with the latest ${base}.`, startedAt: Date.now(), finishedAt: null, results: [],
+      note: note ?? `Checks on this work merged together with the latest ${base}.`, startedAt: Date.now(), finishedAt: null, results: [],
     };
     this.record(run);
     const setup = await this.setup.ensure(worktree, cfg.setup);

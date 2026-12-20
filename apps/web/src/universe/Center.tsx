@@ -12,7 +12,7 @@ import { Inspector } from './Inspector';
 import { useTeam } from '../team/store';
 import { TrustButton } from '../components/Trust';
 import { Knot, gistOf } from './CardWords';
-import { KIND_ICON, Picture, StateMark, count, waitingWord } from './PartCard';
+import { KIND_ICON, Picture, StateMark, count, stalledWord, waitingWord } from './PartCard';
 import { ms } from '../lib/motion';
 import type { AgentState } from './level';
 
@@ -146,6 +146,7 @@ export function Center({ project, level, sessions, session, state, screen, arriv
             {settled ? <TerminalView key={`${session.id}:${session.launches}`} paneId={session.id} name={part.kind === 'origin' ? 'Origin' : part.label} active running /> : screen && <Picture lines={screen.lines} />}
           </div>
           <PaneNoticeBar pane={session} />
+          {screen?.stalled && <Stalled stalled={screen.stalled} onSleep={() => void closePane(session.id)} />}
           {draft.trim() && !telling && <Unsent text={draft} onText={setDraft} onSend={() => void tell(draft)} focus={writing.current || Date.now() - wrote.current < 3000} />}
           <Doing pane={session} />
         </>
@@ -155,6 +156,29 @@ export function Center({ project, level, sessions, session, state, screen, arriv
       {starting && <StartDialog part={part.id} where={part.kind === 'origin' ? 'the Origin' : part.label} onClose={() => setStarting(false)} />}
       {dialog}
     </>
+  );
+}
+
+/** It has a task but isn't moving: say so, and offer to free its place. */
+function Stalled({ stalled, onSleep }: { stalled: NonNullable<PaneScreen['stalled']>; onSleep: () => void }) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(t);
+  }, []);
+  return (
+    <div className="pane-notice" role="status">
+      <Icon name="clock" />
+      <span className="grow">
+        <b>{stalledWord(stalled, now).replace(/^./, (c) => c.toUpperCase())}.</b>{' '}
+        <span className="muted">
+          {stalled.why === 'limit'
+            ? 'Its work clock is stopped until it goes on.'
+            : 'Its work clock is stopped. If it finished without saying so, put it to sleep: that frees its place for agents waiting to start.'}
+        </span>
+      </span>
+      {stalled.why === 'quiet' && <button className="btn small" onClick={onSleep}>Put to sleep</button>}
+    </div>
   );
 }
 

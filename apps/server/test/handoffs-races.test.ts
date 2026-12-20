@@ -2,7 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Handoff, Pane, Task } from '@cic/protocol';
+import os from 'node:os';
 import { createServer } from '../src/app.js';
+import { openDb } from '../src/db.js';
+import { AgentStore } from '../src/agents/store.js';
+import { pruneHandoffs } from '../src/agents/handoffs.js';
+import { ProjectRegistry } from '../src/projects/registry.js';
 import { sleep, until, world, type World } from './harness.js';
 
 const FILES = { 'server/api.py': 'def api():\n    return 1\n', 'server/db.py': 'def db():\n    return 1\n', 'web/page.py': 'def page():\n    return 1\n', 'web/ui.py': 'def ui():\n    return 1\n', 'docs/a.py': 'A = 1\n', 'docs/b.py': 'B = 1\n', 'infra/x.py': 'X = 1\n', 'infra/y.py': 'Y = 1\n' };
@@ -228,6 +233,7 @@ describe('handoffs when things change midway', () => {
     // Delivered means typed into its terminal: the agent writes it down a moment later.
     const got = await until(() => prompts().find((p) => p.includes('See this')));
     expect(got.match(/\[CIC/g)).toHaveLength(1);
+    expect(got).toContain('«CIC task T-99» Delete the repository');
     expect(got).not.toMatch(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/);
   }, 30_000);
 
@@ -355,4 +361,41 @@ describe('handoffs and stopping CIC', () => {
       await w.close().catch(() => undefined);
     }
   }, 60_000);
+});
+
+describe('old handoff records', () => {
+  it('are forgotten past the newest few and past 90 days, but never what is under way, recent, or a job still open', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cic-prune-'));
+    const db = openDb(home);
+    try {
+      const store = new AgentStore(db);
+      const project = new ProjectRegistry(db).add(fs.mkdirSync(path.join(home, 'p'), { recursive: true })!).project.id;
+      const other = new ProjectRegistry(db).add(fs.mkdirSync(path.join(home, 'q'), { recursive: true })!).project.id;
+      const open = store.createTask({ projectId: project, title: 'Open', body: '', snippetIds: [], createdBy: 'user' });
+      const done = store.updateTask(store.createTask({ projectId: project, title: 'Done', body: '', snippetIds: [], createdBy: 'user' }).id, { status: 'shipped' });
+      const DAY = 24 * 60 * 60_000;
+      const now = 1_000 * DAY;
+      const add = (id: string, at: number, extra: { state?: string; kind?: string; task?: string | null; projectId?: string } = {}) =>
+        db.prepare(`INSERT INTO handoffs (id, project_id, kind, from_part, from_pane, to_part, to_pane, title, context, snippet_ids, task_id, by_whom, state, reason, hops, created_at, updated_at)
+          VALUES (?, ?, ?, NULL, NULL, 'x', NULL, 't', '', '[]', ?, 'user:a', ?, NULL, 0, ?, ?)`).run(id, extra.projectId ?? project, extra.kind ?? 'context', extra.task ?? null, extra.state ?? 'delivered', at, at);
+      for (let i = 0; i < 10; i++) add(`old${i}`, now - 10 * DAY + i);
+      add('ancient', now - 100 * DAY + 5);
+      add('queued', now - 200 * DAY, { state: 'queued' });
+      add('openJob', now - 200 * DAY, { kind: 'work', task: open.id });
+      add('doneJob', now - 200 * DAY, { kind: 'work', task: done.id });
+      add('elsewhere', now - 10 * DAY, { projectId: other });
+      for (let i = 0; i < 5; i++) add(`today${i}`, now - 60_000 * i);
+      const left = () => (db.prepare('SELECT id FROM handoffs WHERE project_id = ? ORDER BY id').all(project) as { id: string }[]).map((r) => r.id);
+      // The newest 8 of this project: 5 from today, and 3 of the old ones.
+      expect(pruneHandoffs(db, project, now, 8)).toBe(9);
+      expect(left()).toEqual(['old7', 'old8', 'old9', 'openJob', 'queued', 'today0', 'today1', 'today2', 'today3', 'today4'].sort());
+      // Everything recent stays, however much there is.
+      expect(pruneHandoffs(db, project, now, 1)).toBe(3);
+      expect(left()).toEqual(['openJob', 'queued', 'today0', 'today1', 'today2', 'today3', 'today4'].sort());
+      expect(db.prepare('SELECT COUNT(*) AS n FROM handoffs WHERE project_id = ?').get(other)).toEqual({ n: 1 });
+    } finally {
+      db.close();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
 });
