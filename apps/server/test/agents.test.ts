@@ -216,13 +216,14 @@ describe('agent panes', () => {
   it('maps edits in the worktree to the snippets they touch', async () => {
     const pane = (await call(ui, 'panes.list', { projectId })).result.find((p: any) => p.id === paneId);
     fs.writeFileSync(path.join(pane.cwd, 'calc.py'), 'def add(a, b):\n    return a + b\n\n\ndef total(xs):\n    return add(xs[0], xs[1]) if xs else 0\n');
-    const activity = await until(() => events.filter((e) => e.topic === 'pane.activity' && e.data.paneId === paneId && e.data.touched.length > 0).at(-1), 15_000);
+    // A quiet terminal's folder is looked at every 5th poll (activity.ts): up to 20 s.
+    const activity = await until(() => events.filter((e) => e.topic === 'pane.activity' && e.data.paneId === paneId && e.data.touched.length > 0).at(-1), 24_000);
     const names = (await call(ui, 'snippets.search', { projectId, query: 'total' })).result.items;
     const totalId = names.find((s: any) => s.name === 'total').id;
     expect(activity.data.touched).toEqual([totalId]);
     expect(activity.data.changedFiles).toEqual(['calc.py']);
     expect(activity.data.claimed.length).toBe(1);
-  }, 20_000);
+  }, 30_000);
 
   it('stops a pane, revokes its token, and discards its worktree and branch', async () => {
     const token = server.panes.tokenFor(paneId)!;

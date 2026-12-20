@@ -141,6 +141,9 @@ export class Handoffs {
    * once the agent it was waking for fails to start, which can take a while.
    */
   stopping(projectId: string): void {
+    this.era.set(projectId, (this.era.get(projectId) ?? 0) + 1);
+    // Who wakes one of them from now on starts it anew, rather than wait for one that was asked for before.
+    for (const key of [...this.starting.keys()]) if (key.startsWith(`${projectId}\n`)) this.starting.delete(key);
     const sending = (this.d.db.prepare("SELECT * FROM handoffs WHERE project_id = ? AND state = 'sending'").all(projectId) as unknown as Row[]).map(toHandoff);
     for (const h of sending) {
       if (h.kind === 'result') {
@@ -247,11 +250,25 @@ export class Handoffs {
     const key = `${project.id}\n${part}`;
     let p = this.starting.get(key);
     if (!p) {
-      p = this.start(project, part, by, { ...(size.cols ? { cols: size.cols } : {}), ...(size.rows ? { rows: size.rows } : {}) }).finally(() => this.starting.delete(key));
+      const era = this.era.get(project.id) ?? 0;
+      const started: Promise<Pane> = this.start(project, part, by, { ...(size.cols ? { cols: size.cols } : {}), ...(size.rows ? { rows: size.rows } : {}) })
+        .then((pane) => {
+          // The project's agents were stopped while this one was starting, and perhaps trusted again since: it was asked for before.
+          if ((this.era.get(project.id) ?? 0) === era) return pane;
+          this.d.panes.close(pane.id);
+          throw new RpcError('forbidden', 'The agents in this project were stopped while this one was starting.');
+        })
+        .finally(() => {
+          if (this.starting.get(key) === started) this.starting.delete(key);
+        });
+      p = started;
       this.starting.set(key, p);
     }
     return p;
   }
+
+  /** Counts how often a project's agents were stopped: an agent that was starting meanwhile mustn't stay. */
+  private readonly era = new Map<string, number>();
 
   private async start(project: Project, part: string, by: string | null, size: { cols?: number; rows?: number }): Promise<Pane> {
     if (!project.trusted) throw new RpcError('forbidden', 'Trust this project before starting agents in it.');
