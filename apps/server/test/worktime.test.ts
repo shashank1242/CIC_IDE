@@ -238,4 +238,15 @@ describe('the work clock while an agent is stalled', () => {
     await until(async () => (await screen())?.stalled === null && (await now()).workingSince !== null);
     await w.ok('panes.close', { paneId: pane.id });
   }, 60_000);
+
+  it('says, before a project is removed, which agents it stops and who else is in it', async () => {
+    const shell = await w.ok('panes.create', { projectId: w.projectId, agent: 'shell', title: 'Builder' });
+    await w.ok('presence.update', { projectId: w.projectId, page: 'universe', part: null, snippetId: null, editingSnippetId: null, paneId: null });
+    const asMember = { kind: 'user' as const, userId: 'someone-else', role: 'member' as const, name: 'Bo' };
+    const r: any = await w.server.invoke('projects.removal', { id: w.projectId }, asMember);
+    expect(r.result).toEqual({ awake: ['Builder'], openTasks: 1, people: [w.server.team.owner().name] });
+    // Not yourself.
+    expect((await w.ok('projects.removal', { id: w.projectId })).people).toEqual([]);
+    await w.ok('panes.close', { paneId: shell.id });
+  }, 30_000);
 });

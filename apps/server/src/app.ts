@@ -225,6 +225,11 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
         history.forget(id);
         for (const pane of agents.listPanes(id)) panes.close(pane.id);
       },
+      whatStops: (id, userId) => ({
+        awake: panes.livePanes().filter((p) => p.projectId === id).map((p) => p.title),
+        openTasks: agents.listTasks(id).filter((t) => t.status !== 'shipped' && t.status !== 'cancelled').length,
+        people: live.listPresence().filter((p) => p.projectId === id && p.userId !== userId).map((p) => p.name),
+      }),
     }),
     ...createAgentHandlers({
       projects, hub, panes, agents, index, indexStore, graph, parts, briefs, notes, handoffs, activity, live, viewers, notices,

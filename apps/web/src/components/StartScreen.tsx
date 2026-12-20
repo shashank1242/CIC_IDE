@@ -5,6 +5,7 @@ import { ErrorBanner } from './ErrorBanner';
 import { FolderBrowser } from './FolderBrowser';
 import { PresenceBar } from '../team/PresenceBar';
 import { Icon, Mark } from '../ui/Icon';
+import { Dialog } from '../ui/Dialog';
 
 const TeamPage = lazy(() => import('../team/TeamPage').then((m) => ({ default: m.TeamPage })));
 
@@ -18,8 +19,9 @@ const opened = (t: number | null) => {
 export function StartScreen() {
   const all = useApp((s) => s.projects);
   const status = useApp((s) => s.status);
-  const { openProject, removeProject } = useApp.getState();
+  const { openProject } = useApp.getState();
   const [teamOpen, setTeamOpen] = useState(false);
+  const [removing, setRemoving] = useState<{ id: string; name: string } | null>(null);
   const back = useRef(false);
   const projects = [...all].sort((a, b) => (b.lastOpenedAt ?? b.addedAt) - (a.lastOpenedAt ?? a.addedAt));
   const first = projects.length === 0;
@@ -67,7 +69,7 @@ export function StartScreen() {
                       <span className="meta">{opened(p.lastOpenedAt)}</span>
                       <span className="path-end mono meta"><bdi>{p.root}</bdi></span>
                     </button>
-                    <button className="btn ghost small icon-only" aria-label={`Remove ${p.name} from this list`} title="Remove from this list (the files stay where they are)" onClick={() => removeProject(p.id)}>
+                    <button className="btn ghost small icon-only" aria-label={`Remove ${p.name} from this list`} title="Remove from this list (the files stay where they are)" onClick={() => setRemoving({ id: p.id, name: p.name })}>
                       <Icon name="close" size={14} />
                     </button>
                   </li>
@@ -78,7 +80,42 @@ export function StartScreen() {
           </div>
         )}
       </main>
+      {removing && <RemoveProject project={removing} onClose={() => setRemoving(null)} />}
     </div>
+  );
+}
+
+const list = (names: string[]) => (names.length <= 3 ? names.join(names.length === 2 ? ' and ' : ', ').replace(/, ([^,]*)$/, ' and $1') : `${names.slice(0, 3).join(', ')} and ${names.length - 3} more`);
+
+/** Removing a project stops every agent in it, for everyone: ask first, and name what stops. */
+function RemoveProject({ project, onClose }: { project: { id: string; name: string }; onClose: () => void }) {
+  const [what, setWhat] = useState<MethodResult<'projects.removal'> | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  useEffect(() => {
+    connection.request('projects.removal', { id: project.id }).then(setWhat, (e) => setFailed(message(e)));
+  }, [project.id]);
+  const n = what?.awake.length ?? 0;
+  return (
+    <Dialog title={`Remove ${project.name} from CIC?`} alert onClose={onClose}>
+      {failed ? <p>{failed}</p> : !what ? <p className="muted">Looking at what would stop…</p> : (
+        <>
+          {n > 0
+            ? <p><b>This stops {n === 1 ? 'the agent' : `all ${n} agents`} at work in it, for everyone: {list(what.awake)}.</b> What they were doing is cut off.</p>
+            : <p>No agent is awake in it.</p>}
+          {what.people.length > 0 && <p>{list(what.people)} {what.people.length === 1 ? 'is' : 'are'} in it right now and will lose it too.</p>}
+          <p>
+            {what.openTasks > 0 ? `Its ${what.openTasks} open task${what.openTasks === 1 ? '' : 's'}, and everything` : 'Everything'} CIC knows of it (tasks, handoffs, reviews) goes with it.
+            {' '}The files stay where they are, and you can open the folder again later.
+          </p>
+        </>
+      )}
+      <div className="dialog-foot">
+        <button className="btn" data-autofocus onClick={onClose}>Keep it</button>
+        <button className="btn danger" disabled={!what} onClick={() => { onClose(); void useApp.getState().removeProject(project.id); }}>
+          {n > 0 ? `Stop ${n === 1 ? 'the agent' : `${n} agents`} and remove` : 'Remove'}
+        </button>
+      </div>
+    </Dialog>
   );
 }
 

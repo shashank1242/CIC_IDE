@@ -34,6 +34,18 @@ export const Methods = {
     params: z.object({ id: z.string().min(1) }).strict(),
     result: z.object({ removed: z.boolean() }),
   },
+  /** What removing a project would stop or take with it, for everyone: to ask before doing it. */
+  'projects.removal': {
+    params: z.object({ id: z.string().min(1) }).strict(),
+    result: z.object({
+      /** Agents awake in it now, by name. */
+      awake: z.array(z.string()),
+      /** Tasks not shipped or cancelled. */
+      openTasks: z.number(),
+      /** Other people in it now. */
+      people: z.array(z.string()),
+    }),
+  },
   'projects.open': {
     params: z.object({ id: z.string().min(1) }).strict(),
     result: Project,
