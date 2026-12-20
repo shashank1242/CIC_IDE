@@ -20,7 +20,17 @@ composer();
 if (asking) setTimeout(question, 60);
 process.stdin.setRawMode(true);
 process.stdin.setEncoding('utf8');
-process.stdin.on('data', (data) => {
+// A long paste arrives in pieces (on macOS, about 1 KB each), and a marker can be cut between two of them:
+// keep an unfinished escape sequence until the rest of it arrives.
+let carry = '';
+process.stdin.on('data', (chunk) => {
+  let data = carry + chunk;
+  carry = '';
+  const esc = data.lastIndexOf('\x1b');
+  if (esc >= 0 && data.length - esc < 6 && !/^\x1b\[(20[01]~|B)/.test(data.slice(esc))) {
+    carry = data.slice(esc);
+    data = data.slice(0, esc);
+  }
   for (const part of data.split(/(\x1b\[200~|\x1b\[201~|\x1b\[B|\r)/)) {
     if (part === '\x1b[200~') pasting = true;
     else if (part === '\x1b[201~') pasting = false;
