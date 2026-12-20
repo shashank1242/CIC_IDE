@@ -228,7 +228,10 @@ describe('the work clock while an agent is stalled', () => {
 
     // A usage limit: stalled for as long as it shows, even past the quiet time, and the clock doesn't move.
     await w.ok('panes.input', { paneId: pane.id, data: '\x1b[200~Limit: Claude usage limit reached. Your limit will reset at 5pm.\x1b[201~\r' });
-    const limit = await until(async () => ((await screen())?.stalled?.why === 'limit' ? (await screen()).stalled : null), 10_000);
+    const limit = await until(async () => ((await screen())?.stalled?.why === 'limit' ? (await screen()).stalled : null)).catch(async () => {
+      const sc = await screen();
+      throw new Error(`no limit seen: ${JSON.stringify({ stalled: sc?.stalled, state: sc?.state, lines: sc?.lines.map((l: any) => l.map((r: any) => r[0]).join('')) })}`);
+    });
     const stopped = await until(async () => { const t = await now(); return t.workingSince === null ? t : null; });
     await sleep(1500);
     expect((await screen()).stalled).toEqual(limit);
@@ -238,6 +241,10 @@ describe('the work clock while an agent is stalled', () => {
     await until(async () => (await screen())?.stalled === null && (await now()).workingSince !== null);
     await w.ok('panes.close', { paneId: pane.id });
   }, 60_000);
+  afterEach(async () => {
+    for (const p of await w.ok('panes.list', { projectId: w.projectId })) if (p.status === 'running') await w.ok('panes.close', { paneId: p.id });
+    await until(async () => (await w.ok('panes.list', { projectId: w.projectId })).every((p: any) => p.status === 'exited'));
+  });
 
   it('says, before a project is removed, which agents it stops and who else is in it', async () => {
     const shell = await w.ok('panes.create', { projectId: w.projectId, agent: 'shell', title: 'Builder' });
