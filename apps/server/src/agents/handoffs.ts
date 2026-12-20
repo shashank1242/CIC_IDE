@@ -136,6 +136,24 @@ export class Handoffs {
 
   private inserted = 0;
 
+  /**
+   * Its agents are being stopped (trust withdrawn): what is on its way now arrives nowhere. Say so at once, rather than
+   * once the agent it was waking for fails to start, which can take a while.
+   */
+  stopping(projectId: string): void {
+    const sending = (this.d.db.prepare("SELECT * FROM handoffs WHERE project_id = ? AND state = 'sending'").all(projectId) as unknown as Row[]).map(toHandoff);
+    for (const h of sending) {
+      if (h.kind === 'result') {
+        this.set(h.id, { state: 'queued', reason: 'asleep' });
+        continue;
+      }
+      // Its agent never saw this work, so it is nobody's: otherwise it could not be sent again.
+      const task = h.taskId ? this.d.agents.task(h.taskId) : null;
+      if (task?.status === 'working') this.taskChanged(this.d.agents.updateTask(task.id, { status: 'queued', paneId: null }));
+      this.set(h.id, { state: 'failed', reason: 'The agents here were stopped before this arrived. Send it again.' });
+    }
+  }
+
   close(): void {
     this.closed = true;
     clearInterval(this.again);

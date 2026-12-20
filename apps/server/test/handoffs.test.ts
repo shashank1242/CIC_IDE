@@ -423,7 +423,8 @@ describe('handing work between parts', () => {
     await reaches(h.id, 'delivered');
     // Delivered means typed into its terminal: the agent writes it down a moment later.
     const letter = await told('Tidy up');
-    const brief = letter.slice(letter.indexOf('Where web/page.py stands'), letter.indexOf('Use the cic tools'));
+    // (Up to the blank line before what comes next.)
+    const brief = letter.slice(letter.indexOf('Where web/page.py stands'), letter.indexOf('Use the cic tools')).trimEnd();
     expect(brief.length).toBeLessThanOrEqual(2000);
     expect(brief).toContain('- More: cic_overview has all of it.');
     // What it can't learn from its task stays; what matters least goes first.

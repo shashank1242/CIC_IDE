@@ -223,6 +223,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
       onAgentsChanged: (id) => void handoffs.pump(id),
       stopAgents: (id) => {
         history.forget(id);
+        handoffs.stopping(id);
         for (const pane of agents.listPanes(id)) panes.close(pane.id);
       },
       whatStops: (id, userId) => ({
