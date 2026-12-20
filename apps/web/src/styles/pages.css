@@ -190,6 +190,7 @@ button.stop:hover > i, li[data-drop] .stop > i { border-color: var(--text); back
 .thread .link:hover { color: var(--text); text-decoration-color: currentColor; }
 .thread .hint { margin-top: 12px; }
 .strands { list-style: none; padding: 0; margin-top: 16px; }
+.strands > li, .task-card, .log-list > li { animation: appear var(--base) var(--ease); } /* new items fade in where they land */
 .strands > li { position: relative; display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; column-gap: 12px; padding-bottom: 14px; }
 .strands > li::before { content: ''; position: absolute; left: 3.5px; top: 17px; bottom: -1px; width: 1px; background: var(--line-2); }
 .strands > li:last-child::before { display: none; }
