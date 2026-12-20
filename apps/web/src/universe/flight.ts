@@ -1,10 +1,10 @@
-import { calm } from '../lib/motion';
+import { DURATION, EASE, calm } from '../lib/motion';
 import type { Rect } from './layout';
 
-/** Arriving and settling; travelling from one place to another. The same two curves everywhere. */
-export const SETTLE = 'cubic-bezier(.22,1,.36,1)';
+/** Arriving and settling: the one curve (lib/motion). A handoff in flight travels on its own, slower one. */
+export const SETTLE = EASE;
 export const TRAVEL = 'cubic-bezier(.65,0,.35,1)';
-export const TRAVEL_MS = 460;
+export const TRAVEL_MS = DURATION.move;
 
 export interface Seen {
   rect: Rect;
@@ -48,7 +48,8 @@ export function travel(stage: HTMLElement, ghosts: HTMLElement, before: Map<stri
     } else {
       // Going deeper, what is inside comes out of the middle; going back, the surroundings close in again.
       el.animate([{ opacity: 0, transform: `${outward(rect, deeper ? -90 : 130)} scale(${deeper ? 0.82 : 1.04})` }, { opacity: 1, transform: 'none' }], {
-        duration: TRAVEL_MS, delay: 70 + i++ * 22, easing: SETTLE, fill: 'backwards',
+        // Together they still end within the move: what arrives is never what holds anyone up.
+        duration: DURATION.base, delay: Math.min(i++ * 10, TRAVEL_MS - DURATION.base), easing: SETTLE, fill: 'backwards',
       });
     }
   }
@@ -62,7 +63,7 @@ export function travel(stage: HTMLElement, ghosts: HTMLElement, before: Map<stri
     Object.assign(ghost.style, { position: 'absolute', left: `${rect.x}px`, top: `${rect.y}px`, width: `${rect.w}px`, height: `${rect.h}px`, transform: 'none' });
     ghosts.append(ghost);
     ghost
-      .animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: `${outward(rect, deeper ? 130 : -90)} scale(${deeper ? 1.04 : 0.82})` }], { duration: TRAVEL_MS * 0.6, easing: 'ease-out', fill: 'forwards' })
+      .animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: `${outward(rect, deeper ? 130 : -90)} scale(${deeper ? 1.04 : 0.82})` }], { duration: DURATION.base, easing: SETTLE, fill: 'forwards' })
       .finished.finally(() => ghost.remove());
   }
 }
@@ -107,7 +108,7 @@ export function fly(layer: HTMLElement, path: string, title: string): Promise<vo
     { duration: FLIGHT_MS, easing: TRAVEL, fill: 'forwards' },
   );
   const done = () => {
-    svg.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 160, fill: 'forwards' }).finished.finally(() => svg.remove());
+    svg.animate([{ opacity: 1 }, { opacity: 0 }], { duration: DURATION.base, fill: 'forwards' }).finished.finally(() => svg.remove());
     slip.remove();
   };
   return ride.finished.then(done, done);
@@ -116,5 +117,5 @@ export function fly(layer: HTMLElement, path: string, title: string): Promise<vo
 /** The receiving terminal takes it in. */
 export function receive(el: HTMLElement | undefined): void {
   if (!el || calm()) return;
-  el.animate([{ outline: '2px solid var(--accent)', outlineOffset: '0px' }, { outline: '2px solid transparent', outlineOffset: '7px' }], { duration: 620, easing: SETTLE });
+  el.animate([{ outline: '2px solid var(--accent)', outlineOffset: '0px' }, { outline: '2px solid transparent', outlineOffset: '7px' }], { duration: DURATION.move, easing: SETTLE });
 }

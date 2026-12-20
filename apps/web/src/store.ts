@@ -3,6 +3,7 @@ import { Topics, type IndexStatus, type Project } from '@cic/protocol';
 import { Connection, daemonSocketUrl, type ConnectionStatus } from './lib/connection';
 import { hasSession } from './lib/session';
 import { placeHash, readPlace, type Page } from './lib/place';
+import { settle, swap } from './lib/motion';
 
 export type { Page };
 
@@ -91,7 +92,9 @@ export const useApp = create<AppState>((set, get) => ({
   clone: null,
   look: readLook(),
   setLook: (look) => {
-    set({ look });
+    settle();
+    if (look === get().look) return;
+    swap(() => set({ look }));
     try {
       localStorage.setItem(LOOK_KEY, look);
     } catch {
@@ -100,11 +103,20 @@ export const useApp = create<AppState>((set, get) => ({
   },
   part: '',
   list: false,
-  setList: (list) => set({ list }),
+  setList: (list) => {
+    settle();
+    if (list !== get().list) swap(() => set({ list }));
+  },
   goTo: (part, settled = false) => {
+    settle();
     if (part === get().part && get().page === 'universe') return get().setList(false);
-    set({ part, page: 'universe', list: false });
-    write(settled ? 'replace' : 'push');
+    // From another page or the list, the view changes as a whole; between terminals, they travel (see flight.ts).
+    const go = () => {
+      set({ part, page: 'universe', list: false });
+      write(settled ? 'replace' : 'push');
+    };
+    if (get().page !== 'universe' || get().list) swap(go);
+    else go();
   },
   showSnippet: (snippetId) => {
     const projectId = get().currentProjectId;
@@ -116,9 +128,12 @@ export const useApp = create<AppState>((set, get) => ({
   },
   setAuth: (auth) => set({ auth }),
   setPage: (page) => {
+    settle();
     if (page === get().page) return;
-    set({ page });
-    write('push');
+    swap(() => {
+      set({ page });
+      write('push');
+    });
   },
   setError: (error) => set({ error }),
   async openProject(id, page = 'universe') {
@@ -192,6 +207,7 @@ export const useApp = create<AppState>((set, get) => ({
 
 /** Show what the address says (a refresh, a link, or the browser's Back and Forward). */
 function goToAddress() {
+  settle();
   const at = readPlace(location.hash);
   const { currentProjectId, projects, openProject } = useApp.getState();
   if (!at.projectId) return useApp.setState({ currentProjectId: null, part: '' });
@@ -199,7 +215,10 @@ function goToAddress() {
     if (projects.some((p) => p.id === at.projectId)) void openProject(at.projectId, at.page);
     return;
   }
-  useApp.setState({ page: at.page, list: false, ...(at.page === 'universe' ? { part: at.part } : {}) });
+  const show = () => useApp.setState({ page: at.page, list: false, ...(at.page === 'universe' ? { part: at.part } : {}) });
+  const { page, list } = useApp.getState();
+  if (page !== at.page || list) swap(show);
+  else show();
   if (at.snippetId) useApp.getState().showSnippet(at.snippetId);
 }
 

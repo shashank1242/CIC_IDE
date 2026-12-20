@@ -6,7 +6,7 @@ import { useAgents } from '../agents/store';
 import { useTeam } from '../team/store';
 import { focusOn } from '../lib/focus';
 import { shortcut } from '../lib/keys';
-import { setMotion, useMotion } from '../lib/motion';
+import { setMotion, settle, useMotion } from '../lib/motion';
 import { Guard } from '../ui/Guard';
 import { Icon } from '../ui/Icon';
 import { Center } from './Center';
@@ -119,19 +119,21 @@ export function Universe({ project, onList }: { project: Project; onList(): void
   // ---------------------------------------------------------------- moving between levels
 
   const hereId = level?.part.id;
-  const shown = useRef<{ part: string; depth: number; asCode: boolean } | null>(null);
+  // The terminals travel when you go somewhere, or fill the screen (Z). Terminals and Code cross-fade instead (store.setLook).
+  const shown = useRef<{ part: string; depth: number; asCode: boolean; full: boolean } | null>(null);
   const leaving = useRef<Map<string, Seen> | null>(null);
+  const moved = (w: typeof shown.current) => w !== null && hereId !== undefined && (w.part !== hereId || (!asCode && w.full !== full)) && w.asCode === asCode;
   // Read what is on screen while it is still there: after this render the old terminals are gone.
-  if (stage.current && shown.current && hereId !== undefined && (shown.current.part !== hereId || shown.current.asCode !== asCode)) leaving.current = survey(stage.current);
+  if (stage.current && moved(shown.current)) leaving.current = survey(stage.current);
   useLayoutEffect(() => {
     if (hereId === undefined) return;
     const depth = level!.trail.length;
     const was = shown.current;
-    shown.current = { part: hereId, depth, asCode };
-    if (stage.current && ghosts.current && was && (was.part !== hereId || was.asCode !== asCode) && leaving.current && plan) travel(stage.current, ghosts.current, leaving.current, depth >= was.depth);
+    shown.current = { part: hereId, depth, asCode, full };
+    if (stage.current && ghosts.current && moved(was) && leaving.current && plan) travel(stage.current, ghosts.current, leaving.current, was!.part !== hereId ? depth >= was!.depth : full);
     leaving.current = null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hereId, asCode]);
+  }, [hereId, asCode, full]);
 
   // You are where you went: the keyboard and a screen reader go along. Only the steps to the neighbours keep
   // focus, so that you can press on; and opening the page leaves it at the top.
@@ -267,6 +269,8 @@ export function Universe({ project, onList }: { project: Project; onList(): void
   keyState.current = { up, asking, nextAsking, level, siblings, go, trusted: project.trusted, look, setLook, asCode, picked };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // A view still on its way in counts as there: the key acts on what it will see.
+      if (!typing(e.target)) settle();
       const { up, asking, nextAsking, level, siblings, go, trusted, look, setLook, asCode, picked } = keyState.current;
       const full = fullNow.current;
       // Out of the terminal (or the code) and back, with a key no program in it uses.

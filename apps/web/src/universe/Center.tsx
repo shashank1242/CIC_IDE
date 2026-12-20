@@ -13,7 +13,7 @@ import { useTeam } from '../team/store';
 import { TrustButton } from '../components/Trust';
 import { Knot, gistOf } from './CardWords';
 import { KIND_ICON, Picture, StateMark, count, waitingWord } from './PartCard';
-import { TRAVEL_MS } from './flight';
+import { ms } from '../lib/motion';
 import type { AgentState } from './level';
 
 interface Props {
@@ -69,7 +69,7 @@ export function Center({ project, level, sessions, session, state, screen, arriv
   // The real terminal is put in place once the move is over: laying it out on the way would stutter.
   const [settled, setSettled] = useState(false);
   useEffect(() => {
-    const t = setTimeout(() => setSettled(true), TRAVEL_MS);
+    const t = setTimeout(() => setSettled(true), ms('move'));
     return () => clearTimeout(t);
   }, []);
 
