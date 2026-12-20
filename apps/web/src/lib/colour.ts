@@ -1,5 +1,6 @@
+import { THEME } from '../styles/theme';
 /** The lightest surface small terminal pictures are drawn on (--panel). */
-const GROUND = '#161616';
+const GROUND = THEME.panel;
 
 const channels = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 function luminance(rgb: number[]): number {

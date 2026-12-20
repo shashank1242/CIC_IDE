@@ -1,4 +1,4 @@
-import { memo, type ReactNode } from 'react';
+import { memo } from 'react';
 import { ago, standWord, type About, type Handoff, type Pane, type PaneScreen, type Part, type Strand } from '@cic/protocol';
 import { Fit } from '../ui/Fit';
 import { CardTip } from './CardWords';
@@ -29,12 +29,20 @@ export function Picture({ lines }: { lines: PaneScreen['lines'] }) {
   );
 }
 
-/** What a sleeping terminal shows: a listing of what it would look after. */
-export function Listing({ part }: { part: Part }) {
-  if (part.kind === 'snippet') return <pre className="picture code-peek" aria-hidden="true">{part.code}</pre>;
+/** What a pane connects to among the parts beside it: what it uses, and what uses it. */
+export interface Ties {
+  uses: string[];
+  usedBy: string[];
+}
+
+/** "uses protocol, indexer" and "used by web", on a card. Blue: structure. */
+export function TiesLine({ ties }: { ties: Ties }) {
+  if (!ties.uses.length && !ties.usedBy.length) return <p className="ties none">Not tied to the other parts here</p>;
+  const names = (xs: string[]) => `${xs.slice(0, 3).join(', ')}${xs.length > 3 ? ` +${xs.length - 3}` : ''}`;
   return (
-    <div className="listing" aria-hidden="true">
-      {part.inside.map((n, i) => <span key={`${n}${i}`} className={n.endsWith('/') ? 'dir' : undefined}>{n}</span>)}
+    <div className="ties">
+      {ties.uses.length > 0 && <p><span className="tie-word">uses</span><span className="clip">{names(ties.uses)}</span></p>}
+      {ties.usedBy.length > 0 && <p><span className="tie-word">used by</span><span className="clip">{names(ties.usedBy)}</span></p>}
     </div>
   );
 }
@@ -76,8 +84,8 @@ interface Props {
   links: string[];
   onOpen(): void;
   onGrab(e: React.PointerEvent): void;
-  /** Its code, seen from far away, for while it sleeps. */
-  code?: ReactNode;
+  /** The parts beside it that it uses, and that use it. */
+  ties: Ties;
   about: About | undefined;
   /** Where the work here stands, if there is any to tell of. */
   tip: { strand: Strand; more: number; by?: string } | null;
@@ -88,8 +96,8 @@ interface Props {
 }
 
 /** One terminal around the one you are at. */
-export const PartCard = memo(function PartCard({ part, state, screen, inside, changed, problems, people, arriving, links, onOpen, onGrab, code, about, tip, news, now, used }: Props) {
-  const lines = screen && state !== 'asleep' ? gist(screen, 8) : [];
+export const PartCard = memo(function PartCard({ part, state, screen, inside, changed, problems, people, arriving, links, onOpen, onGrab, ties, about, tip, news, now, used }: Props) {
+  const lines = screen && state !== 'asleep' ? gist(screen, 3) : [];
   const asking = inside.filter((x) => x.state === 'asking').length;
   const awake = inside.filter((x) => x.state !== 'asleep').length;
   const notes = [
@@ -116,12 +124,10 @@ export const PartCard = memo(function PartCard({ part, state, screen, inside, ch
           {at !== undefined && <span className={`age ${news ? 'news' : ''}`}>{news && <b>new</b>} {ago(at, now)}</span>}
         </header>
         <div className="node-body">
-          {/* First whether it needs you, then what it is for (a snippet's code says that itself), then the code. */}
+          {/* What it is, what it connects, then how the work there stands. Never its code. */}
+          <Fit className="what roomy" text={purpose(part, about, used)} />
+          <TiesLine ties={ties} />
           {tip && (asking === 0 || !said.length) ? <CardTip strand={tip.strand} more={tip.more} word={word} news={news} by={tip.by} /> : said.length > 0 && <p className={`tip-word ${said[0]!.tone}`}>{said[0]!.text}</p>}
-          {part.kind !== 'snippet' ? <Fit className={`what ${tip || said.length ? '' : 'roomy'}`} text={about ? wordsOf(part, about) : ''} />
-            : about?.words && <Fit className="what" text={about.words} />}
-          {used !== undefined && used > 0 && <p className="meta used">Used in {used} {used === 1 ? 'other file' : 'other files'}</p>}
-          {code ?? <Listing part={part} />}
         </div>
         <button className="port" tabIndex={-1} aria-hidden="true" title="Drag onto another terminal to hand something over" onPointerDown={onGrab} />
       </>
@@ -135,7 +141,11 @@ export const PartCard = memo(function PartCard({ part, state, screen, inside, ch
         <People people={people} />
         <StateMark state={state} />
       </header>
-      <div className="node-body">{lines.length ? <Picture lines={lines} /> : (code ?? <Listing part={part} />)}</div>
+      <div className="node-body">
+        <Fit className="what" text={purpose(part, about, used)} />
+        <TiesLine ties={ties} />
+        {lines.length > 0 && <Picture lines={lines} />}
+      </div>
       <footer>
         {notes.length ? notes.slice(0, 2).map((n) => <span key={n.text} className={n.tone}>{n.text}</span>) : <span>{sizeOf(part)}</span>}
         <button className="port" tabIndex={-1} aria-hidden="true" title="Drag onto another terminal to hand something over" onPointerDown={onGrab} />
@@ -158,4 +168,12 @@ export function stalledWord(s: NonNullable<PaneScreen['stalled']>, now: number):
   if (s.why === 'limit') return 'waiting out a usage limit';
   const min = Math.max(1, Math.round((now - s.since) / 60_000));
   return `quiet ${min < 60 ? `${min} min` : `${Math.round(min / 60)} h`}, task not done`;
+}
+
+/** What a part is for, in a line: its own words, else what it holds, else what it is. */
+export function purpose(part: Part, about: About | undefined, used?: number): string {
+  const w = wordsOf(part, about);
+  if (w) return w;
+  if (part.kind === 'snippet') return `A ${part.snippet?.kind ?? 'piece'} of ${count(part.lines, 'line')}${used ? `, used in ${count(used, 'other file')}` : ''}`;
+  return sizeOf(part);
 }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Handoff, Part, PartLevel, Project } from '@cic/protocol';
-import { isOpen, partFile, partHolds } from '@cic/protocol';
+import { cut, isOpen, partFile, partHolds } from '@cic/protocol';
 import { useApp } from '../store';
 import { useAgents } from '../agents/store';
 import { useTeam } from '../team/store';
@@ -11,9 +11,8 @@ import { Guard } from '../ui/Guard';
 import { Icon } from '../ui/Icon';
 import { Center } from './Center';
 import { HandoffDialog, HandoffLog, partName } from './HandoffDialog';
-import { CodeLegend, CodeMap, CodeThumb, type Lit, type Picked } from './CodeMap';
-import { People, PartCard, StateMark, type Folk } from './PartCard';
-import { usePicture, useProofs, useWork } from './picture';
+import { People, PartCard, sizeOf, type Folk } from './PartCard';
+import { useProofs, useWork } from './picture';
 import { reaching, tipOf, useAbout, useEdited, useStrands, within } from './strands';
 import { isNews, useVisit, watchVisit } from '../lib/away';
 import { useNow } from '../lib/clock';
@@ -22,9 +21,15 @@ import { Trail } from './Trail';
 import { fly, receive, survey, travel, type Seen } from './flight';
 import { PENDING, STATE_WORD, linkedTo, loadLevel, mainSession, sessionsHere, standsFor, stateOf, surroundings, useLevel, useNeedsYou } from './level';
 import { arrange, cable, neighbour, route, type Direction, type Rect } from './layout';
+import { arrow, mapPlan, relations, tidy, tiers, type MapPlan } from './architecture';
+import { tourOf } from './tour';
+import { cast, headline, tell } from './story';
+import { useProcesses } from './subtrees';
+import { Story, Tour } from './Narrator';
 
 const placeName = (id: string) => (id === '' ? 'the Origin' : partName(id, ''));
 const FULL_KEY = 'cic.universe.full';
+const TOURED_KEY = (id: string) => `cic.toured.${id}`;
 const typing = (t: EventTarget | null) => t instanceof HTMLElement && t.closest('input, textarea, select, .monaco-editor, .xterm, dialog, .menu, .branch-pop') !== null;
 /** When a field goes away while someone types in it (its agent started, or stopped), the next letters were still meant for it. */
 const STILL_TYPING_MS = 1000;
@@ -70,11 +75,6 @@ export function Universe({ project, onList }: { project: Project; onList(): void
       /* private mode: not remembered */
     }
   }, []);
-  // The code itself: small in sleeping terminals, and in place of the terminals on request.
-  const look = useApp((s) => s.look);
-  const setLook = useApp((s) => s.setLook);
-  const asCode = look === 'code' && level !== null && level.part.kind !== 'snippet';
-  const picture = usePicture(project.id, level && level.part.kind !== 'snippet' ? level.part.id : null);
   const proofs = useProofs(project.id);
   const work = useWork(proofs);
   // What became of the work here, what the parts are for, and which of it is news to this person.
@@ -82,14 +82,11 @@ export function Universe({ project, onList }: { project: Project; onList(): void
   const about = useAbout(project.id, level?.part.id ?? null);
   // A file's snippets are told apart by their code in each agent's copy.
   const edited = useEdited(project.id, level && (level.part.kind === 'file' || level.part.kind === 'snippet') ? partFile(level.part.id) : null, proofs);
+  const origin = useLevel(project.id, '').level;
+  const processes = useProcesses(project.id, origin);
   const visit = useVisit(project.id);
   const now = useNow();
   useEffect(() => watchVisit(project.id), [project.id]);
-  const [picked, setPicked] = useState<Picked | null>(null);
-  useEffect(() => setPicked(null), [level?.part.id, look]);
-  // The lines that what you point at in the words is about.
-  const [lit, setLit] = useState<Lit[] | null>(null);
-  useEffect(() => setLit(null), [level?.part.id]);
   const [handing, setHanding] = useState<{ from: string; to: string | null } | null>(null);
   const [log, setLog] = useState(false);
   const [hover, setHover] = useState<string | null>(null);
@@ -114,26 +111,59 @@ export function Universe({ project, onList }: { project: Project; onList(): void
   }, [level, wanted, above, goTo, project.id]);
 
   const children = useMemo(() => (full ? [] : (level?.children ?? [])), [level, full]);
-  const plan = useMemo(() => arrange(children.length, size.w, size.h), [children.length, size]);
+  // The parts as a map: who uses whom, in rows by what they stand on.
+  const all = useMemo(() => (level ? relations(level) : []), [level]);
+  const rows = useMemo(() => tiers(children, all), [children, all]);
+  const rel = useMemo(() => tidy(all, rows), [all, rows]);
+  const plan = useMemo<MapPlan | null>(() => {
+    if (children.length) return mapPlan(children, rows, size.w, size.h);
+    const a = arrange(0, size.w, size.h);
+    return a && { ...a, map: { x: 0, y: 0, w: 0, h: 0 }, outside: { x: 0, y: 0, w: 0, h: 0 }, rowOf: [] };
+  }, [children, rows, size]);
+
+  // ---------------------------------------------------------------- the tour, and processes told as stories
+
+  const [touring, setTouring] = useState<number | null>(null);
+  const [telling, setTelling] = useState<{ id: string; at: number; playing: boolean } | null>(null);
+  const endTour = useCallback(() => {
+    setTouring(null);
+    try {
+      localStorage.setItem(TOURED_KEY(project.id), '1');
+    } catch {
+      /* private mode: the tour comes again next time */
+    }
+  }, [project.id]);
+  // The first time someone opens a project, CIC shows them around it first.
+  useEffect(() => {
+    if (!level || level.part.id !== '' || !plan || !children.length) return;
+    let seen = false;
+    try {
+      seen = localStorage.getItem(TOURED_KEY(project.id)) === '1';
+    } catch {
+      /* private mode */
+    }
+    if (!seen) setTouring((t) => t ?? 0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [level?.part.id, project.id, Boolean(plan), children.length]);
 
   // ---------------------------------------------------------------- moving between levels
 
   const hereId = level?.part.id;
   // The terminals travel when you go somewhere, or fill the screen (Z). Terminals and Code cross-fade instead (store.setLook).
-  const shown = useRef<{ part: string; depth: number; asCode: boolean; full: boolean } | null>(null);
+  const shown = useRef<{ part: string; depth: number; full: boolean } | null>(null);
   const leaving = useRef<Map<string, Seen> | null>(null);
-  const moved = (w: typeof shown.current) => w !== null && hereId !== undefined && (w.part !== hereId || (!asCode && w.full !== full)) && w.asCode === asCode;
+  const moved = (w: typeof shown.current) => w !== null && hereId !== undefined && (w.part !== hereId || w.full !== full);
   // Read what is on screen while it is still there: after this render the old terminals are gone.
   if (stage.current && moved(shown.current)) leaving.current = survey(stage.current);
   useLayoutEffect(() => {
     if (hereId === undefined) return;
     const depth = level!.trail.length;
     const was = shown.current;
-    shown.current = { part: hereId, depth, asCode, full };
+    shown.current = { part: hereId, depth, full };
     if (stage.current && ghosts.current && moved(was) && leaving.current && plan) travel(stage.current, ghosts.current, leaving.current, was!.part !== hereId ? depth >= was!.depth : full);
     leaving.current = null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hereId, asCode, full]);
+  }, [hereId, full]);
 
   // You are where you went: the keyboard and a screen reader go along. Only the steps to the neighbours keep
   // focus, so that you can press on; and opening the page leaves it at the top.
@@ -263,15 +293,17 @@ export function Universe({ project, onList }: { project: Project; onList(): void
   }, [asking, activePane]);
 
   const typed = useRef<{ into: Element; at: number } | null>(null);
+  const stopsRef = useRef(0);
+  const linesRef = useRef(0);
   // The keys read everything through this, filled in on every render: the listener below stays the same, so
   // there is no moment between a change and React putting in a new listener in which a key sees the old state.
-  const keyState = useRef({ up, asking, nextAsking, level, siblings, go, trusted: project.trusted, look, setLook, asCode, picked });
-  keyState.current = { up, asking, nextAsking, level, siblings, go, trusted: project.trusted, look, setLook, asCode, picked };
+  const keyState = useRef({ up, asking, nextAsking, level, siblings, go, trusted: project.trusted, touring, telling, stops: 0, lines: 0, endTour });
+  keyState.current = { up, asking, nextAsking, level, siblings, go, trusted: project.trusted, touring, telling, stops: stopsRef.current, lines: linesRef.current, endTour };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // A view still on its way in counts as there: the key acts on what it will see.
       if (!typing(e.target)) settle();
-      const { up, asking, nextAsking, level, siblings, go, trusted, look, setLook, asCode, picked } = keyState.current;
+      const { up, asking, nextAsking, level, siblings, go, trusted, touring, telling, stops, lines, endTour } = keyState.current;
       const full = fullNow.current;
       // Out of the terminal (or the code) and back, with a key no program in it uses.
       if (e.ctrlKey && e.code === 'Backquote') {
@@ -294,6 +326,22 @@ export function Universe({ project, onList }: { project: Project; onList(): void
         typed.current.at = Date.now();
         return;
       }
+      // In the tour or a story, the arrows step through it and Esc ends it.
+      if (touring !== null || telling) {
+        const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
+        if (step && !(e.target as HTMLElement).closest('.narr-stops')) {
+          e.preventDefault();
+          if (touring !== null) setTouring(Math.max(0, Math.min(stops - 1, touring + step)));
+          else setTelling({ ...telling!, at: Math.max(0, Math.min(lines - 1, telling!.at + step)), playing: false });
+          return;
+        }
+        if (pressed === 'Escape') {
+          e.preventDefault();
+          if (touring !== null) endTour();
+          else setTelling(null);
+          return;
+        }
+      }
       const arrow = ({ ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' } as Record<string, Direction>)[e.key];
       const root = stage.current;
       if (arrow && root && !(e.target as HTMLElement).closest('[role=tablist]')) {
@@ -310,13 +358,13 @@ export function Universe({ project, onList }: { project: Project; onList(): void
         return;
       }
       const key = pressed;
-      if (key === 'Escape') picked ? setPicked(null) : full && !asCode ? setFull(false) : up();
+      if (key === 'Escape') full ? setFull(false) : up();
       else if (key === 'Enter' && document.activeElement === root?.querySelector('[data-center]')) {
         // Still held down from opening this terminal: that was one press, not two.
         if (!e.repeat) keyboardOf(root)?.focus();
       }
-      else if (key === 'm') setLook(look === 'code' ? 'terminals' : 'code');
-      else if (key === 'z' && !asCode) setFull(!full);
+      else if (key === 't' && level && level.children.length) (setTelling(null), setTouring(0));
+      else if (key === 'z') setFull(!full);
       else if (key === 'n' && asking.length) nextAsking();
       else if (key === 'h' && level && trusted) {
         // With a terminal around it chosen, that is the one to hand to: what dragging does, with two keys.
@@ -340,11 +388,11 @@ export function Universe({ project, onList }: { project: Project; onList(): void
   const session = sessions.find((p) => p.id === activePane) ?? mainSession(sessions.filter((p) => p.part === hereId)) ?? mainSession(sessions.filter((p) => p.status !== 'running'));
   // Teammates see which terminal you have in front of you, and leaving one lets go of its keyboard.
   useEffect(() => {
-    const inView = asCode ? null : (session?.id ?? null);
+    const inView = session?.id ?? null;
     // On the way somewhere else: the one asked for there is not on this level yet.
     // Somewhere without a terminal, too: whatever terminal was in front of you before is not any more.
-    if (level && level.part.id === wanted && inView !== activePane && (inView || asCode || loaded)) useAgents.setState({ activePane: inView });
-  }, [level, wanted, session, activePane, asCode, loaded]);
+    if (level && level.part.id === wanted && inView !== activePane && (inView || loaded)) useAgents.setState({ activePane: inView });
+  }, [level, wanted, session, activePane, loaded]);
 
   const findings = useMemo(() => reports.flatMap((r) => r.findings.filter((f) => f.file && (f.severity === 'blocker' || f.severity === 'major')).map((f) => f.file!)), [reports]);
   const pending = handoffs.filter((h) => PENDING.includes(h.state));
@@ -379,13 +427,89 @@ export function Universe({ project, onList }: { project: Project; onList(): void
     onTrail.set(stop, [...(onTrail.get(stop) ?? []), f]);
   }
 
-  /** On the picture, who is at work in an area stands next to its name. */
-  const beside = (c: Part) => {
-    const f = facts(c);
-    const awake = [...(f.state === 'asleep' ? [] : [f.state]), ...f.inside.map((x) => x.state).filter((s) => s !== 'asleep')];
-    const state = awake.includes('asking') ? 'asking' : awake.includes('working') ? 'working' : awake[0];
-    return <><People people={f.people} />{state && <StateMark state={state} />}</>;
-  };
+  // ---------------------------------------------------------------- the tour and the story, as what to light
+
+  const labelOf = (id: string) => (id === '' ? 'Origin' : id === 'outside' ? 'outside the project' : (level && standsFor(level, id)?.id === id ? standsFor(level, id)!.label : partName(id, '')));
+  const stops = useMemo(() => {
+    if (!level) return [];
+    const awake = children.flatMap((c) => {
+      const within = panes.filter((p) => partHolds(c, p.part) && p.status === 'running');
+      const states = within.map((p) => stateOf(p, screens[p.id], notices[p.id]));
+      const s = states.includes('asking') ? 'asking' : states.find((x) => x !== 'asleep');
+      return s ? [{ part: c.id, state: s as Exclude<typeof s, 'asleep'> }] : [];
+    });
+    const roots = processes.subtrees.filter((s) => s.parent === null && s.state !== 'done' && s.state !== 'cancelled' && s.state !== 'failed');
+    const onMap = (p: string) => (p === '' ? '' : (standsFor(level, p)?.id ?? p));
+    return tourOf({
+      project: level.part.id === '' ? project.name : level.part.label,
+      says: about?.here.words ? cut(about.here.words, 220) : null,
+      parts: children.map((c) => ({ id: c.id, label: c.label, words: about?.children.find((a) => a.part === c.id)?.words ?? null, inside: c.inside.filter((n) => n !== 'imports').slice(0, 8) })),
+      rel, tiers: rows, awake,
+      processes: roots.map((r) => {
+        const c = cast(r, processes);
+        return { number: r.number, goal: r.goal, in: [...new Set(c.in.map(onMap))], out: [...new Set(c.out.map((o) => onMap(o.part)))] };
+      }),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [level, children, rel, rows, about, processes, panes, screens, project.name]);
+  stopsRef.current = stops.length;
+  const roots = processes.subtrees.filter((s) => s.parent === null);
+  const story = telling ? roots.find((s) => s.id === telling.id) : undefined;
+  const lines = useMemo(() => (story ? tell(story, processes) : []), [story, processes]);
+  linesRef.current = lines.length;
+  // A story tells itself, a line every few seconds, until paused or told to the end.
+  useEffect(() => {
+    if (!telling?.playing) return;
+    if (telling.at >= lines.length - 1) return setTelling({ ...telling, playing: false });
+    const t = setTimeout(() => setTelling((x) => x && { ...x, at: x.at + 1 }), 2600);
+    return () => clearTimeout(t);
+  }, [telling, lines.length]);
+  if (touring !== null && touring >= stops.length && stops.length) setTouring(stops.length - 1);
+
+  /** What is lit on the map now: gold for what it is about, blue for what it names, the rest dimmed. */
+  const light = useMemo(() => {
+    if (!level) return null;
+    const onMap = (p: string) => (p === 'outside' ? 'outside' : (standsFor(level, p)?.id ?? null));
+    if (touring !== null && stops[touring]) {
+      const s = stops[touring]!;
+      return { spot: new Set(s.spot), lit: new Set(s.lit), out: new Map<string, string>(), edges: new Set(s.edges.map(([a, b]) => `${a}\n${b}`)), flow: null as null | { from: string; to: string; kind: string } };
+    }
+    if (story && telling) {
+      const line = lines[telling.at];
+      const c = cast(story, processes);
+      const lit = new Set(c.in.flatMap((p) => onMap(p) ?? []));
+      const out = new Map<string, string>();
+      for (const o of c.out) {
+        const id = onMap(o.part);
+        if (id && !lit.has(id)) out.set(id, o.why);
+      }
+      const spot = new Set([line?.from, line?.to].flatMap((p) => (p == null ? [] : (onMap(p) ?? []))));
+      const flow = line && line.to !== null && line.kind !== 'open' && line.kind !== 'now' ? { from: onMap(line.from) ?? '', to: line.to === 'outside' || line.kind === 'fetch' ? 'outside' : (onMap(line.to) ?? ''), kind: line.kind } : null;
+      return { spot, lit, out, edges: new Set<string>(), flow };
+    }
+    return null;
+  }, [level, touring, stops, story, telling, lines, processes]);
+
+  /** The box of a part on the map (the panel for the part you are at, the bar for the world outside). */
+  const placeOf = useCallback((id: string): Rect | undefined => {
+    if (!plan) return undefined;
+    if (id === 'outside') return plan.outside;
+    if (id === level?.part.id || id === '') return plan.center;
+    const i = children.findIndex((c) => c.id === id);
+    return i < 0 ? undefined : plan.slots[i];
+  }, [plan, children, level?.part.id]);
+
+  // A line of the story that passes something on: it flies from one pane to the other, carrying what was said.
+  const toldAt = useRef<string | null>(null);
+  useEffect(() => {
+    const line = telling && lines[telling.at];
+    const f = light?.flow;
+    if (!line || !f || !flights.current || toldAt.current === line.id) return;
+    toldAt.current = line.id;
+    const a = placeOf(line.kind === 'fetch' ? 'outside' : f.from);
+    const b = placeOf(line.kind === 'fetch' ? f.from : f.to);
+    if (a && b && a !== b) void fly(flights.current, route(a, b), line.quote ?? '');
+  }, [telling, lines, light, placeOf]);
 
   if (!level) {
     return (
@@ -396,24 +520,37 @@ export function Universe({ project, onList }: { project: Project; onList(): void
   }
 
   const here = [...within(level.part, strands), ...reaching(level.part, strands)];
-  const links = new Map<string, number>();
-  for (const [a, b, w] of hover ? level.links : []) {
-    if (a === hover) links.set(b, (links.get(b) ?? 0) + w);
-    if (b === hover) links.set(a, (links.get(a) ?? 0) + w);
-  }
+  // Pointing at a part lights what it connects (when nothing is being told).
+  const pointed = !light && hover ? hover : null;
   const state = stateOf(session, session && screens[session.id], session && notices[session.id]);
   const hereName = level.part.kind === 'origin' ? 'Origin' : level.part.label;
   const style = (r: Rect | undefined): React.CSSProperties => (r ? { left: r.x, top: r.y, width: r.w, height: r.h } : {});
-  const at = (id: string) => plan?.slots[children.findIndex((c) => c.id === id)];
+  const label = (id: string) => children.find((c) => c.id === id)?.label ?? id;
+  const tiesOf = (id: string) => ({ uses: rel.filter((r) => r.from === id).map((r) => label(r.to)), usedBy: rel.filter((r) => r.to === id).map((r) => label(r.from)) });
+  const lastRow = Math.max(-1, ...(plan?.rowOf ?? []));
+  const rowTop = (i: number) => Math.min(...children.flatMap((_, j) => (plan?.rowOf[j] === i ? [plan.slots[j]!.y] : [])));
+  const edgeClass = (a: string, b: string, weak: boolean) => {
+    if (light) return light.edges.has(`${a}\n${b}`) ? 'hot' : light.flow ? 'dim' : (light.lit.has(a) || light.spot.has(a)) && (light.lit.has(b) || light.spot.has(b)) ? 'lit' : 'dim';
+    if (pointed) return a === pointed || b === pointed ? 'hot' : 'dim';
+    return weak ? 'weak' : '';
+  };
+  const cardClass = (id: string) => {
+    if (light) return light.spot.has(id) ? 'spot' : light.lit.has(id) ? 'lit' : light.out.has(id) ? 'left-out' : 'dim';
+    if (pointed) return id === pointed ? 'spot' : rel.some((r) => (r.from === pointed && r.to === id) || (r.to === pointed && r.from === id)) ? 'lit' : 'dim';
+    return '';
+  };
+  const showRel = plan && children.length > 0;
+  const going = roots.filter((s) => s.state !== 'done' && s.state !== 'cancelled' && s.state !== 'failed');
 
   return (
     <div className="universe">
       <div className="universe-bar">
         <Trail level={level} siblings={siblings} asking={asking.filter((p) => p.id !== session?.id).length} onGo={go} onNextAsking={nextAsking} people={onTrail} />
-        <div className="segmented" role="radiogroup" aria-label="What to look at">
-          <button role="radio" aria-checked={!asCode} onClick={() => setLook('terminals')} title="The agents (M)">Terminals</button>
-          <button role="radio" aria-checked={asCode} onClick={() => setLook('code')} title="The code itself (M)">Code</button>
-        </div>
+        {level.children.length > 0 && (
+          <button className="btn ghost small" onClick={() => (setTelling(null), setTouring(0))} aria-pressed={touring !== null} title="CIC shows you around this place (T)">
+            <Icon name="home" size={14} /> <span className="word">Tour</span>
+          </button>
+        )}
         <button className="btn ghost small" onClick={() => setLog(true)} aria-label={pending.length ? `Handoffs, ${pending.length} on their way` : 'Handoffs'}>
           <Icon name="handoff" size={14} /> <span className="word">Handoffs</span>{pending.length > 0 && <span className="n">{pending.length}</span>}
         </button>
@@ -427,32 +564,65 @@ export function Universe({ project, onList }: { project: Project; onList(): void
           <button className="btn ghost small" onClick={() => setMotion('off')}>Keep them off</button>
         </div>
       )}
-      <div className={`constellation ${plan ? '' : 'stacked'}`} ref={stage} data-full={full ? '' : undefined}>
+      <div className={`constellation ${plan ? '' : 'stacked'} ${light || pointed ? 'focusing' : ''}`} ref={stage} data-full={full ? '' : undefined}>
         {/* Terminals on their way out, behind the ones arriving */}
         <div className="ghosts" ref={ghosts} aria-hidden="true" />
-        {plan && !asCode && (
-          <svg className="cables" aria-hidden="true">
-            {children.map((c, i) => {
-              const f = facts(c);
-              return <path key={c.id} d={cable(plan.center, plan.slots[i]!)} className={f.state !== 'asleep' || f.inside.some((x) => x.state !== 'asleep') ? 'awake' : ''} />;
+        {showRel && (
+          <div className="map-chrome" style={style(plan.map)}>
+            <div className="map-head">
+              <h2 className="map-title">How {level.part.id === '' ? project.name : level.part.label} fits together</h2>
+              {light?.flow?.to === 'outside' || (story && lines.some((l) => l.kind === 'fetch')) ? null : going.length > 0 && (
+                <ul className="processes" aria-label="Processes under way">
+                  {going.slice(0, 3).map((s) => (
+                    <li key={s.id}>
+                      <button className={`process ${telling?.id === s.id ? 'on' : ''}`} onClick={() => (setTouring(null), setTelling({ id: s.id, at: 0, playing: true }))} title={`${s.goal}: ${headline(s, processes)}. Tell it as a story.`}>
+                        <span className="num">{s.number}</span><span className="clip">{s.goal}</span><span className="meta">{headline(s, processes)}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            {lastRow > 0 && <p className="row-cap" style={{ top: rowTop(0) - plan.map.y - 22 }}>Where things start</p>}
+            {lastRow > 0 && <p className="row-cap" style={{ top: rowTop(lastRow) - plan.map.y - 22 }}>What the rest stands on</p>}
+            {rows.aside.length > 0 && <p className="row-cap aside-cap" style={{ top: (plan.slots[children.findIndex((c) => c.id === rows.aside[0])]?.y ?? 0) - plan.map.y - 22, right: 0 }}>On their own</p>}
+            <p className="map-legend" aria-hidden="true">
+              <span><svg width="34" height="10"><path d="M2 5H28" className="lg-line" /><path d="M26 1.5 31 5 26 8.5" className="lg-head" /></svg>uses (thicker: more of it)</span>
+              <span><i className="lg-gold" />needs you, chosen, or being told</span>
+              <span><i className="lg-out" />left out of a process</span>
+            </p>
+          </div>
+        )}
+        {showRel && (
+          <svg className="cables relations" aria-hidden="true">
+            <defs>
+              {['n', 'lit', 'hot', 'dim'].map((k) => <marker key={k} id={`head-${k}`} viewBox="0 0 10 10" refX="7" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 8 5 1 9" className={`head ${k}`} /></marker>)}
+            </defs>
+            {rel.map((r) => {
+              const a = placeOf(r.from);
+              const b = placeOf(r.to);
+              if (!a || !b) return null;
+              const k = edgeClass(r.from, r.to, r.weak);
+              return <path key={`${r.from}>${r.to}`} d={arrow(a, b)} className={`rel ${k}`} markerEnd={`url(#head-${k === 'hot' ? 'hot' : k === 'lit' ? 'lit' : k === 'dim' ? 'dim' : 'n'})`} style={{ strokeWidth: r.weak ? 1 : Math.min(3.5, 1 + Math.log10(r.weight)) }} />;
             })}
-            {/* How the code itself is connected: only for the one you point at, or it is a tangle. */}
-            {hover && [...links].map(([id, w]) => at(hover) && at(id) && <path key={`l${id}`} className="link" d={cable(at(hover)!, at(id)!)} style={{ strokeWidth: Math.min(3, 1 + Math.log10(w)) }} />)}
+            {light?.flow && placeOf(light.flow.from) && placeOf(light.flow.to) && light.flow.from !== light.flow.to && (
+              <path className={`flow ${light.flow.kind}`} d={route(placeOf(light.flow.kind === 'fetch' ? 'outside' : light.flow.from)!, placeOf(light.flow.kind === 'fetch' ? light.flow.from : light.flow.to)!)} />
+            )}
           </svg>
         )}
-        {asCode && (
-          <section key={`m:${level.part.id}`} className="code-stage" data-part={level.part.id} data-center="" data-home="" tabIndex={-1} aria-label={`The code of ${level.part.kind === 'origin' ? 'the project' : hereName}`} aria-describedby="surroundings">
-            <Guard what="The picture of the code">
-              {picture ? (
-                <CodeMap projectId={project.id} part={level.part} picture={picture} regions={level.children} work={work} picked={picked} onPick={setPicked} onGo={go} beside={beside} anchors onGrab={grab} />
-              ) : (
-                <div className="center muted" role="status"><span className="spinner" aria-hidden="true" />Drawing the code…</div>
-              )}
-            </Guard>
-            <CodeLegend work={work} />
-          </section>
+        {story && lines.some((l) => l.kind === 'fetch') && plan && (
+          <div className={`outside-box ${light?.flow?.to === 'outside' ? 'spot' : ''}`} style={style(plan.outside)}>Outside the project</div>
         )}
-        {!asCode && <section key={`c:${level.part.id}`} className="node center-node" data-part={level.part.id} data-center="" data-home="" tabIndex={-1} style={style(plan?.center)} aria-label={`${hereName}, ${STATE_WORD[state]}, the terminal you are at`} aria-describedby="surroundings">
+        {touring !== null && stops[touring] ? (
+          <div className="narr-slot" style={style(plan?.center)}>
+            <Tour stops={stops} at={touring} onAt={setTouring} onEnd={endTour} name={labelOf} />
+          </div>
+        ) : story && telling ? (
+          <div className="narr-slot" style={style(plan?.center)}>
+            <Story root={story} lines={lines} at={Math.min(telling.at, lines.length - 1)} playing={telling.playing} onAt={(i) => setTelling({ ...telling, at: i, playing: false })} onPlay={(p) => setTelling({ ...telling, at: p && telling.at >= lines.length - 1 ? 0 : telling.at, playing: p })} onClose={() => setTelling(null)} onTalk={() => { setTelling(null); if (story.rootPart !== level.part.id) go(story.rootPart); }} name={labelOf} />
+          </div>
+        ) : (
+        <section key={`c:${level.part.id}`} className="node center-node" data-part={level.part.id} data-center="" data-home="" tabIndex={-1} style={style(plan?.center)} aria-label={`${hereName}, ${STATE_WORD[state]}, the terminal you are at`} aria-describedby="surroundings">
           <Guard what="This terminal">
             <Center
               project={project}
@@ -466,15 +636,15 @@ export function Universe({ project, onList }: { project: Project; onList(): void
               onFull={setFull}
               onHandOff={() => setHanding({ from: level.part.id, to: null })}
               onGrab={(e) => grab(level.part.id, e)}
-              thread={<Thread project={project} level={level} strands={here} about={about} onLight={setLit} />}
+              thread={<Thread project={project} level={level} strands={here} about={about} onLight={() => undefined} />}
               open={here.find(isOpen)}
-              code={level.part.kind === 'snippet' || picture?.files.length === 0 ? undefined : !picture ? <div className="code-map" /> : <CodeMap projectId={project.id} part={level.part} picture={picture} regions={level.children} work={work} picked={picked} onPick={setPicked} onGo={go} lit={lit} />}
             />
           </Guard>
-        </section>}
+        </section>
+        )}
         {level.children.length > 0 && <h2 className="sr-only">Inside {hereName}</h2>}
         <p className="sr-only" id="surroundings">{surroundings(level, siblings)}</p>
-        {!asCode && children.map((c, i) => {
+        {children.map((c, i) => {
           const f = facts(c);
           const changedIt = c.snippet ? strands.filter((s) => isOpen(s) && s.pane && edited[c.snippet!.id]?.includes(s.pane.id)) : [];
           // Another part's work that changed code here says whose it is and what for, but waits for nobody here.
@@ -482,10 +652,12 @@ export function Universe({ project, onList }: { project: Project; onList(): void
           const tip = tipOf(within(c, strands), visit, now) ?? (others[0] ? { strand: others[0], more: others.length - 1, by: partName(others[0].parts[0]!, '') } : null);
           const a = about?.children.find((x) => x.part === c.id);
           const latest = tip?.strand ?? (a?.commits[0] && { at: a.commits[0].at, parts: [c.id] });
+          const lit = cardClass(c.id);
+          const why = light?.out.get(c.id);
           return (
             <article
               key={c.id}
-              className={`node around ${f.state} ${hover && hover !== c.id && links.has(c.id) ? 'linked' : ''}`}
+              className={`node around ${f.state} ${lit} ${plan && plan.rowOf[i] === -1 ? 'aside' : ''}`}
               data-part={c.id}
               style={style(plan?.slots[i])}
               onPointerEnter={(e) => e.pointerType === 'mouse' && setHover(c.id)}
@@ -493,10 +665,34 @@ export function Universe({ project, onList }: { project: Project; onList(): void
               onFocus={() => setHover(c.id)}
               onBlur={() => setHover(null)}
             >
-              <PartCard part={c} {...f} links={linkedTo(level, c.id)} onOpen={() => go(c.id)} onGrab={(e) => grab(c.id, e)} code={picture && c.kind !== 'snippet' ? <CodeThumb picture={picture} child={i} work={work} /> : undefined} about={a} used={c.snippet ? about?.usedIn[c.snippet.id] : undefined} tip={tip} news={Boolean(latest && isNews(visit, latest.parts[0]!, latest.at))} now={now} />
+              <PartCard part={c} {...f} links={linkedTo(level, c.id)} onOpen={() => go(c.id)} onGrab={(e) => grab(c.id, e)} ties={tiesOf(c.id)} about={a} used={c.snippet ? about?.usedIn[c.snippet.id] : undefined} tip={tip} news={Boolean(latest && isNews(visit, latest.parts[0]!, latest.at))} now={now} />
+              {why && <p className="out-why"><b>Left out:</b> {why}</p>}
             </article>
           );
         })}
+        {pointed && plan && (() => {
+          const i = children.findIndex((c) => c.id === pointed);
+          const r = plan.slots[i];
+          const c = children[i];
+          if (!r || !c || !r.w) return null;
+          const right = r.x + r.w + 16 + 300 <= plan.map.x + plan.map.w + 8;
+          const how = (w: number) => (w >= 100 ? 'a lot' : w >= 10 ? 'some' : 'a little');
+          const a = about?.children.find((x) => x.part === c.id);
+          const uses = rel.filter((x) => x.from === c.id);
+          const by = rel.filter((x) => x.to === c.id);
+          return (
+            <aside className="relcard" aria-hidden="true" style={{ left: right ? r.x + r.w + 16 : r.x - 16 - 300, top: Math.max(plan.map.y, Math.min(r.y, plan.map.y + plan.map.h - 300)) }}>
+              <h3>{c.label} <span className="meta">{c.path || c.label}</span></h3>
+              <p>{a?.words ?? `It does not say what it is for. ${sizeOf(c)}.`}</p>
+              <dl>
+                {uses.length > 0 && <div><dt>Uses</dt><dd>{uses.map((x) => <span key={x.to}><b className="pname">{label(x.to)}</b> {how(x.weight)}</span>)}</dd></div>}
+                {by.length > 0 && <div><dt>Used by</dt><dd>{by.map((x) => <span key={x.from}><b className="pname">{label(x.from)}</b> {how(x.weight)}</span>)}</dd></div>}
+                {c.inside.length > 0 && <div><dt>Inside</dt><dd className="mono">{c.inside.filter((n) => n !== 'imports').slice(0, 6).join('  ')}</dd></div>}
+              </dl>
+              <p className="meta">{sizeOf(c)}. Open it to talk to its agent.</p>
+            </aside>
+          );
+        })()}
         <div className="flights" ref={flights} aria-hidden="true" />
       </div>
       {handing && <HandoffDialog key={`${handing.from}>${handing.to}`} level={level} from={handing.from} to={handing.to} onClose={() => setHanding(null)} />}

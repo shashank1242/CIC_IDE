@@ -6,7 +6,8 @@ import { creatorName, useTeam } from '../team/store';
 import { isNews, seePart, useVisit } from '../lib/away';
 import { moment, useNow } from '../lib/clock';
 import { Knot } from './CardWords';
-import type { Lit } from './CodeMap';
+/** Lines of a file that words point at. */
+type Lit = { file: string; from: number; to: number };
 import { Fit } from '../ui/Fit';
 import { partName } from './HandoffDialog';
 import { count, sizeOf } from './PartCard';

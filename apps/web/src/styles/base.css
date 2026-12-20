@@ -1,21 +1,25 @@
 /* CIC's look. See DESIGN.md before adding a size, colour or component. */
 :root {
-  /* Surfaces, back to front: near black and neutral, so the terminals are what you see */
-  --well: #0a0a0a;
-  --bg: #0f0f0f;
-  --panel: #161616;
-  --raised: #1d1d1c;
-  --hover: #272726;
-  --line: rgb(255 255 255 / 0.09);
-  --line-2: rgb(255 255 255 / 0.17);
-  /* Text: primary, secondary, details. All at least 4.5:1 on every surface above. */
-  --text: #f3f3f0;
-  --text-2: #bcbcb7;
-  --text-3: #969691;
-  /* Meaning. One accent: what you can do next, where you are, and what is on the move */
-  --accent: #dafa9c;
-  --accent-hi: #e9ffbf;
-  --accent-ink: #14190b;
+  /* Surfaces, back to front: black and deep blue, so the panes and what joins them are what you see (theme.ts has the same values) */
+  --well: #06080c;
+  --bg: #06080c;
+  --panel: #0c1220;
+  --raised: #111a2e;
+  --hover: #17223a;
+  --line: #1d2a44;
+  --line-2: #2c3d62;
+  /* Text: primary, secondary, details. All at least 4.5:1 on every surface above (muted is not for use on --blue-deep). */
+  --text: #e9eef8;
+  --text-2: #b5c0d4;
+  --text-3: #8b97ad;
+  /* Structure: blue. What a pane connects to, the lines between panes, what the tour names */
+  --blue: #3b7bff;
+  --blue-deep: #1a3270;
+  --blue-text: #6fa0ff;
+  /* The one accent, gold: what needs a person, the selected thing, the path of the process being told */
+  --accent: #e8b52e;
+  --accent-hi: #f3c95a;
+  --accent-ink: #1a1203;
   --ok: #74d8a0;
   --warn: #f2b955;
   --danger: #ff857c;
@@ -172,7 +176,7 @@ button.chip.on, button.tag.on { background: color-mix(in srgb, var(--accent) 22%
   padding: 0; border: 1px solid var(--line-2); border-radius: var(--r-3); background: var(--panel); color: var(--text);
   width: min(560px, calc(100vw - 24px)); max-width: none; max-height: min(86vh, 900px); overflow: auto; box-shadow: var(--shadow);
 }
-.dialog::backdrop { background: rgb(6 6 6 / 0.7); }
+.dialog::backdrop { background: rgb(6 8 12 / 0.7); }
 .dialog[open] { animation: rise var(--base) var(--ease); }
 @keyframes rise { from { opacity: 0.4; translate: 0 8px; } }
 .dialog-body, .dialog-body > form { display: grid; gap: 14px; }

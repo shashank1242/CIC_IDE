@@ -1,4 +1,5 @@
 import type * as Monaco from 'monaco-editor';
+import { THEME } from '../styles/theme';
 
 let loading: Promise<typeof Monaco> | null = null;
 
@@ -31,19 +32,19 @@ export function loadMonaco(): Promise<typeof Monaco> {
       inherit: true,
       rules: [],
       colors: {
-        'editor.background': '#0a0a0a',
-        'editor.lineHighlightBackground': '#161616',
-        'editorLineNumber.foreground': '#7d7d78',
-        'editorLineNumber.activeForeground': '#bcbcb7',
-        'editorCursor.foreground': '#dafa9c',
-        'editor.selectionBackground': '#3d4630',
+        'editor.background': THEME.bg,
+        'editor.lineHighlightBackground': THEME.panel,
+        'editorLineNumber.foreground': THEME.text3,
+        'editorLineNumber.activeForeground': THEME.text2,
+        'editorCursor.foreground': THEME.gold,
+        'editor.selectionBackground': THEME.blueDeep,
         'diffEditor.insertedTextBackground': '#74d8a026',
         'diffEditor.removedTextBackground': '#ff857c26',
         'diffEditor.insertedLineBackground': '#74d8a014',
         'diffEditor.removedLineBackground': '#ff857c14',
         'scrollbarSlider.background': '#55555288',
         'scrollbarSlider.hoverBackground': '#6a6a66aa',
-        'editorGutter.background': '#0a0a0a',
+        'editorGutter.background': THEME.bg,
       },
     });
     monaco.editor.setTheme('cic'); // also for code coloured without an editor (the list view)

@@ -9,6 +9,7 @@ import { useTeam } from '../team/store';
 import { useAgents } from './store';
 import { isPassingBy, swallowQueries } from './quiet';
 import { readable, show } from './readout';
+import { THEME } from '../styles/theme';
 
 const READOUT_LINES = 200;
 const FONT = 13;
@@ -73,7 +74,7 @@ export function TerminalView({ paneId, name, active, running }: { paneId: string
       cursorBlink: true,
       scrollback: 10_000,
       allowProposedApi: false,
-      theme: { background: '#0a0a0a', foreground: '#f3f3f0', cursor: '#dafa9c', selectionBackground: '#3d4630' },
+      theme: { background: THEME.bg, foreground: THEME.text, cursor: THEME.gold, selectionBackground: THEME.blueDeep },
       // Programs pick colours for their own idea of a background: keep what they print legible on this one.
       minimumContrastRatio: 4.5,
     });
