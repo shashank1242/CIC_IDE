@@ -40,7 +40,7 @@ export function useProcesses(projectId: string, origin: PartLevel | null): Proce
       } catch {
         given = null;
       }
-      if (given?.subtrees) set(given);
+      if (given?.subtrees && (given as { projectId?: string }).projectId === projectId) set(given);
       else if (origin) set(made(projectId, origin.children.map((c) => c.id)));
       return;
     }

@@ -91,8 +91,8 @@ export function tourOf(t: TourInput): Stop[] {
   });
   stops.push({
     id: 'map', title: 'This is your map now',
-    words: ['The same picture stays. Point at a part to see what it connects, open it to talk to its agent, and press T to take this tour again.', t.processes.length ? ' Processes are listed under the map: each can be told as a story.' : ''],
-    spot: [], lit: [], edges: [],
+    words: ['The same picture stays. Point at a part to see what it connects, open it to talk to its agent, and press T to take this tour again.', t.processes.length ? ' Processes under way are listed above the map: each can be told as a story.' : ''],
+    spot: [], lit: [...main, ...t.tiers.aside], edges: [],
   });
   return stops;
 }
