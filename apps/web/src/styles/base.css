@@ -16,6 +16,8 @@
   --blue: #3b7bff;
   --blue-deep: #1a3270;
   --blue-text: #6fa0ff;
+  --blue-hi: #5c92ff;
+  --blue-lo: #3b7bff;
   /* The one accent, gold: what needs a person, the selected thing, the path of the process being told */
   --accent: #e8b52e;
   --accent-hi: #f3c95a;
@@ -92,9 +94,9 @@ code { font-family: var(--mono); font-size: 0.92em; overflow-wrap: anywhere; }
 .btn:hover:not(:disabled) { background: var(--hover); }
 .btn:active:not(:disabled) { translate: 0 1px; scale: 0.985; }
 .btn:disabled { color: var(--text-3); border-color: var(--line); background: transparent; }
-.btn.primary { background: var(--accent); border-color: transparent; color: var(--accent-ink); font-weight: 500; }
-.btn.primary:hover:not(:disabled) { background: var(--accent-hi); }
-.btn.primary:active:not(:disabled) { background: #c5e584; }
+.btn.primary, .btn.blue { background: var(--blue); border-color: transparent; color: var(--bg); font-weight: 500; }
+.btn.primary:hover:not(:disabled), .btn.blue:hover:not(:disabled) { background: var(--blue-hi); }
+.btn.primary:active:not(:disabled), .btn.blue:active:not(:disabled) { background: var(--blue-lo); }
 .btn.primary:disabled { background: var(--raised); color: var(--text-3); border-color: var(--line); }
 .btn.ghost { background: transparent; border-color: transparent; color: var(--text-2); }
 .btn.ghost:hover:not(:disabled) { background: var(--hover); color: var(--text); }

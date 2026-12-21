@@ -123,3 +123,51 @@ describe('calm at rest', () => {
     expect(plain('[![npm](https://x/y.svg)](https://npm/x) Fast web framework, see [docs](http://d).')).toBe('Fast web framework, see docs.');
   });
 });
+
+describe('marks of a story on the map', async () => {
+  const { marks, reasonOf, tell: tellOf } = await import('../src/universe/story');
+  const base = { projectId: 'p', createdBy: 'x', updatedAt: 0, reason: null, result: null, state: 'working' as const };
+  const m = (part: string, state: 'working' | 'answered' | 'left-out', why = '', ask = '') => ({ part, paneId: null, ask, why, state });
+  const s1 = { ...base, id: 's1', number: 1, goal: 'Show readiness', rootPane: 'o', rootPart: '', parent: null, depth: 1, createdAt: 1,
+    members: [m('packages/protocol', 'answered', '', 'Add a type'), m('apps/server', 'working', '', 'Answer it'), m('apps/web', 'working', '', 'Show it'), m('packages/mcp', 'left-out', 'It is for: agent tools'), m('packages/indexer', 'left-out', 'Apps/server/src uses it')] };
+  const s2 = { ...base, id: 's2', number: 2, goal: 'When is the index ready', rootPane: 'srv', rootPart: 'apps/server', parent: 's1', depth: 2, createdAt: 5,
+    members: [m('packages/indexer', 'answered', '', 'When is it ready?'), m('packages/mcp', 'working', '', 'How would agents hear it?'), m('apps/web/index.html', 'left-out', 'Its name says index'), m('packages/protocol/src', 'left-out', 'It holds agents.ts')] };
+  const p = { subtrees: [s1, s2], flows: [
+    { id: 'f1', subtreeId: 's1', from: '', to: 'apps/server', kind: 'ask' as const, summary: 'a', size: 1, at: 2, source: null },
+    { id: 'f2', subtreeId: 's2', from: 'apps/server', to: 'packages/indexer', kind: 'ask' as const, summary: 'b', size: 1, at: 6, source: null },
+  ] };
+  const top = ['apps/server', 'apps/web', 'packages/protocol', 'packages/indexer', 'packages/mcp'];
+  const onMap = (part: string) => (part === '' ? '' : top.find((t) => part === t || part.startsWith(`${t}/`)) ?? null);
+
+  it('never marks a card left out for a part inside it', () => {
+    const r = marks(s1, p, 's2', onMap);
+    expect(r.out.has('apps/web')).toBe(false);
+    expect(r.out.has('packages/protocol')).toBe(false);
+    expect(r.notes.get('apps/web')!.tone).toBe('in');
+  });
+
+  it('keeps a part lit, not left out, when a process inside the family uses it', () => {
+    const r = marks(s1, p, 's1', onMap);
+    expect(r.lit.has('packages/mcp')).toBe(true);
+    expect(r.out.size).toBe(0);
+    expect(r.notes.get('packages/mcp')!.label).toBe('2 · at work');
+  });
+
+  it('prefers the current line’s process for a card’s note', () => {
+    expect(marks(s1, p, 's2', onMap).notes.get('apps/server')!.label).toBe('2 · opened it');
+    expect(marks(s1, p, 's1', onMap).notes.get('apps/server')!.label).toBe('1 · at work');
+  });
+
+  it('marks a part left out only of the process shown, with a reason that is a reason', () => {
+    const r = marks(s2, { subtrees: [s2], flows: [] }, 's2', onMap);
+    expect(r.out.size).toBe(0);
+    expect(r.notes.get('apps/web')).toEqual({ label: 'inside', text: 'index.html left out', tone: 'quiet' });
+    expect(reasonOf('It is for: agent tools')).toBeNull();
+    expect(reasonOf('Apps/server/src uses it')).toBe('apps/server/src uses it');
+  });
+
+  it('numbers flows once per story, nested ones included', () => {
+    const lines = tellOf(s1, p);
+    expect(lines.filter((l) => l.n !== null && l.kind !== 'now').map((l) => [l.n, l.process])).toEqual([[1, 1], [2, 2]]);
+  });
+});

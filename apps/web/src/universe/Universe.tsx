@@ -23,7 +23,7 @@ import { PENDING, STATE_WORD, linkedTo, loadLevel, mainSession, sessionsHere, st
 import { arrange, cable, neighbour, route, type Direction, type Rect } from './layout';
 import { arrow, mapPlan, quiet, relations, tidy, tiers, type MapPlan } from './architecture';
 import { tourOf } from './tour';
-import { cast, headline, tell, treeOf } from './story';
+import { cast, headline, marks, tell, treeOf } from './story';
 import { useProcesses } from './subtrees';
 import { Story, Tour } from './Narrator';
 import { About } from './About';
@@ -478,8 +478,16 @@ export function Universe({ project, onList }: { project: Project; onList(): void
     const s = states.includes('asking') ? 'asking' : states.find((x) => x !== 'asleep');
     return s ? [{ part: c.id, state: s as Exclude<typeof s, 'asleep'> }] : [];
   }), [children, panes, screens, notices]);
-  const roots = processes.subtrees.filter((s) => s.parent === null);
-  const going = roots.filter((s) => s.state !== 'done' && s.state !== 'cancelled' && s.state !== 'failed');
+  const open = (s: { state: string }) => s.state !== 'done' && s.state !== 'cancelled' && s.state !== 'failed';
+  // Every open process, each under the one it was opened in: a nested one whose parent ended stands on its own.
+  const going = useMemo(() => {
+    const live = processes.subtrees.filter(open);
+    const ids = new Set(live.map((s) => s.id));
+    const under = (id: string | null): typeof live => live.filter((s) => (id === null ? s.parent === null || !ids.has(s.parent) : s.parent === id)).flatMap((s) => [s, ...under(s.id)]);
+    return under(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [processes]);
+  const tops = going.filter((s) => !going.some((x) => x.id === s.parent));
   const stops = useMemo(() => {
     if (!level) return [];
     const onMap = (p: string) => (p === '' ? '' : (standsFor(level, p)?.id ?? p));
@@ -488,7 +496,7 @@ export function Universe({ project, onList }: { project: Project; onList(): void
       says: about?.here.words ? cut(about.here.words, 220) : null,
       parts: children.map((c) => ({ id: c.id, label: c.label, words: about?.children.find((a) => a.part === c.id)?.words ?? null, inside: c.inside.filter((n) => n !== 'imports').slice(0, 8) })),
       rel, tiers: rows, awake: awake.filter((a) => a.state === 'asking' || a.state === 'working'),
-      processes: going.map((r) => {
+      processes: tops.map((r) => {
         const c = cast(r, processes);
         return { number: r.number, goal: r.goal, in: [...new Set(c.in.map(onMap))], out: [...new Set(c.out.map((o) => onMap(o.part)))] };
       }),
@@ -496,7 +504,7 @@ export function Universe({ project, onList }: { project: Project; onList(): void
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [level, children, rel, rows, about, processes, awake, project.name]);
   stopsRef.current = stops.length;
-  const story = telling ? roots.find((s) => s.id === telling.id) : undefined;
+  const story = telling ? processes.subtrees.find((s) => s.id === telling.id) : undefined;
   const lines = useMemo(() => (story ? tell(story, processes) : []), [story, processes]);
   linesRef.current = lines.length;
   // A story tells itself, a line every few seconds, until paused or told to the end.
@@ -520,26 +528,15 @@ export function Universe({ project, onList }: { project: Project; onList(): void
     }
     if (story && telling) {
       const line = lines[at];
-      // What is lit is the process this line belongs to: inside a smaller one, only its panes, and those it left out.
-      const sub = processes.subtrees.find((x) => x.id === line?.subtree) ?? story;
-      // Only this (sub)process: a pane left out here may be a member of a smaller process inside it, and is told so there.
-      const lit = new Set([sub.rootPart, ...sub.members.filter((m) => m.state !== 'left-out').map((m) => m.part)].flatMap((p) => onMap(p) ?? []));
-      const out = new Map<string, string>();
-      for (const m of sub.members.filter((x) => x.state === 'left-out')) {
-        const id = onMap(m.part);
-        if (id && !lit.has(id) && !out.has(id)) out.set(id, m.why);
-      }
-      const isFlow = (l: (typeof lines)[number]) => l.to !== null && l.kind !== 'open' && l.kind !== 'now';
-      const flows = lines.slice(0, at + 1).filter((l) => isFlow(l) && l.subtree === sub.id).map((l, i, all) => ({ n: i + 1, from: onMap(l.kind === 'fetch' ? 'outside' : l.from) ?? '', to: onMap(l.kind === 'fetch' ? l.from : l.to!) ?? '', now: i === all.length - 1 && l === line, kind: l.kind }));
+      // Lit from every process of the family a card's part is in; left out only when the part itself is, and in none.
+      const m = marks(story, processes, line?.subtree ?? null, (p) => onMap(p));
+      const lit = m.lit;
+      const out = m.out;
+      const notes = m.notes;
+      const isFlow = (l: (typeof lines)[number]) => l.n !== null && l.to !== null;
+      // One numbering per story; the map keeps only the last three passed, so it stays readable.
+      const flows = lines.slice(0, at + 1).filter(isFlow).slice(-3).map((l) => ({ n: l.n!, from: onMap(l.kind === 'fetch' ? 'outside' : l.from) ?? '', to: onMap(l.kind === 'fetch' ? l.from : l.to!) ?? '', now: l === line, kind: l.kind }));
       const spot = new Set(line && isFlow(line) ? [line.from, line.to!].flatMap((p) => onMap(p) ?? []) : line?.kind === 'open' ? [onMap(line.from) ?? ''] : []);
-      // Each pane's part in the process, on the card's second line.
-      const notes = new Map<string, { label: string; text: string; tone?: string }>();
-      for (const m of sub.members) {
-        const id = onMap(m.part);
-        if (!id || id === '' || notes.has(id)) continue;
-        if (m.state === 'left-out') notes.set(id, { label: 'left out', text: m.why, tone: 'out' });
-        else notes.set(id, { label: `${sub.number} · ${m.state === 'working' ? 'at work' : m.state === 'answered' ? 'answered' : m.state === 'asked' ? 'asked' : 'waits'}`, text: m.ask || m.why, tone: 'in' });
-      }
       return { spot, lit, out, edges: new Set(), notes, flows };
     }
     if (goal?.parts) {
@@ -603,7 +600,8 @@ export function Universe({ project, onList }: { project: Project; onList(): void
   // The one sentence a newcomer reads first: how many parts, which connects to most, what runs, who needs you.
   const main = rows.rows.flat();
   const degree = (id: string) => new Set(rel.filter((r) => r.from === id || r.to === id).map((r) => (r.from === id ? r.to : r.from))).size;
-  const hub = [...main].sort((a, b) => degree(b) - degree(a))[0];
+  // Folders and groups make the parts of a project; files are not called its parts.
+  const hub = [...main].filter((id) => children.find((c) => c.id === id)?.kind !== 'file').sort((a, b) => degree(b) - degree(a))[0];
   const needs = awake.filter((a) => a.state === 'asking').map((a) => label(a.part));
   const name = level.part.id === '' ? project.name : level.part.label;
 
@@ -613,10 +611,10 @@ export function Universe({ project, onList }: { project: Project; onList(): void
         <Trail level={level} siblings={siblings} asking={asking.filter((p) => p.id !== session?.id).length} onGo={go} onNextAsking={nextAsking} people={onTrail} />
         {going.length > 0 && (
           <ul className="processes" aria-label="Processes under way">
-            {going.slice(0, 3).map((s) => (
-              <li key={s.id}>
+            {going.slice(0, 4).map((s) => (
+              <li key={s.id} className={going.some((x) => x.id === s.parent) ? 'nested' : undefined}>
                 <button className={`process ${telling?.id === s.id ? 'on' : ''}`} aria-pressed={telling?.id === s.id} onClick={() => (telling?.id === s.id ? (setTelling(null), setTab(null)) : (setTouring(null), setGoal(null), setTab('process'), setTelling({ id: s.id, at: 0, playing: false })))} title={`${s.goal}: ${headline(s, processes)}`}>
-                  <span className="num">{s.number}</span><span className="clip">{s.goal}</span>
+                  <span className="num">{s.number}</span>{going.some((x) => x.id === s.parent) && <span className="meta">inside {going.find((x) => x.id === s.parent)!.number}</span>}<span className="clip">{s.goal}</span>
                 </button>
               </li>
             ))}
@@ -643,8 +641,8 @@ export function Universe({ project, onList }: { project: Project; onList(): void
           <>Showing what matters for “{goal.text}”: {goal.error ? <span className="bad">{goal.error}</span> : goal.parts === null ? 'ranking the parts…' : `${goal.parts.length} ${goal.parts.length === 1 ? 'part' : 'parts'}, each with why.`} <button className="link" onClick={() => (setGoal(null), setGoalText(''))}>Show everything (Esc)</button></>
         ) : (
           <>
-            <b>{name}</b> has {main.length} main {main.length === 1 ? 'part' : 'parts'}{hub && main.length > 2 ? <>; <b>{label(hub)}</b> connects to the most ({degree(hub)} others)</> : null}.{' '}
-            {going.length ? `${going.length === 1 ? 'One process is' : `${going.length} processes are`} running${going.length === 1 ? `: “${going[0]!.goal}”` : ''}.` : 'Nothing is running.'}{' '}
+            <b>{name}</b> holds {inWords(children)}{hub && main.length > 2 ? <>; <b>{label(hub)}</b> is tied to the most ({degree(hub)} others)</> : null}.{' '}
+            {going.length ? `${going.length === 1 ? 'One process is' : `${going.length} processes are`} running${going.length === 1 ? `: “${going[0]!.goal}”` : going.length > tops.length ? `, ${going.length - tops.length} inside another` : ''}.` : 'Nothing is running.'}{' '}
             {needs.length > 0 && <span className="needs">{needs.join(', ')} {needs.length === 1 ? 'needs' : 'need'} you.</span>}
           </>
         )}
@@ -697,7 +695,7 @@ export function Universe({ project, onList }: { project: Project; onList(): void
           {panel !== 'tour' && (
             <div className="panel-tabs segmented" role="tablist" aria-label="The panel">
               <button role="tab" aria-selected={panel === 'about'} onClick={() => setTab('about')}>About</button>
-              {story && <button role="tab" aria-selected={panel === 'process'} onClick={() => setTab('process')}>Process {story.number}</button>}
+              {story && <button role="tab" aria-selected={panel === 'process'} onClick={() => setTab('process')}>Process {lines[at]?.process ?? story.number}</button>}
               <button role="tab" aria-selected={panel === 'terminal'} onClick={() => setTab('terminal')}>Terminal</button>
             </div>
           )}
@@ -830,4 +828,13 @@ function straight(a: Rect, b: Rect, nth: number): { d: string; mx: number; my: n
   const p = { x: ca.x + dx * ta + n.x, y: ca.y + dy * ta + n.y };
   const q = { x: cb.x - dx * tb + n.x - (dx / len) * 3, y: cb.y - dy * tb + n.y - (dy / len) * 3 };
   return { d: `M${Math.round(p.x)} ${Math.round(p.y)}L${Math.round(q.x)} ${Math.round(q.y)}`, mx: Math.round((p.x + q.x) / 2), my: Math.round((p.y + q.y) / 2) };
+}
+
+/** "5 folders and 6 files": what a place holds, in words. A group of files counts its files. */
+function inWords(parts: Part[]): string {
+  const files = parts.reduce((n, p) => n + (p.kind === 'file' ? 1 : p.kind === 'group' ? p.holds.length : 0), 0);
+  const folders = parts.filter((p) => p.kind === 'folder').length;
+  const snippets = parts.filter((p) => p.kind === 'snippet').length;
+  const say = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+  return [folders && say(folders, 'folder'), files && say(files, 'file'), snippets && say(snippets, 'piece')].filter(Boolean).join(' and ') || 'nothing yet';
 }

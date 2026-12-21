@@ -560,8 +560,8 @@ details.more > div { display: grid; gap: 10px; justify-items: start; padding-top
 .processes { flex: 0 1 auto; min-width: 0; display: flex; gap: 6px; margin: 0 0 0 12px; padding: 0; list-style: none; }
 .processes li { min-width: 0; flex: 0 1 auto; }
 .process { display: flex; align-items: center; gap: 8px; max-width: 100%; min-height: 30px; padding: 0 12px 0 6px; border: 1px solid var(--line-2); border-radius: 999px; background: var(--panel); color: var(--text); font-size: var(--t-1); transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease); }
-.process:hover, .process.on { border-color: var(--accent); }
-.process .num { flex: none; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+.process .num { flex: none; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--blue-deep); color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
 .process .clip { max-width: 26ch; }
 .process .meta { flex: none; }
 .row-cap { position: absolute; left: 0; font-size: var(--t-1); color: var(--text-3); letter-spacing: 0.02em; }
@@ -701,7 +701,8 @@ details.more > div { display: grid; gap: 10px; justify-items: start; padding-top
 .about-list b { color: var(--text); font-weight: 500; }
 .about-list .needs, .about-list .needs b { color: var(--accent); }
 .about-list li.proc-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
-.start-here { display: grid; gap: 6px; padding: 12px 14px; border: 1px solid var(--accent); border-radius: var(--r-2); background: color-mix(in srgb, var(--accent) 5%, var(--panel)); }
+.start-here { display: grid; gap: 6px; padding: 12px 14px; border: 1px solid var(--blue); border-radius: var(--r-2); background: color-mix(in srgb, var(--blue) 7%, var(--panel)); }
+.start-here .eyebrow { color: var(--blue-text); }
 .start-here p { color: var(--text-2); font-size: var(--t-2); }
 .link-part { justify-self: start; padding: 0; border: none; background: none; cursor: pointer; }
 .tour-ask { display: grid; gap: 10px; padding: 12px 14px; border: 1px solid var(--blue); border-radius: var(--r-2); background: color-mix(in srgb, var(--blue) 8%, var(--panel)); }
@@ -732,3 +733,13 @@ details.more > div { display: grid; gap: 10px; justify-items: start; padding-top
 .lg-num { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--blue-text); font: 600 10px/1 var(--sans); font-style: normal; color: var(--text); }
 .flows .flow:not(.now) { opacity: 0.55; }
 .goal input { height: 28px; }
+.processes li.nested { margin-left: -2px; }
+.processes li.nested .process { border-style: dashed; }
+.processes li.nested .num { background: var(--blue-deep); color: var(--text); border: 1px solid var(--accent); }
+.story-line .sl-kind { display: flex; flex-direction: column; gap: 2px; align-items: flex-start; width: 70px; }
+.sl-n { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px; border: 1.5px solid var(--blue-text); font: 600 10px/1 var(--sans); font-style: normal; color: var(--text); }
+.is-now .sl-n { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.sl-in { font-size: var(--t-1); color: var(--blue-text); }
+.process.on .num { background: var(--accent); color: var(--accent-ink); }
+.process:hover { border-color: var(--blue); }
+.process.on { border-color: var(--accent); }

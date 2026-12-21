@@ -119,7 +119,8 @@ export const PartCard = memo(function PartCard({ part, state, screen, inside, ch
         <Icon name={KIND_ICON[part.kind]} size={14} />
         <button className="node-open" onClick={onOpen} aria-label={[`${part.label}: ${STATE_WORD[state]}`, purpose(part, about, used), note ? `${note.label} ${note.text}` : null, word, ...notes.map((n) => n.text)].filter(Boolean).join(', ')} aria-description={more || undefined}><span className="clip">{part.label}</span></button>
         <People people={people} />
-        {mark && <StateMark state={mark} />}
+        {/* One state word on a card: its part in what is shown wins over its agent's. */}
+        {mark && !note && <StateMark state={mark} />}
       </header>
       <div className="node-body">
         <Fit className="what" text={purpose(part, about, used)} />

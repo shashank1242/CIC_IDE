@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { Icon } from '../ui/Icon';
 import type { Stop, Words } from './tour';
-import type { Branch, Line } from './story';
+import { reasonOf, type Branch, type Line } from './story';
 import type { Subtree } from './subtrees';
 
 /** A sentence whose names of parts stand out (and say which part they are). Words from the project are shown as text, never run. */
@@ -44,7 +44,7 @@ export function Tour({ stops, at, onAt, onEnd, name }: { stops: Stop[]; at: numb
       <footer>
         <span className="meta grow">Arrow keys step through it, Esc ends it, T starts it again.</span>
         <button className="btn ghost small" disabled={at === 0} onClick={() => onAt(at - 1)}>Back</button>
-        <button ref={next} className="btn primary small" onClick={() => (last ? onEnd() : onAt(at + 1))}>{last ? 'Start using the map' : 'Next'}</button>
+        <button ref={next} className="btn blue small" onClick={() => (last ? onEnd() : onAt(at + 1))}>{last ? 'Start using the map' : 'Next'}</button>
       </footer>
     </section>
   );
@@ -70,8 +70,8 @@ export function Story({ root, tree, lines, at, playing, onAt, onPlay, onClose, o
   return (
     <section className="node center-node narrator story" data-center="" data-home="" tabIndex={-1} aria-label={`Process ${root.number}, told as a story`}>
       <header>
-        <span className="eyebrow"><Icon name="handoff" size={14} />Process {root.number}</span>
-        <span className={`meta state-${root.state}`}>{STATE[root.state]}</span>
+        <span className="eyebrow"><Icon name="handoff" size={14} />Process {lines[at]?.process ?? root.number}</span>
+        <span className={`meta state-${root.state}`}>{lines[at] && lines[at]!.process !== root.number ? `inside process ${root.number}` : STATE[root.state]}</span>
         <button ref={close} className="btn ghost small" onClick={onClose}>Close</button>
       </header>
       <div className="narr-body">
@@ -87,7 +87,7 @@ export function Story({ root, tree, lines, at, playing, onAt, onPlay, onClose, o
                 {b.depth > 0 && <span className="twig" aria-hidden="true" />}
                 <b className="pname">{name(b.part)}</b>
                 <span className="st">{BRANCH[b.state]}</span>
-                {b.state === 'left-out' && <span className="why">{b.why}</span>}
+                {b.state === 'left-out' && reasonOf(b.why) && <span className="why">{reasonOf(b.why)}</span>}
               </li>
             );
           })}
@@ -97,7 +97,7 @@ export function Story({ root, tree, lines, at, playing, onAt, onPlay, onClose, o
           {lines.map((l, i) => (
             <li key={l.id} className={`k-${l.kind} ${i === at ? 'is-now' : i < at ? 'is-past' : 'is-later'}`} style={{ marginInlineStart: l.depth * 22 }} aria-current={i === at ? 'step' : undefined}>
               <button className="story-line" onClick={() => onAt(i)} tabIndex={i === at ? 0 : -1}>
-                <span className="sl-kind" aria-hidden="true">{KIND_WORD[l.kind]}</span>
+                <span className="sl-kind">{l.n !== null && <i className="sl-n" aria-label={`Step ${l.n}`}>{l.n}</i>}<span aria-hidden="true">{KIND_WORD[l.kind]}</span>{l.process !== root.number && <span className="sl-in">in {l.process}</span>}</span>
                 <span className="sl-said">
                   <Said words={l.words} name={name} />
                   {l.quote && <q>{l.quote}</q>}
@@ -105,7 +105,7 @@ export function Story({ root, tree, lines, at, playing, onAt, onPlay, onClose, o
               </button>
               {l.leftOut.length > 0 && i <= at && (
                 <ul className="story-out" aria-label="Left out">
-                  {l.leftOut.map((m) => <li key={m.part}><b className="pname">{name(m.part)}</b> left out: {m.why}</li>)}
+                  {l.leftOut.map((m) => <li key={m.part}><b className="pname">{name(m.part)}</b> left out{reasonOf(m.why) ? `: ${reasonOf(m.why)}` : ''}</li>)}
                 </ul>
               )}
             </li>
@@ -117,7 +117,7 @@ export function Story({ root, tree, lines, at, playing, onAt, onPlay, onClose, o
         <button className="btn ghost small" onClick={() => onPlay(!playing)}>{playing ? 'Pause' : at >= lines.length - 1 ? 'Tell it again' : 'Go on telling'}</button>
         <button className="btn ghost small" disabled={at >= lines.length - 1} onClick={() => onAt(at + 1)} aria-label="The next line">Next</button>
         <span className="grow" />
-        <button className="btn primary small" onClick={onTalk}>Talk to {name(root.rootPart)}</button>
+        <button className="btn blue small" onClick={onTalk}>Talk to {name(root.rootPart)}</button>
       </footer>
     </section>
   );

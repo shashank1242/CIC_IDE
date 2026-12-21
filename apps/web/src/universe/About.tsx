@@ -33,7 +33,8 @@ export function About({ project, level, about, beside, rel, tiers, awake, going,
   const strong = rel.filter((r) => !r.weak);
   // What the most rely on: the place to start reading.
   const weight = (id: string) => strong.filter((r) => r.to === id).reduce((a, r) => a + r.weight, 0);
-  const start = [...main].sort((a, b) => weight(b) - weight(a))[0];
+  // Only when something relies on it: otherwise there is no place to start from.
+  const start = [...main].sort((a, b) => weight(b) - weight(a)).find((id) => weight(id) > 0);
   const used = main.filter((id) => strong.some((r) => r.to === id)).sort((a, b) => weight(b) - weight(a));
   const asking = awake.filter((a) => a.state === 'asking').map((a) => label(a.part));
   const working = awake.filter((a) => a.state === 'working').map((a) => label(a.part));
@@ -45,12 +46,12 @@ export function About({ project, level, about, beside, rel, tiers, awake, going,
         {origin ? (
           <>
             <h2>{project.name} in one minute</h2>
-            {about?.here.words && <p className="about-says">{cut(about.here.words, 220)}</p>}
+            {about?.here.words && plain(about.here.words) && <p className="about-says">{cut(plain(about.here.words), 220)}</p>}
             {firstVisit && main.length > 0 && (
               <div className="tour-ask" role="note">
                 <p>New here? CIC can show you around: what each part is and how they fit, a stop at a time.</p>
                 <div className="row">
-                  <button className="btn primary small" onClick={onTour}>Show me around</button>
+                  <button className="btn blue small" onClick={onTour}>Show me around</button>
                   <button className="btn ghost small" onClick={onNoTour}>Not now</button>
                 </div>
               </div>
@@ -59,7 +60,7 @@ export function About({ project, level, about, beside, rel, tiers, awake, going,
               <div className="start-here">
                 <span className="eyebrow">Start here</span>
                 <button className="link-part" onClick={() => onGo(start)}><b className="pname">{label(start)}</b></button>
-                <p>{words(start) ? `${cut(words(start)!, 140)} ` : ''}{and(strong.filter((r) => r.to === start).map((r) => label(r.from)))} rely on it: read it first, then what is built on it.</p>
+                <p>{words(start) ? `${cut(words(start)!, 140).replace(/[.\s]+$/, '')}. ` : ''}{(() => { const users = strong.filter((r) => r.to === start).map((r) => label(r.from)); return `${and(users)} ${users.length === 1 ? 'relies' : 'rely'} on it: read it first, then what is built on it.`; })()}</p>
               </div>
             )}
             {used.length > 0 && (
@@ -78,7 +79,7 @@ export function About({ project, level, about, beside, rel, tiers, awake, going,
         ) : (
           <>
             <h2>{level.part.label} <span className="meta mono">{level.part.path}</span></h2>
-            <p className="about-says">{about?.here.words ?? `It does not say what it is for. ${sizeOf(level.part)}.`}</p>
+            <p className="about-says">{(about?.here.words && plain(about.here.words)) || `It does not say what it is for. ${sizeOf(level.part)}.`}</p>
             {(() => {
               const uses = beside?.uses.length ? beside.uses : (about?.uses ?? []).map((t) => t.label);
               const usedBy = beside?.usedBy.length ? beside.usedBy : (about?.usedBy ?? []).map((t) => t.label);
@@ -115,7 +116,7 @@ export function About({ project, level, about, beside, rel, tiers, awake, going,
       <footer className="about-foot">
         {!firstVisit && origin && <button className="btn ghost small" onClick={onTour}><Icon name="home" size={14} /> Tour (T)</button>}
         <span className="grow" />
-        {canTalk && <button className="btn primary small" onClick={onTalk}>Talk to its agent</button>}
+        {canTalk && <button className="btn blue small" onClick={onTalk}>Talk to its agent</button>}
       </footer>
     </section>
   );
