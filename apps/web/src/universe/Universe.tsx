@@ -486,6 +486,8 @@ export function Universe({ project, onList }: { project: Project; onList(): void
     const s = states.includes('asking') ? 'asking' : states.find((x) => x !== 'asleep');
     return s ? [{ part: c.id, state: s as Exclude<typeof s, 'asleep'> }] : [];
   }), [children, panes, screens, notices]);
+  // Agents working or asking right now, the Origin included: the top line says so even when no process is open.
+  const atWork = useMemo(() => panes.filter((p) => p.status === 'running' && ['working', 'asking'].includes(stateOf(p, screens[p.id], notices[p.id]))).length, [panes, screens, notices]);
   const open = (s: { state: string }) => s.state !== 'done' && s.state !== 'cancelled' && s.state !== 'failed';
   // Every open process, each under the one it was opened in: a nested one whose parent ended stands on its own.
   const going = useMemo(() => {
@@ -659,7 +661,7 @@ export function Universe({ project, onList }: { project: Project; onList(): void
         ) : (
           <>
             <b>{name}</b> holds {inWords(children)}{hub && main.length > 2 && degree(hub) > 0 ? <>; <b>{label(hub)}</b> is tied to the most ({degree(hub)} others)</> : null}.{' '}
-            {going.length ? `${going.length === 1 ? 'One process is' : `${going.length} processes are`} running${going.length === 1 ? `: “${going[0]!.goal}”` : going.length > tops.length ? `, ${going.length - tops.length} inside another` : ''}.` : 'Nothing is running.'}{' '}
+            {going.length ? `${going.length === 1 ? 'One process is' : `${going.length} processes are`} running${going.length === 1 ? `: “${going[0]!.goal}”` : going.length > tops.length ? `, ${going.length - tops.length} inside another` : ''}.` : atWork ? `${atWork === 1 ? 'One agent is' : `${atWork} agents are`} at work.` : 'Nothing is running.'}{' '}
             {needs.length > 0 && <span className="needs">{needs.join(', ')} {needs.length === 1 ? 'needs' : 'need'} you.</span>}
           </>
         )}
