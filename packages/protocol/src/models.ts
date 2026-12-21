@@ -19,6 +19,10 @@ export const Project = z.object({
   trusted: z.boolean(),
   addedAt: z.number(),
   lastOpenedAt: z.number().nullable(),
+  /** The agent every part of this project uses (null: the first one installed). */
+  agent: z.string().nullable(),
+  /** How many agents may be awake at once before handoffs wait. */
+  maxAwake: z.number(),
 });
 export type Project = z.infer<typeof Project>;
 
@@ -80,55 +84,6 @@ export const IndexStatus = z.object({
   stats: IndexStats.nullable(),
 });
 export type IndexStatus = z.infer<typeof IndexStatus>;
-
-/** One snippet in the universe view. */
-export const GraphNode = z.object({
-  id: z.string(),
-  name: z.string(),
-  qualifiedName: z.string(),
-  kind: SnippetKind,
-  lang: z.string(),
-  file: z.string(),
-  startLine: z.number(),
-  endLine: z.number(),
-  parentId: z.string().nullable(),
-  x: z.number(),
-  y: z.number(),
-  depth: z.number(),
-  galaxy: z.number(),
-  entry: z.boolean(),
-  dark: z.boolean(),
-  cycle: z.boolean(),
-  degIn: z.number(),
-  degOut: z.number(),
-  loc: z.number(),
-  pinned: z.boolean(),
-});
-export type GraphNode = z.infer<typeof GraphNode>;
-
-export const GalaxyInfo = z.object({
-  id: z.number(),
-  label: z.string(),
-  area: z.string(),
-  size: z.number(),
-  x: z.number(),
-  y: z.number(),
-  radius: z.number(),
-});
-export type GalaxyInfo = z.infer<typeof GalaxyInfo>;
-
-export const UniverseGraph = z.object({
-  /** Index version (stats.indexedAt) this graph was built from. */
-  version: z.number(),
-  nodes: z.array(GraphNode),
-  /** [from, to, kind, weight] */
-  edges: z.array(z.tuple([z.string(), z.string(), EdgeKind, z.number()])),
-  galaxies: z.array(GalaxyInfo),
-  galaxyLinks: z.array(z.object({ from: z.number(), to: z.number(), weight: z.number() })),
-  maxDepth: z.number(),
-  ringGap: z.number(),
-});
-export type UniverseGraph = z.infer<typeof UniverseGraph>;
 
 export const SystemInfo = z.object({
   version: z.string(),

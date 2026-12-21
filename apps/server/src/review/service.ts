@@ -13,6 +13,7 @@ import {
   type Smell,
   type Task,
   type VerificationState,
+  type Proof,
 } from '@cic/protocol';
 import type { Db } from '../db.js';
 import { insideProject } from '../edit.js';
@@ -74,9 +75,14 @@ const toReport = (r: ReportRow): Report => ({
   verdict: r.verdict, summary: r.summary, findings: JSON.parse(r.findings_json), signature: r.signature ?? null, createdAt: Number(r.created_at),
 });
 
+/** Changed places shown per file: past this many the file is simply changed. */
+const MARKS = 400;
+
 interface Inspection {
   changes: FileChange[];
   smells: Smell[];
+  /** Changed lines of each file, as ranges with both ends included. */
+  lines: Map<string, [number, number][]>;
 }
 
 /** Checks, verification state, smells, reports, history and verifier/reviewer agents. */
@@ -268,11 +274,11 @@ export class ReviewService {
    * Check a merge commit in a throwaway worktree. Both sides can pass on their own and
    * still break together, so this runs before the merge reaches the main checkout.
    */
-  async checkMerge(project: Project, pane: Pane, worktree: string, base: string): Promise<CheckRun> {
+  async checkMerge(project: Project, pane: Pane, worktree: string, base: string, note?: string): Promise<CheckRun> {
     const cfg = this.settings.get(project.id, project.root);
     const run: CheckRun = {
       id: crypto.randomUUID(), projectId: project.id, paneId: pane.id, taskId: null, signature: null, status: 'running',
-      note: `Checks on this work merged together with the latest ${base}.`, startedAt: Date.now(), finishedAt: null, results: [],
+      note: note ?? `Checks on this work merged together with the latest ${base}.`, startedAt: Date.now(), finishedAt: null, results: [],
     };
     this.record(run);
     const setup = await this.setup.ensure(worktree, cfg.setup);
@@ -288,6 +294,45 @@ export class ReviewService {
     const signature = await this.signature(pane);
     const { changes, smells } = await this.inspect(project, pane, signature);
     return { ...this.judge(pane, signature, changes, smells), smells, signature, changes };
+  }
+
+  private readonly proving = new Map<string, Promise<Proof[]>>();
+
+  /**
+   * Every agent's change that isn't merged yet, and how far it is proven. One agent whose folder is gone doesn't
+   * hide the others. It runs git in every agent's folder: whoever asks while a run is under way shares it.
+   */
+  proofs(projectId: string): Promise<Proof[]> {
+    let p = this.proving.get(projectId);
+    if (!p) {
+      p = this.prove(projectId).finally(() => this.proving.delete(projectId));
+      this.proving.set(projectId, p);
+    }
+    return p;
+  }
+
+  private async prove(projectId: string): Promise<Proof[]> {
+    // Telling what changed takes git, which runs nowhere a person doesn't trust (any more).
+    if (!this.project(projectId).trusted) return [];
+    const tasks = this.d.agents.listTasks(projectId);
+    const out: Proof[] = [];
+    for (const pane of this.d.agents.listPanes(projectId)) {
+      // Verifiers look at someone else's change, and what is shipped is no longer a change.
+      if (pane.role !== 'worker' || !pane.isolated || tasks.filter((t) => t.paneId === pane.id).at(-1)?.status === 'shipped') continue;
+      try {
+        const signature = await this.signature(pane);
+        const { changes, smells, lines } = await this.inspect(this.project(projectId), pane, signature);
+        if (!changes.length) continue;
+        out.push({
+          paneId: pane.id,
+          state: this.judge(pane, signature, changes, smells).state,
+          files: changes.map((c) => ({ file: c.file, status: c.status, lines: (lines.get(c.file) ?? []).slice(0, MARKS).map(([a, b]) => [a, Math.min(b, 1e6)] as [number, number]) })),
+        });
+      } catch {
+        // Its folder is gone, say. The others still show.
+      }
+    }
+    return out;
   }
 
   private judge(pane: Pane, signature: string | null, changes: FileChange[], smells: Smell[]): { state: VerificationState; evidence: string | null } {
@@ -307,7 +352,8 @@ export class ReviewService {
 
   /**
    * Who vouches for this exact code, if anyone: the person who approved it, or agent
-   * reviews of it that all pass. Nothing said about another version of the code counts.
+   * reviews of it that all pass, unless the project only lets people approve. Nothing
+   * said about another version of the code counts.
    */
   approval(pane: Pane, task: Task | null, signature: string | null): { by: string | null; person: boolean; reason: string | null } {
     const none = (reason: string) => ({ by: null, person: false, reason });
@@ -319,9 +365,15 @@ export class ReviewService {
     const current = reports.filter((r) => signature !== null && r.signature === signature);
     const latest = [...new Set(current.map((r) => r.kind))].map((k) => current.find((r) => r.kind === k)!);
     const against = latest.find((r) => r.verdict !== 'pass');
-    if (against) return none(`The ${against.kind} agent did not pass this code.`);
-    if (latest.length) return { by: `${latest[0]!.kind} report`, person: false, reason: null };
+    const { verifierApproves } = this.settings.get(pane.projectId, this.project(pane.projectId).root);
+    if (against) return none(`The ${against.kind} agent did not pass this code.${verifierApproves ? '' : ' In this project only a person can approve work.'}`);
+    if (latest.length && verifierApproves) return { by: `${latest[0]!.kind} report`, person: false, reason: null };
     if (approvedOnce) return none('The code changed after it was approved. Look at it again and approve it.');
+    if (!verifierApproves) {
+      return none(latest.length
+        ? `The ${latest[0]!.kind} agent passed this code, but in this project only a person can approve work. Nobody has yet.`
+        : 'Not approved yet. In this project only a person can approve work.');
+    }
     if (reports.some((r) => r.verdict === 'pass')) return none('The code changed after it was reviewed. Review it again, or approve it.');
     return none('Not approved yet (approve the task, or get a passing verifier/reviewer report).');
   }
@@ -342,7 +394,7 @@ export class ReviewService {
 
   private async inspectNow(project: Project, pane: Pane, checks: { name: string; command: string }[]): Promise<Inspection> {
     const base = pane.baseRef;
-    if (!base) return { changes: [], smells: [] };
+    if (!base) return { changes: [], smells: [], lines: new Map() };
     const { patch, files } = await worktreeChanges(pane.cwd, base);
     const before = async (file: string) => {
       const r = await git(pane.cwd, ['show', `${base}:${file}`]);
@@ -387,7 +439,7 @@ export class ReviewService {
         smelly || fanIn >= 5 ? 'careful' : PROSE_OR_CONFIG.test(file) || (status !== 'added' && additions + deletions <= 3 && fanIn === 0) ? 'skim' : 'read';
       return { file, status, additions, deletions, snippetIds, attention };
     });
-    return { changes, smells };
+    return { changes, smells, lines: ranges };
   }
 
   async diff(pane: Pane, maxChars: number): Promise<{ diff: string; truncated: boolean; files: FileChange[] }> {
@@ -438,6 +490,12 @@ export class ReviewService {
 
   listReports(projectId: string): Report[] {
     return (this.d.db.prepare('SELECT * FROM reports WHERE project_id = ? ORDER BY created_at DESC LIMIT 500').all(projectId) as unknown as ReportRow[]).map(toReport);
+  }
+
+  /** The last review of a task, when it asks for changes that the agent hasn't answered yet. */
+  objection(task: Task): Report | null {
+    const last = task.status === 'working' ? this.listReports(task.projectId).find((r) => r.taskId === task.id) : undefined;
+    return last && last.verdict !== 'pass' ? last : null;
   }
 
   async submitReport(author: Pane, input: { taskId: string; verdict: Report['verdict']; summary: string; findings?: { severity: Finding['severity']; message: string; snippetId?: string; file?: string; line?: number }[] }): Promise<Report> {
@@ -501,6 +559,8 @@ export class ReviewService {
         ...(copy ? { ownCopy: copy } : {}),
         role,
         reviewTaskId: task.id,
+        // Next to the agent whose work it checks.
+        part: worker.part,
       });
     } catch (err) {
       if (copy) await removeWorktree(project.root, copy.dir, null, this.d.panes.worktreesRoot).catch(() => undefined);

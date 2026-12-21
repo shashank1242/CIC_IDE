@@ -26,7 +26,7 @@ export const TOOLS: ToolDef[] = [
     name: 'cic_overview',
     method: 'agent.overview',
     description:
-      'Start here. Project map: size, languages, main code galaxies (clusters), entry points, your working directory (a git worktree when isolated) and the task you were given.',
+      'Start here. Project map: size, languages, main clusters of code, entry points, the part of the project you look after, your working directory (a git worktree when isolated) and the task you were given.',
     input: {},
     readOnly: true,
     render: (r) =>
@@ -34,9 +34,11 @@ export const TOOLS: ToolDef[] = [
         `Project: ${r.project}`,
         `Working directory: ${r.workingDirectory}${r.isolated ? ` (isolated worktree on branch ${r.branch})` : ' (shared project folder)'}`,
         r.setup === 'running' ? "CIC is installing this worktree's dependencies; don't install them yourself. cic_checks_run waits for it." : r.setup === 'failed' ? "Installing this worktree's dependencies failed: run cic_checks_run to see why." : '',
+        r.part ? `You look after: ${r.part}` : 'You are the Origin, the project\'s main agent.',
+        r.standing ? `\n${r.standing}\n` : '',
         `Index: ${r.snippets} snippets, ${r.links} links. Languages: ${r.languages.map((l: any) => `${l.lang} ${l.files}f`).join(', ')}`,
         r.task ? `\nYour task T-${r.task.number} [${r.task.status}] ${r.task.title}\n${r.task.body}\nSnippets in scope: ${r.task.snippetIds.join(', ') || 'none'}` : '\nNo task assigned yet.',
-        `\nGalaxies (clusters of related code):\n${r.galaxies.map((g: any) => `- ${g.label} (${g.size} snippets, mostly ${g.area})`).join('\n')}`,
+        `\nClusters of related code:\n${r.clusters.map((g: any) => `- ${g.label} (${g.size} snippets, mostly ${g.area})`).join('\n')}`,
         `\nEntry points:\n${r.entryPoints.map((s: any) => `- ${line(s)}`).join('\n')}`,
       ].filter((l) => l !== '').join('\n'),
   },
@@ -133,6 +135,110 @@ export const TOOLS: ToolDef[] = [
     readOnly: false,
   },
   {
+    name: 'cic_parts',
+    method: 'agent.parts',
+    description: 'The parts of the project, each looked after by its own agent: what they are for and whether their agent is asleep, idle or working. Pass a part to see the smaller parts inside it, and what is open and was done lately there.',
+    input: { part: z.string().optional().describe('A part id or folder/file path; leave out for the top level') },
+    readOnly: true,
+    render: (r) =>
+      `${r.standing ? `${r.standing}\n\n` : ''}${r.part || 'Origin'}${r.part === r.yours ? ' (you)' : ''} holds:\n` +
+      (r.parts.map((p: any) => `- ${p.id}  [${p.kind}, ${p.files} files, ${p.snippets} snippets, agent ${p.agent}]${p.id === r.yours ? ' (you)' : ''}${p.about ? ` ${p.about}` : p.inside.length ? ` ${p.inside.join(', ')}` : ''}`).join('\n') || '- nothing smaller'),
+  },
+  {
+    name: 'cic_handoff',
+    method: 'agent.handoff',
+    description:
+      "Hand work to another part's agent, or share what you found out with it. It starts by itself if it is asleep, has not seen your conversation, and works in its own copy of the merged code, so the context must hold everything it needs: what to do, what you learned, decisions and why, files that matter. Its result comes back to you. Give each piece of work to one part only. If the work needs changes that are not merged yet (yours, or another agent's), pass their task as startFrom.",
+    input: {
+      to: z.string().describe("The part: an id from cic_parts, a folder or file path, or 'origin'"),
+      title: z.string().optional().describe('What should be done, in one line (required for work)'),
+      context: z.string().describe('Everything the other agent needs to know'),
+      work: z.boolean().optional().describe('false to only share context, with nothing to do (default true)'),
+      snippetIds: snippetIds.optional(),
+      startFrom: z.string().optional().describe("A task whose changes this work needs although they are not merged yet, e.g. 'T-5' (your own task counts). The other agent's copy starts from that code as it is right now, and CIC ships that task first"),
+      handoffId: z.string().optional().describe('Only when CIC asked you to write the context of a handoff: its id'),
+    },
+    readOnly: false,
+    render: (r) => `Handed to ${r.toPart || 'the Origin'} (${r.state}).${r.kind === 'work' ? ' Its result will come back to you; carry on with your own work.' : ''}`,
+  },
+  {
+    name: 'cic_relevant',
+    method: 'agent.relevant',
+    description:
+      'The parts of the project that matter for a goal, ranked, each with one line saying why (from what the parts are for, their ties, notes and recent work). Wakes nobody. Use it to choose the few members of a subtree, and leave the rest out.',
+    input: { goal: z.string().describe('The goal in one sentence'), limit: z.number().int().min(1).max(30).optional().describe('How many parts at most (default 8)') },
+    readOnly: true,
+    render: (r) =>
+      (r.parts.length ? r.parts.map((p: any) => `- ${p.part || 'origin'}  [${p.kind}, agent ${p.agent}] ${p.why}`).join('\n') : 'No part stands out for this goal: do it yourself, or look with cic_parts.') +
+      (r.notChosen ? `\n(${r.notChosen} other parts do not seem to matter.)` : ''),
+  },
+  {
+    name: 'cic_subtree',
+    method: 'agent.subtree',
+    description:
+      'Open a subtree from your pane: wake only the parts the goal needs, each with one ask. Each member gets a short letter with the goal, its ask and its own part, nothing else, and they work at the same time. When all have reported, one merged result is typed into your terminal. Choose members with cic_relevant; fewer is better.',
+    input: {
+      goal: z.string().describe('What the whole process is for, in one sentence'),
+      members: z
+        .array(z.object({ part: z.string().describe('A part id from cic_relevant or cic_parts, or a folder/file path'), ask: z.string().describe('What this part should find out or do') }))
+        .describe('The parts to wake, each with its own ask'),
+    },
+    readOnly: false,
+    render: (r) =>
+      `Opened S-${r.number} (depth ${r.depth}) with ${r.members.filter((m: any) => m.state !== 'left-out').map((m: any) => m.part || 'origin').join(', ')}.` +
+      `${r.members.some((m: any) => m.state === 'left-out') ? ` Left out: ${r.members.filter((m: any) => m.state === 'left-out').map((m: any) => m.part || 'origin').join(', ')}.` : ''}` +
+      ' Their merged result will be typed here; carry on meanwhile.',
+  },
+  {
+    name: 'cic_ask',
+    method: 'agent.ask',
+    description: 'Inside a subtree: ask another part one question and get one answer back, typed into your terminal. The part need not be a member; its agent wakes if it is asleep. Ask instead of reading its code.',
+    input: { part: z.string().describe('The part to ask'), question: z.string().describe('One question') },
+    readOnly: false,
+    render: (r) => `Asked ${r.part || 'the Origin'} (S-${r.subtree}, question ${r.askId}). The answer will be typed here; carry on meanwhile.`,
+  },
+  {
+    name: 'cic_fetch',
+    method: 'agent.fetch',
+    description: 'Inside a subtree: record that you brought in information from outside the project just now (a web page, docs), where from and why. Get it with your own tools first; CIC only records and shows it.',
+    input: {
+      source: z.string().describe('Where it came from: a URL or a document name'),
+      why: z.string().describe('Why it was needed, in one line'),
+      size: z.number().int().min(0).optional().describe('About how many characters you read'),
+    },
+    readOnly: false,
+    render: () => 'Recorded.',
+  },
+  {
+    name: 'cic_report',
+    method: 'agent.report',
+    description:
+      "Report to your subtree in one paragraph: what you found or changed, decisions and why, and what the others need to know. To answer a question from cic_ask, pass its askId instead.",
+    input: { summary: z.string().describe('One paragraph'), askId: z.string().optional().describe('Only when answering a question: its id') },
+    readOnly: false,
+    render: (r) => (r.merged ? `Reported to S-${r.subtree}: everyone has answered, so its root gets the merged result now.` : `Reported to S-${r.subtree}.`),
+  },
+  {
+    name: 'cic_build_on',
+    method: 'agent.build_on',
+    description:
+      "Bring another task's changes into your copy of the code before they are merged, when your work needs them (say, a type another part just added). Your copy then starts from that code as it is right now, with your own changes on top, not committed. Call it again to get a newer version. CIC remembers it and ships that task first. Your copy can build on one task at a time.",
+    input: { task: z.string().describe("The task, e.g. 'T-5' (cic_tasks lists them)") },
+    readOnly: false,
+    render: (r) =>
+      (r.merged ? `T-${r.number} is merged already: your copy now starts from the latest code, with your own changes on top.` : `Your copy now starts from T-${r.number} "${r.title}", with your own changes on top. Leave its changes to its agent. Files may differ from what you read earlier.`) +
+      (r.clash.length ? `\nYou both changed the same lines in: ${r.clash.join(', ')}. Those files now hold conflict markers, with the other task's version first and yours second: settle them before you go on.` : ''),
+  },
+  {
+    name: 'cic_note',
+    method: 'agent.note',
+    description:
+      'Leave a short note with the part you look after, for the people and agents who come after you: something you found out that the code does not show, such as a decision and its reason, an order that matters, a trap, or what is not covered. One thought per note, in plain words. Not for progress: your task summary is kept as a note by itself.',
+    input: { text: z.string().max(600).describe('One to three sentences') },
+    readOnly: false,
+    render: (r) => `Kept with ${r.part || 'the Origin'}.`,
+  },
+  {
     name: 'cic_message',
     method: 'agent.message',
     description: 'Send a message to another agent pane (or to all agents with to=null).',
@@ -153,7 +259,7 @@ export const TOOLS: ToolDef[] = [
     description: 'Other agent panes in this project: who they are, their task and intent.',
     input: {},
     readOnly: true,
-    render: (r) => r.map((a: any) => `${a.paneId}  ${a.agent} "${a.title}" [${a.status}] task=${a.task ?? '-'} intent=${a.intent ?? '-'}`).join('\n') || 'No other agents.',
+    render: (r) => r.map((a: any) => `${a.paneId}  ${a.agent} "${a.title}" in ${a.part || 'Origin'} [${a.status}] task=${a.task ?? '-'} intent=${a.intent ?? '-'}`).join('\n') || 'No other agents.',
   },
   {
     name: 'cic_checks_run',

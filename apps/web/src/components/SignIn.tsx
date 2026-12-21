@@ -17,6 +17,10 @@ export function SignIn() {
     void joinOptions().then((o) => setGithub(o.github)).catch(() => undefined);
   }, []);
 
+  useEffect(() => {
+    document.title = pendingInvite ? 'Join · CIC' : 'Sign in · CIC';
+  }, []);
+
   if (pendingInvite) return <JoinForm code={pendingInvite} />;
   return (
     <div className="center">
@@ -80,7 +84,7 @@ function JoinForm({ code }: { code: string }) {
     else setError(r.message);
   }
   return (
-    <div className="center">
+    <main className="center">
       <form className="signin" onSubmit={submit}>
         <Brand />
         <div className="stack">
@@ -95,7 +99,7 @@ function JoinForm({ code }: { code: string }) {
         <button className="btn primary" type="submit" disabled={busy || !name.trim()}>{busy ? 'Joining…' : 'Join'}</button>
         <p className="hint">Only join if you know who sent you this link.</p>
       </form>
-    </div>
+    </main>
   );
 }
 

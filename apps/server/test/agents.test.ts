@@ -118,7 +118,9 @@ describe('agent panes', () => {
 
   it('starts a terminal in its own git worktree and streams it', async () => {
     await call(ui, 'projects.setTrusted', { id: projectId, trusted: true });
+    process.env.CIC_HOME = 'the-home-of-this-daemon';
     const r = await call(ui, 'panes.create', { projectId, agent: 'shell', title: 'Worker one', cols: 100, rows: 30 });
+    delete process.env.CIC_HOME;
     expect(r.ok).toBe(true);
     const pane = r.result;
     paneId = pane.id;
@@ -132,6 +134,10 @@ describe('agent panes', () => {
     await until(() => outputOf(paneId).includes('cic-ping-42'));
     const attach = await call(ui, 'panes.attach', { paneId });
     expect(attach.result.buffer).toContain('cic-ping-42');
+    // The daemon's own settings stay its own: an agent working on CIC may start the one it builds.
+    await call(ui, 'panes.input', { paneId, data: process.platform === 'win32' ? 'Write-Output ("home=[" + $env:CIC_HOME + "]")\r' : 'echo "home=[$CIC_HOME]"\r' });
+    await until(() => /home=\[(the-home[^\]]*)?\]/.test(outputOf(paneId)));
+    expect(outputOf(paneId)).toContain('home=[]');
   }, 30_000);
 
   it('gives the agent CIC tools through cic-mcp, scoped to its pane', async () => {
@@ -188,6 +194,8 @@ describe('agent panes', () => {
 
       const claim = await text('cic_claim', { snippetIds: [addId] });
       expect(claim.text).toContain('"contention": []');
+      // Asking again says the same: 0 would read as a refusal.
+      expect((await text('cic_claim', { snippetIds: [addId] })).text).toContain('"claimed": 1');
       const bad = await text('cic_snippet', { id: '0000000000000000' });
       expect(bad.isError).toBe(true);
     } finally {
@@ -208,13 +216,14 @@ describe('agent panes', () => {
   it('maps edits in the worktree to the snippets they touch', async () => {
     const pane = (await call(ui, 'panes.list', { projectId })).result.find((p: any) => p.id === paneId);
     fs.writeFileSync(path.join(pane.cwd, 'calc.py'), 'def add(a, b):\n    return a + b\n\n\ndef total(xs):\n    return add(xs[0], xs[1]) if xs else 0\n');
-    const activity = await until(() => events.filter((e) => e.topic === 'pane.activity' && e.data.paneId === paneId && e.data.touched.length > 0).at(-1), 15_000);
+    // A quiet terminal's folder is looked at every 5th poll (activity.ts): up to 20 s.
+    const activity = await until(() => events.filter((e) => e.topic === 'pane.activity' && e.data.paneId === paneId && e.data.touched.length > 0).at(-1), 24_000);
     const names = (await call(ui, 'snippets.search', { projectId, query: 'total' })).result.items;
     const totalId = names.find((s: any) => s.name === 'total').id;
     expect(activity.data.touched).toEqual([totalId]);
     expect(activity.data.changedFiles).toEqual(['calc.py']);
     expect(activity.data.claimed.length).toBe(1);
-  }, 20_000);
+  }, 30_000);
 
   it('stops a pane, revokes its token, and discards its worktree and branch', async () => {
     const token = server.panes.tokenFor(paneId)!;

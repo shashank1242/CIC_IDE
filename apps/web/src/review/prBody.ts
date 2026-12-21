@@ -1,4 +1,4 @@
-import type { Review, Task } from '@cic/protocol';
+import { agentWords, type Review, type Task } from '@cic/protocol';
 
 /** Default PR description: the task, what the agent said, and how it was verified. */
 export function prBody(task: Task | undefined, review: Review | null): string {
@@ -6,7 +6,9 @@ export function prBody(task: Task | undefined, review: Review | null): string {
   if (task) {
     parts.push(`## ${task.title}`, task.body || '');
     if (task.intent) parts.push(`**Intent:** ${task.intent}`);
-    if (task.summary) parts.push(`**Summary:** ${task.summary}`);
+    // Not what it said of its checks or commits: that is stale by now, and the verification below says it as it is.
+    const words = agentWords(task.summary);
+    if (words) parts.push(`**Summary:** ${words}`);
   }
   if (review) {
     parts.push('### Verification', `- Checks: **${review.state.replace(/_/g, ' ')}**${review.evidence ? ` (${review.evidence})` : ''}`);

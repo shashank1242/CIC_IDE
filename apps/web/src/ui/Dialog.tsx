@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, type ReactNode } from 'react';
+import { leave } from '../lib/motion';
 
 /**
  * A modal built on the browser's own <dialog>: focus stays inside, the page behind is inert,
@@ -26,6 +27,12 @@ export function Dialog({ title, className = '', onClose, children, keepOnBackdro
       d.close();
       if (before instanceof HTMLElement && before.isConnected) before.focus();
     };
+  }, []);
+  // It fades out where it was, as a picture: the page behind is usable at once. (A layout effect: it is
+  // still on the page when this one is undone.)
+  useLayoutEffect(() => {
+    const d = ref.current!;
+    return () => leave(d, getComputedStyle(d, '::backdrop').backgroundColor);
   }, []);
   return (
     <dialog

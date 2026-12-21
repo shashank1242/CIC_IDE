@@ -28,7 +28,7 @@ describe('protocol', () => {
   it('round-trips a project', () => {
     const p = {
       id: 'i', name: 'n', root: '/r', source: { kind: 'git', url: 'https://x/y.git' },
-      trusted: false, addedAt: 1, lastOpenedAt: null,
+      trusted: false, addedAt: 1, lastOpenedAt: null, agent: null, maxAwake: 6,
     };
     expect(Project.parse(p)).toEqual(p);
     expect(Methods['projects.add'].params.safeParse({ path: '' }).success).toBe(false);

@@ -75,10 +75,16 @@ export const Topics = {
   cloneFailed: 'clone.failed',
   /** payload: { paneId, data, start } terminal output; start = offset of data in the pane's output stream */
   paneOutput: 'pane.output',
+  /** payload: { paneId, cols, rows } a terminal's size: one for everybody who looks at it */
+  paneSize: 'pane.size',
   /** payload: Pane */
   paneChanged: 'pane.changed',
   /** payload: PaneNotice */
   paneNotice: 'pane.notice',
+  /** payload: PaneScreen */
+  paneScreen: 'pane.screen',
+  /** payload: Handoff */
+  handoff: 'handoff.changed',
   /** payload: PaneActivity */
   paneActivity: 'pane.activity',
   /** payload: Task */
@@ -93,4 +99,10 @@ export const Topics = {
   skillsChanged: 'skills.changed',
   /** payload: AgentMessage & { projectId } */
   agentMessage: 'agent.message',
+  /** payload: { projectId } a note was written, corrected or removed */
+  notesChanged: 'notes.changed',
+  /** payload: Subtree (a subtree opened, a member moved on, it finished) */
+  subtreeChanged: 'subtree.changed',
+  /** payload: Flow & { projectId } (something passed between panes of a subtree) */
+  subtreeFlow: 'subtree.flow',
 } as const;

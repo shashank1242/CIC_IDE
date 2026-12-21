@@ -1,6 +1,7 @@
 import type { Edge, FileExtract } from '@cic/indexer';
 import type { IndexStats, SnippetDetail, SnippetKind, SnippetLink, SnippetSummary } from '@cic/protocol';
 import type { Db } from '../db.js';
+import type { FileMap } from '../parts.js';
 
 export interface FileRow {
   path: string;
@@ -40,6 +41,9 @@ function summary(r: SnippetRow): SnippetSummary {
     parentId: r.parent_id,
   };
 }
+
+/** Files that mostly pass on what other files define. */
+const PASSES_ON = /(^|\/)(index|__init__|mod)\.[^/]+$/;
 
 function escapeLike(s: string): string {
   return s.replace(/[\\%_]/g, (c) => `\\${c}`);
@@ -195,7 +199,8 @@ export class IndexStore {
   ): { total: number; items: SnippetSummary[] } {
     const where = ['project_id = ?'];
     const args: (string | number)[] = [projectId];
-    let order = 'file, start_line';
+    // With nothing searched for, named code comes first: a list that opens on the keys of a CI file tells a person nothing.
+    let order = opts.file ? 'file, start_line' : "(lang IN ('json', 'jsonc', 'yaml', 'toml', 'ini')), (kind IN ('constant', 'section', 'block', 'rule')), file, start_line";
     const q = opts.query?.trim();
     if (q) {
       const like = `%${escapeLike(q)}%`;
@@ -255,25 +260,107 @@ export class IndexStore {
     return row?.id ?? null;
   }
 
-  positions(projectId: string): Map<string, { x: number; y: number }> {
+  /** Every file with code in it, and how strongly files are linked to each other. Reads a lot: for the background worker. */
+  fileMap(projectId: string): FileMap {
+    const files = (this.db
+      .prepare('SELECT file, COUNT(*) AS n, MAX(end_line) + 1 AS lines FROM snippets WHERE project_id = ? GROUP BY file ORDER BY file')
+      .all(projectId) as { file: string; n: number; lines: number }[]).map((r) => ({ path: r.file, snippets: Number(r.n), lines: Number(r.lines) }));
+    const at = new Map(files.map((f, i) => [f.path, i]));
+    const pairs = this.db
+      .prepare(
+        `SELECT a.file AS f, b.file AS t, SUM(e.weight) AS w, SUM(CASE WHEN e.kind = 'imports' THEN e.weight ELSE 0 END) AS i FROM edges e
+         JOIN snippets a ON a.project_id = e.project_id AND a.id = e.src
+         JOIN snippets b ON b.project_id = e.project_id AND b.id = e.dst
+         WHERE e.project_id = ? AND e.kind != 'contains' AND a.file != b.file GROUP BY a.file, b.file`,
+      )
+      .all(projectId) as { f: string; t: string; w: number; i: number }[];
+    const link = (by: 'w' | 'i') => pairs.filter((r) => r[by] > 0).map((r): [number, number, number] => [at.get(r.f)!, at.get(r.t)!, Number(r[by])]);
+    // An import names a file; a link by name can be a coincidence. Together they are a use, weighed by the names used.
+    // A package is imported through its index file, while the names link to the files behind it: one step through counts.
+    const direct = new Map<string, Set<string>>();
+    for (const r of pairs) if (r.i > 0) direct.set(r.f, (direct.get(r.f) ?? new Set()).add(r.t));
+    const reaches = (f: string, t: string) => direct.get(f)?.has(t) || [...(direct.get(f) ?? [])].some((x) => PASSES_ON.test(x) && direct.get(x)?.has(t));
+    const imports = pairs.filter((r) => r.w > r.i && reaches(r.f, r.t)).map((r): [number, number, number] => [at.get(r.f)!, at.get(r.t)!, Number(r.w - r.i)]);
+    return { files, links: link('w'), imports };
+  }
+
+  /** The snippets of a file that aren't inside another one. */
+  topLevel(projectId: string, file: string): SnippetSummary[] {
+    return (this.db.prepare(`SELECT ${SUMMARY_COLS} FROM snippets WHERE project_id = ? AND file = ? AND parent_id IS NULL ORDER BY start_line`).all(projectId, file) as unknown as SnippetRow[]).map(summary);
+  }
+
+  /** Every snippet of a file, with its code. */
+  wholeFile(projectId: string, file: string): (SnippetSummary & { code: string })[] {
+    return (this.db.prepare(`SELECT ${SUMMARY_COLS}, code FROM snippets WHERE project_id = ? AND file = ? ORDER BY start_line`).all(projectId, file) as unknown as SnippetRow[])
+      .map((r) => ({ ...summary(r), code: r.code ?? '' }));
+  }
+
+  /** Every snippet that other code uses, and by how many. */
+  usedSnippets(projectId: string): { file: string; startLine: number; endLine: number; used: number }[] {
+    return (this.db
+      .prepare(
+        `SELECT s.file, s.start_line, s.end_line, u.n FROM
+           (SELECT dst, COUNT(DISTINCT src) AS n FROM edges WHERE project_id = ? AND kind != 'contains' GROUP BY dst) u
+         JOIN snippets s ON s.project_id = ? AND s.id = u.dst`,
+      )
+      .all(projectId, projectId) as { file: string; start_line: number; end_line: number; n: number }[]).map((r) => ({ file: r.file, startLine: Number(r.start_line), endLine: Number(r.end_line), used: Number(r.n) }));
+  }
+
+  /** Which files import which, for the whole project. Reads a lot: for the background worker. */
+  imports(projectId: string): [from: string, to: string][] {
+    return (this.db
+      .prepare(
+        `SELECT DISTINCT a.file AS f, b.file AS t FROM edges e
+         JOIN snippets a ON a.project_id = e.project_id AND a.id = e.src
+         JOIN snippets b ON b.project_id = e.project_id AND b.id = e.dst
+         WHERE e.project_id = ? AND e.kind = 'imports' AND a.file != b.file`,
+      )
+      .all(projectId) as { f: string; t: string }[]).map((r) => [r.f, r.t]);
+  }
+
+  /** Every outermost snippet that code in other files seems to use, and which files those are. Reads a lot: for the background worker. */
+  users(projectId: string): { id: string; name: string; file: string; from: number; to: number; users: string[] }[] {
     const rows = this.db
-      .prepare('SELECT snippet_id, x, y FROM graph_positions WHERE project_id = ?')
-      .all(projectId) as { snippet_id: string; x: number; y: number }[];
-    return new Map(rows.map((r) => [r.snippet_id, { x: Number(r.x), y: Number(r.y) }]));
+      .prepare(
+        `SELECT b.id, b.name, b.file, b.start_line AS s, b.end_line AS t, a.file AS user FROM edges e
+         JOIN snippets a ON a.project_id = e.project_id AND a.id = e.src
+         JOIN snippets b ON b.project_id = e.project_id AND b.id = e.dst
+         WHERE e.project_id = ? AND e.kind NOT IN ('contains', 'imports') AND a.file != b.file AND b.parent_id IS NULL AND b.kind NOT IN ('block', 'section', 'rule') AND b.name != '' GROUP BY b.id, a.file`,
+      )
+      .all(projectId) as { id: string; name: string; file: string; s: number; t: number; user: string }[];
+    const out = new Map<string, { id: string; name: string; file: string; from: number; to: number; users: string[] }>();
+    for (const r of rows) {
+      const u = out.get(r.id);
+      if (u) u.users.push(r.user);
+      else out.set(r.id, { id: r.id, name: r.name, file: r.file, from: Number(r.s), to: Number(r.t), users: [r.user] });
+    }
+    return [...out.values()];
   }
 
-  pin(projectId: string, positions: { id: string; x: number; y: number }[]): number {
-    const stmt = this.db.prepare('INSERT OR REPLACE INTO graph_positions (project_id, snippet_id, x, y) VALUES (?, ?, ?, ?)');
-    for (const p of positions) stmt.run(projectId, p.id, p.x, p.y);
-    return positions.length;
+  /** The files a file imports from. */
+  importsOf(projectId: string, file: string): string[] {
+    return (this.db
+      .prepare(
+        // CROSS JOIN: start from the file, not from every link of the project.
+        `SELECT DISTINCT b.file AS f FROM snippets a
+         CROSS JOIN edges e ON e.project_id = a.project_id AND e.src = a.id
+         CROSS JOIN snippets b ON b.project_id = e.project_id AND b.id = e.dst
+         WHERE a.project_id = ? AND a.file = ? AND e.kind = 'imports' AND b.file != a.file`,
+      )
+      .all(projectId, file) as { f: string }[]).map((r) => r.f);
   }
 
-  unpin(projectId: string, ids: string[] | null): number {
-    if (ids === null) return Number(this.db.prepare('DELETE FROM graph_positions WHERE project_id = ?').run(projectId).changes);
-    const stmt = this.db.prepare('DELETE FROM graph_positions WHERE project_id = ? AND snippet_id = ?');
-    let n = 0;
-    for (const id of ids) n += Number(stmt.run(projectId, id).changes);
-    return n;
+  /** Links between the snippets of one file. */
+  linksWithin(projectId: string, file: string): { from: string; to: string; weight: number }[] {
+    return (this.db
+      .prepare(
+        // CROSS JOIN: start from the file. Left to itself SQLite reads every link of the project.
+        `SELECT e.src, e.dst, SUM(e.weight) AS w FROM snippets a
+         CROSS JOIN edges e ON e.project_id = a.project_id AND e.src = a.id
+         CROSS JOIN snippets b ON b.project_id = e.project_id AND b.id = e.dst
+         WHERE a.project_id = ? AND a.file = ? AND b.file = a.file AND e.kind != 'contains' GROUP BY e.src, e.dst`,
+      )
+      .all(projectId, file) as { src: string; dst: string; w: number }[]).map((r) => ({ from: r.src, to: r.dst, weight: Number(r.w) }));
   }
 
   summaries(projectId: string, ids: string[]): SnippetSummary[] {

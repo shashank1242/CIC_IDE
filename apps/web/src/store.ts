@@ -3,6 +3,7 @@ import { Topics, type IndexStatus, type Project } from '@cic/protocol';
 import { Connection, daemonSocketUrl, type ConnectionStatus } from './lib/connection';
 import { hasSession } from './lib/session';
 import { placeHash, readPlace, type Page } from './lib/place';
+import { settle, swap } from './lib/motion';
 
 export type { Page };
 
@@ -18,6 +19,16 @@ export interface CloneJob {
   projectId?: string;
 }
 
+export type Look = 'terminals' | 'code';
+const LOOK_KEY = 'cic.look';
+function readLook(): Look {
+  try {
+    return localStorage.getItem(LOOK_KEY) === 'code' ? 'code' : 'terminals';
+  } catch {
+    return 'terminals';
+  }
+}
+
 interface AppState {
   auth: 'checking' | 'signed-in' | 'signed-out';
   /** Why the sign-in screen is showing, when it isn't the first visit. */
@@ -29,15 +40,18 @@ interface AppState {
   error: string | null;
   indexStatus: Record<string, IndexStatus>;
   clone: CloneJob | null;
-  /** A snippet to fly to (from another page, a link or a teammate). The universe view clears it. */
-  goTo: string | null;
-  /** The snippet open on the map. Kept while you look at other pages. */
-  snippet: string | null;
-  setSnippet(id: string | null): void;
-  /** The agent dock is showing. */
-  dock: boolean;
+  /** The part of the project whose terminal is in the middle. Kept while you look at other pages. */
+  part: string;
+  /** The project shows as a plain list of its code instead of terminals. */
+  list: boolean;
+  setList(list: boolean): void;
+  /** Go to a part, from anywhere. `settled`: the address was an alias of it, so don't add a step to Back. */
+  goTo(part: string, settled?: boolean): void;
+  /** Terminals, or the code itself, in the universe. Remembered in this browser. */
+  look: Look;
+  setLook(look: Look): void;
+  /** Go to a snippet's own place. */
   showSnippet(id: string): void;
-  setDock(open: boolean): void;
   setAuth(a: AppState['auth']): void;
   setPage(p: Page): void;
   setError(e: string | null): void;
@@ -58,30 +72,10 @@ export function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-const DOCK_KEY = 'cic.dock';
-
-function rememberDock(open: boolean) {
-  try {
-    localStorage.setItem(DOCK_KEY, open ? 'open' : 'closed');
-  } catch {
-    /* private mode: just not remembered */
-  }
-}
-
-/** On a small screen the dock covers the page, so it starts closed there. */
-function readDock(): boolean {
-  if (innerWidth <= 820) return false;
-  try {
-    return localStorage.getItem(DOCK_KEY) !== 'closed';
-  } catch {
-    return true;
-  }
-}
-
 /** Put where we are in the address. `push`: the browser's Back button returns to where we were. */
 function write(how: 'push' | 'replace') {
-  const { currentProjectId, page, snippet } = useApp.getState();
-  const hash = placeHash({ projectId: currentProjectId, page, snippetId: snippet });
+  const { currentProjectId, page, part } = useApp.getState();
+  const hash = placeHash({ projectId: currentProjectId, page, part });
   if (location.hash === hash) return;
   history[how === 'push' ? 'pushState' : 'replaceState'](null, '', hash || location.pathname + location.search);
 }
@@ -96,26 +90,50 @@ export const useApp = create<AppState>((set, get) => ({
   error: null,
   indexStatus: {},
   clone: null,
-  goTo: null,
-  dock: readDock(),
-  showSnippet: (goTo) => {
-    get().setPage('universe');
-    set({ goTo });
+  look: readLook(),
+  setLook: (look) => {
+    settle();
+    if (look === get().look) return;
+    swap(() => set({ look }));
+    try {
+      localStorage.setItem(LOOK_KEY, look);
+    } catch {
+      /* private mode: until the page is closed */
+    }
   },
-  snippet: null,
-  setSnippet: (snippet) => {
-    set({ snippet });
-    write('replace');
+  part: '',
+  list: false,
+  setList: (list) => {
+    settle();
+    if (list !== get().list) swap(() => set({ list }));
   },
-  setDock: (dock) => {
-    set({ dock });
-    rememberDock(dock);
+  goTo: (part, settled = false) => {
+    settle();
+    if (part === get().part && get().page === 'universe') return get().setList(false);
+    // From another page or the list, the view changes as a whole; between terminals, they travel (see flight.ts).
+    const go = () => {
+      set({ part, page: 'universe', list: false });
+      write(settled ? 'replace' : 'push');
+    };
+    if (get().page !== 'universe' || get().list) swap(go);
+    else go();
+  },
+  showSnippet: (snippetId) => {
+    const projectId = get().currentProjectId;
+    if (!projectId) return;
+    connection.request('parts.locate', { projectId, snippetId }).then(
+      ({ part }) => (part === null ? set({ error: 'That snippet is no longer in the code: it was removed or renamed.' }) : get().goTo(part)),
+      (err) => set({ error: message(err) }),
+    );
   },
   setAuth: (auth) => set({ auth }),
   setPage: (page) => {
+    settle();
     if (page === get().page) return;
-    set({ page });
-    write('push');
+    swap(() => {
+      set({ page });
+      write('push');
+    });
   },
   setError: (error) => set({ error }),
   async openProject(id, page = 'universe') {
@@ -126,18 +144,18 @@ export const useApp = create<AppState>((set, get) => ({
       set((s) => ({
         currentProjectId: id,
         page,
-        goTo: null,
-        snippet: at.projectId === id ? at.snippetId : null,
+        part: at.projectId === id ? at.part : '',
         error: null,
         indexStatus: { ...s.indexStatus, [id]: status },
       }));
       write('push');
+      if (at.projectId === id && at.snippetId) get().showSnippet(at.snippetId);
     } catch (err) {
       set({ error: message(err) });
     }
   },
   closeProject: () => {
-    set({ currentProjectId: null, snippet: null });
+    set({ currentProjectId: null, part: '' });
     write('push');
   },
   async addProject(path) {
@@ -189,14 +207,19 @@ export const useApp = create<AppState>((set, get) => ({
 
 /** Show what the address says (a refresh, a link, or the browser's Back and Forward). */
 function goToAddress() {
+  settle();
   const at = readPlace(location.hash);
   const { currentProjectId, projects, openProject } = useApp.getState();
-  if (!at.projectId) return useApp.setState({ currentProjectId: null, snippet: null });
+  if (!at.projectId) return useApp.setState({ currentProjectId: null, part: '' });
   if (at.projectId !== currentProjectId) {
     if (projects.some((p) => p.id === at.projectId)) void openProject(at.projectId, at.page);
     return;
   }
-  useApp.setState({ page: at.page, ...(at.page === 'universe' ? { snippet: at.snippetId, goTo: at.snippetId } : {}) });
+  const show = () => useApp.setState({ page: at.page, list: false, ...(at.page === 'universe' ? { part: at.part } : {}) });
+  const { page, list } = useApp.getState();
+  if (page !== at.page || list) swap(show);
+  else show();
+  if (at.snippetId) useApp.getState().showSnippet(at.snippetId);
 }
 
 let wired = false;
@@ -209,6 +232,9 @@ export function startConnection(): void {
   }
   wired = true;
   window.addEventListener('popstate', goToAddress);
+  // Browsers can keep a page you left, connection included: to teammates you would still be here, holding a keyboard.
+  window.addEventListener('pagehide', () => connection.stop());
+  window.addEventListener('pageshow', (e) => e.persisted && useApp.getState().auth === 'signed-in' && connection.start());
   connection.onStatus((status) => {
     useApp.setState({ status });
     if (status === 'closed') {

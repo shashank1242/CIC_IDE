@@ -12,10 +12,13 @@ export function createShipHandlers(ship: ShipService, audit: (userId: string, ac
   };
   return {
     'ship.status': ({ paneId }) => ship.status(paneId),
+    'ship.waiting': ({ projectId }) => ship.waiting(projectId),
     'ship.commit': ({ paneId, message }) => ship.commit(paneId, message),
     'ship.push': ({ paneId, override }, scope) => ship.push(paneId, override, by(scope)),
     'ship.pr': ({ paneId, ...opts }, scope) => ship.pr(paneId, { ...opts, by: by(scope) }),
     'ship.merge': ({ paneId, base, override }, scope) => ship.merge(paneId, base, override, by(scope)),
+    'ship.approveTogether': ({ paneId, signatures }, scope) => ship.approveTogether(paneId, signatures, by(scope)),
+    'ship.mergeTogether': ({ paneId, base }, scope) => ship.mergeTogether(paneId, base, by(scope)),
     'git.provider': () => ship.provider(),
     'git.setProvider': ({ kind }) => ship.setProvider(kind),
     'git.setToken': ({ token }, scope) => {

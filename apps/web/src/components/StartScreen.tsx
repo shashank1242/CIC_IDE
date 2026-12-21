@@ -1,10 +1,11 @@
-import { Suspense, lazy, useEffect, useState, type FormEvent } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { MethodResult } from '@cic/protocol';
 import { connection, message, useApp } from '../store';
 import { ErrorBanner } from './ErrorBanner';
 import { FolderBrowser } from './FolderBrowser';
 import { PresenceBar } from '../team/PresenceBar';
 import { Icon, Mark } from '../ui/Icon';
+import { Dialog } from '../ui/Dialog';
 
 const TeamPage = lazy(() => import('../team/TeamPage').then((m) => ({ default: m.TeamPage })));
 
@@ -18,33 +19,41 @@ const opened = (t: number | null) => {
 export function StartScreen() {
   const all = useApp((s) => s.projects);
   const status = useApp((s) => s.status);
-  const { openProject, removeProject } = useApp.getState();
+  const { openProject } = useApp.getState();
   const [teamOpen, setTeamOpen] = useState(false);
+  const [removing, setRemoving] = useState<{ id: string; name: string } | null>(null);
+  const back = useRef(false);
   const projects = [...all].sort((a, b) => (b.lastOpenedAt ?? b.addedAt) - (a.lastOpenedAt ?? a.addedAt));
   const first = projects.length === 0;
+  useEffect(() => {
+    document.title = teamOpen ? 'Team · CIC' : 'Projects · CIC';
+  }, [teamOpen]);
 
+  // Instead of the projects, not on top of them: what can't be seen must not be reached with Tab either.
+  if (teamOpen) {
+    return (
+      <main className="team-overlay" tabIndex={-1} data-home="" aria-label="Team">
+        <Suspense fallback={null}><TeamPage onClose={() => { back.current = true; setTeamOpen(false); }} /></Suspense>
+      </main>
+    );
+  }
   return (
     <div className="page">
-      <main className="start">
+      <main className="start" tabIndex={-1} data-home="" aria-label="Projects">
         <header className="start-head">
           <Mark size={24} />
           <h1>CIC</h1>
           <span className="grow" />
           {status !== 'open' && <span className="meta row" role="status"><i className={`dot ${status}`} />{status === 'connecting' ? 'Connecting…' : 'Disconnected, retrying…'}</span>}
           <PresenceBar />
-          <button className="btn ghost" onClick={() => setTeamOpen(true)}><Icon name="team" /> Team</button>
+          <button className="btn ghost" autoFocus={back.current} onClick={() => setTeamOpen(true)}><Icon name="team" /> Team</button>
         </header>
-        {teamOpen && (
-          <div className="team-overlay">
-            <Suspense fallback={null}><TeamPage onClose={() => setTeamOpen(false)} /></Suspense>
-          </div>
-        )}
         <ErrorBanner />
         {first ? (
           <>
             <div className="intro">
               <h2>See your whole codebase, and put agents to work in it</h2>
-              <p>Open a project and CIC draws it as a map: every function, class and style is a point, linked to what it uses. Then hand pieces of it to Claude Code, Codex or other agents, and review exactly what they changed.</p>
+              <p>Open a project and each part of it gets a terminal with its own agent, drawn as its own code. Tell the main one what you want: it does the work or hands pieces to the others, and you review exactly what they changed before anything is merged.</p>
             </div>
             <div className="start-add first"><OpenFolder /><Clone /></div>
           </>
@@ -60,7 +69,7 @@ export function StartScreen() {
                       <span className="meta">{opened(p.lastOpenedAt)}</span>
                       <span className="path-end mono meta"><bdi>{p.root}</bdi></span>
                     </button>
-                    <button className="btn ghost small icon-only" aria-label={`Remove ${p.name} from this list`} title="Remove from this list (the files stay where they are)" onClick={() => removeProject(p.id)}>
+                    <button className="btn ghost small icon-only" aria-label={`Remove ${p.name} from this list`} title="Remove from this list (the files stay where they are)" onClick={() => setRemoving({ id: p.id, name: p.name })}>
                       <Icon name="close" size={14} />
                     </button>
                   </li>
@@ -71,7 +80,42 @@ export function StartScreen() {
           </div>
         )}
       </main>
+      {removing && <RemoveProject project={removing} onClose={() => setRemoving(null)} />}
     </div>
+  );
+}
+
+const list = (names: string[]) => (names.length <= 3 ? names.join(names.length === 2 ? ' and ' : ', ').replace(/, ([^,]*)$/, ' and $1') : `${names.slice(0, 3).join(', ')} and ${names.length - 3} more`);
+
+/** Removing a project stops every agent in it, for everyone: ask first, and name what stops. */
+function RemoveProject({ project, onClose }: { project: { id: string; name: string }; onClose: () => void }) {
+  const [what, setWhat] = useState<MethodResult<'projects.removal'> | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  useEffect(() => {
+    connection.request('projects.removal', { id: project.id }).then(setWhat, (e) => setFailed(message(e)));
+  }, [project.id]);
+  const n = what?.awake.length ?? 0;
+  return (
+    <Dialog title={`Remove ${project.name} from CIC?`} alert onClose={onClose}>
+      {failed ? <p>{failed}</p> : !what ? <p className="muted">Looking at what would stop…</p> : (
+        <>
+          {n > 0
+            ? <p><b>This stops {n === 1 ? 'the agent' : `all ${n} agents`} at work in it, for everyone: {list(what.awake)}.</b> What they were doing is cut off.</p>
+            : <p>No agent is awake in it.</p>}
+          {what.people.length > 0 && <p>{list(what.people)} {what.people.length === 1 ? 'is' : 'are'} in it right now and will lose it too.</p>}
+          <p>
+            {what.openTasks > 0 ? `Its ${what.openTasks} open task${what.openTasks === 1 ? '' : 's'}, and everything` : 'Everything'} CIC knows of it (tasks, handoffs, reviews) goes with it.
+            {' '}The files stay where they are, and you can open the folder again later.
+          </p>
+        </>
+      )}
+      <div className="dialog-foot">
+        <button className="btn" data-autofocus onClick={onClose}>Keep it</button>
+        <button className="btn danger" disabled={!what} onClick={() => { onClose(); void useApp.getState().removeProject(project.id); }}>
+          {n > 0 ? `Stop ${n === 1 ? 'the agent' : `${n} agents`} and remove` : 'Remove'}
+        </button>
+      </div>
+    </Dialog>
   );
 }
 
@@ -179,7 +223,8 @@ function Clone() {
               <>
                 <div className="row">
                   <span className="grow">{clone.phase}…</span>
-                  {clone.percent !== null && <span>{clone.percent}%</span>}
+                  {/* Not announced at every percent: the phase is. */}
+                  {clone.percent !== null && <span aria-hidden="true">{clone.percent}%</span>}
                 </div>
                 <div className="progress"><div style={{ width: `${clone.percent ?? 5}%` }} /></div>
               </>

@@ -1,29 +1,20 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type * as Monaco from 'monaco-editor';
 import type { CoeditState, SnippetDetail } from '@cic/protocol';
 import { RpcFailure } from '../lib/connection';
-import { connection, message } from '../store';
 import { loadMonaco, monacoLanguage } from './monaco';
 import { SharedSnippet } from './coedit';
-import { setSnippetDrag, useAgents } from '../agents/store';
-import { TaskDialog } from '../agents/TaskDialog';
-import { displayName } from '../lib/universe';
+import { connection, message, useApp } from '../store';
 import { Icon } from '../ui/Icon';
+import { tabKeys } from '../ui/tabs';
 import { LinkList, neighbours } from './LinkList';
 import { useTeam } from '../team/store';
 
 interface Props {
   projectId: string;
   nodeId: string;
-  /** Bumped when the index changes, so the snippet's details reload. */
-  version: number;
-  focusHops: number | null;
   onNavigate(id: string): void;
-  onClose(): void;
-  onFocus(hops: number | null): void;
   onRenamed(id: string): void;
-  /** The edge that resizes this panel. */
-  children?: ReactNode;
 }
 
 type SaveState = { kind: 'idle' } | { kind: 'saving' } | { kind: 'saved' } | { kind: 'error'; text: string; conflict: boolean };
@@ -32,15 +23,15 @@ type SaveState = { kind: 'idle' } | { kind: 'saving' } | { kind: 'saved' } | { k
  * The open snippet. Its code is a shared document: everyone who opens the same
  * snippet edits it together live, and anyone can save it (see coedit.ts).
  */
-export function Inspector({ projectId, nodeId, version, focusHops, onNavigate, onClose, onFocus, onRenamed, children }: Props) {
+export function Inspector({ projectId, nodeId, onNavigate, onRenamed }: Props) {
+  // Its details reload when the index changes.
+  const version = useApp((s) => s.indexStatus[projectId]?.stats?.indexedAt ?? 0);
   const [detail, setDetail] = useState<SnippetDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [room, setRoom] = useState<CoeditState | null>(null);
   const [save, setSave] = useState<SaveState>({ kind: 'idle' });
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [direction, setDirection] = useState<'incoming' | 'outgoing'>('incoming');
-  const [giving, setGiving] = useState(false);
-  const canGive = useAgents((s) => s.projectId === projectId);
   /** Unsaved edits the daemon lost (it restarted), offered back. */
   const [lost, setLost] = useState<string | null>(null);
   const host = useRef<HTMLDivElement>(null);
@@ -105,6 +96,8 @@ export function Inspector({ projectId, nodeId, version, focusHops, onNavigate, o
         renderLineHighlight: 'line',
         padding: { top: 8 },
         readOnly: true,
+        // Tab indents here, so there has to be another way out.
+        ariaLabel: 'Code of this snippet. Control and backquote leaves it.',
       });
       // Undo / redo your own changes only, never a teammate's.
       ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyZ, () => shared.current?.undo());
@@ -208,48 +201,13 @@ export function Inspector({ projectId, nodeId, version, focusHops, onNavigate, o
     }
   }
 
-  const title = detail ? displayName(detail) : '…';
   const working = save.kind === 'saving' || Boolean(room?.saving);
   return (
-    <aside className="inspector" aria-label="Snippet inspector">
-      {children}
-      <header className="inspector-head">
-        <div className="inspector-title">
-          <span
-            className="grip draggable"
-            title="Drag onto an agent to give it a task"
-            draggable={Boolean(detail)}
-            onDragStart={(e) => detail && setSnippetDrag(e, { ids: [detail.id], labels: [title] })}
-          >
-            <Icon name="grip" />
-          </span>
-          <h2 className="clip grow" title={title}>{title}</h2>
-          <button className="btn ghost small icon-only" onClick={onClose} aria-label="Close" title="Close (Esc)"><Icon name="close" /></button>
-        </div>
-        {detail && (
-          <div className="inspector-meta">
-            <span className={`kind k-${detail.kind}`}>{detail.kind}</span>
-            <span className="path-end meta mono"><bdi>{detail.file}:{detail.startLine + 1}–{detail.endLine + 1}</bdi></span>
-          </div>
-        )}
-      </header>
+    <div className="inspector">
       <div className="inspector-actions">
-        {canGive && (
-          <button className="btn small" disabled={!detail} onClick={() => setGiving(true)} title="Make a task about this snippet">
-            <Icon name="send" size={14} /> Give to agent
-          </button>
-        )}
-        <button className={`btn small ${focusHops ? 'on' : 'ghost'}`} aria-pressed={focusHops !== null} onClick={() => onFocus(focusHops ? null : 1)} title="Show only this snippet and what it is linked to (F)">
-          <Icon name="target" size={14} /> Focus
-        </button>
-        {focusHops !== null && (
-          <div className="segmented" role="radiogroup" aria-label="How far from this snippet">
-            {[1, 2, 3].map((h) => (
-              <button key={h} role="radio" aria-checked={focusHops === h} aria-label={`${h} ${h === 1 ? 'step' : 'steps'} away`} title={`${h} ${h === 1 ? 'step' : 'steps'} away`} onClick={() => onFocus(h)}>{h}</button>
-            ))}
-          </div>
-        )}
+        {detail && <span className="path-end meta mono"><bdi>{detail.file}:{detail.startLine + 1}–{detail.endLine + 1}</bdi></span>}
         <span className="grow" />
+        <span className="meta leave"><span className="kbd">Ctrl `</span> leaves the code</span>
         <span className="small" role="status">
           {working ? <span className="muted">Saving…</span>
             : save.kind === 'saved' && !dirty ? <span className="ok">Saved</span>
@@ -267,7 +225,7 @@ export function Inspector({ projectId, nodeId, version, focusHops, onNavigate, o
           <Icon name="alert" />
           <span className="grow">This throws away everyone's unsaved edits here.</span>
           <button className="btn danger small" onClick={() => void discard()}>Discard for all</button>
-          <button className="btn ghost small" onClick={() => setConfirmDiscard(false)}>Keep</button>
+          <button className="btn ghost small" autoFocus onClick={() => setConfirmDiscard(false)}>Keep</button>
         </div>
       )}
       {save.kind === 'error' && (
@@ -318,7 +276,7 @@ export function Inspector({ projectId, nodeId, version, focusHops, onNavigate, o
       <div className="editor-host" ref={host} />
       {detail && (
         <div className="inspector-links">
-          <div className="segmented" role="tablist" aria-label="Links">
+          <div className="segmented" role="tablist" aria-label="Links" onKeyDown={tabKeys}>
             <button role="tab" aria-selected={direction === 'incoming'} onClick={() => setDirection('incoming')}>Used by <span className="n">{neighbours(detail.incoming)}</span></button>
             <button role="tab" aria-selected={direction === 'outgoing'} onClick={() => setDirection('outgoing')}>Uses <span className="n">{neighbours(detail.outgoing)}</span></button>
           </div>
@@ -329,7 +287,6 @@ export function Inspector({ projectId, nodeId, version, focusHops, onNavigate, o
           />
         </div>
       )}
-      {giving && detail && <TaskDialog pane={null} snippets={{ ids: [detail.id], labels: [title] }} onClose={() => setGiving(false)} />}
-    </aside>
+    </div>
   );
 }

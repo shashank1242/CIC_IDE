@@ -281,12 +281,12 @@ describe('presence and pane keyboard locks', () => {
     const ownerId = (await call(owner, 'team.me')).result.id;
 
     const seen = nextEvent(owner, 'presence', (list) => list.some((p: any) => p.userId === bobId && p.snippetId === 'abc'));
-    await call(bob, 'presence.update', { projectId, page: 'universe', snippetId: 'abc', editingSnippetId: null, paneId: null });
+    await call(bob, 'presence.update', { projectId, page: 'universe', part: null, snippetId: 'abc', editingSnippetId: null, paneId: null });
     expect((await seen).find((p: any) => p.userId === bobId)).toMatchObject({ name: 'Bobby', page: 'universe' });
 
     const pane = (await call(owner, 'panes.create', { projectId, agent: 'shell', isolate: false })).result;
     expect(pane.startedBy).toBe(ownerId);
-    await call(bob, 'presence.update', { projectId, page: 'universe', snippetId: null, editingSnippetId: null, paneId: pane.id });
+    await call(bob, 'presence.update', { projectId, page: 'universe', part: null, snippetId: null, editingSnippetId: null, paneId: pane.id });
 
     // Bob types first: the pane is his
     const locked = nextEvent(owner, 'pane.lock', (l) => l.paneId === pane.id && l.userId === bobId);
@@ -295,6 +295,8 @@ describe('presence and pane keyboard locks', () => {
     // the owner can watch but not type, and can't hand it a task
     const denied = await call(owner, 'panes.input', { paneId: pane.id, data: 'x' });
     expect(denied).toMatchObject({ ok: false, error: { code: 'pane_in_use', message: expect.stringContaining('Bobby') } });
+    // the terminal keeps the size of Bob's window, who types there; the owner's only looks
+    expect(await call(bob, 'panes.resize', { paneId: pane.id, cols: 90, rows: 25 })).toMatchObject({ ok: true, result: { ok: true } });
     expect(await call(owner, 'panes.resize', { paneId: pane.id, cols: 80, rows: 20 })).toMatchObject({ ok: true, result: { ok: false } });
     expect(await call(owner, 'tasks.create', { projectId, title: 't', paneId: pane.id })).toMatchObject({ ok: false, error: { code: 'pane_in_use' } });
     expect((await call(owner, 'tasks.list', { projectId })).result).toHaveLength(0);
@@ -304,7 +306,7 @@ describe('presence and pane keyboard locks', () => {
     expect(await call(owner, 'panes.takeover', { paneId: pane.id })).toMatchObject({ ok: true, result: { userId: ownerId } });
     expect(await call(bob, 'panes.input', { paneId: pane.id, data: 'y' })).toMatchObject({ ok: false, error: { code: 'pane_in_use' } });
     // the owner looks away from the pane: it frees up
-    await call(owner, 'presence.update', { projectId, page: 'tasks', snippetId: null, editingSnippetId: null, paneId: null });
+    await call(owner, 'presence.update', { projectId, page: 'tasks', part: null, snippetId: null, editingSnippetId: null, paneId: null });
     expect((await call(owner, 'panes.locks')).result.filter((l: any) => l.paneId === pane.id && l.userId)).toHaveLength(0);
     expect(await call(bob, 'panes.input', { paneId: pane.id, data: 'z' })).toMatchObject({ ok: true });
     // Bob disconnecting releases it too

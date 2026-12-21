@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { Topics } from '@cic/protocol';
+import { Topics, type Pane } from '@cic/protocol';
 import path from 'node:path';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
@@ -17,6 +17,13 @@ import { IndexStore } from './indexing/store.js';
 import { ProjectRegistry } from './projects/registry.js';
 import { CloneManager } from './repos/clone.js';
 import { GraphService } from './graph.js';
+import { PartsService } from './parts.js';
+import { Handoffs } from './agents/handoffs.js';
+import { Briefs } from './agents/brief.js';
+import { Subtrees } from './agents/subtrees.js';
+import { createSubtreeHandlers } from './agents/subtree-handlers.js';
+import { History } from './history.js';
+import { Notes } from './agents/notes.js';
 import { dispatch, type Scope } from './rpc.js';
 import { createRequire } from 'node:module';
 import { ActivityTracker } from './agents/activity.js';
@@ -32,6 +39,7 @@ import { ShipService } from './ship/service.js';
 import { createShipHandlers } from './ship/handlers.js';
 import { TeamStore } from './team/store.js';
 import { LiveTeam } from './team/live.js';
+import { Viewers } from './team/viewers.js';
 import { Throttle } from './team/throttle.js';
 import { GitHubDeviceFlow } from './team/github.js';
 import { SharingService } from './team/sharing.js';
@@ -55,6 +63,7 @@ export interface CicServer {
   agents: AgentStore;
   team: TeamStore;
   coedit: CoeditService;
+  subtrees: Subtrees;
   /** Run one RPC as a given caller (tests and internal tools); same checks as the WebSocket path. */
   invoke(method: string, params: unknown, scope: Scope): Promise<import('@cic/protocol').ServerMessage>;
   index: IndexService;
@@ -114,10 +123,18 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
   const index = new IndexService(indexStore, hub, app.log);
   const clones = new CloneManager(config.workspaceRoot, projects, hub, config.allowLocalRemotes ?? false);
   const graph = new GraphService(indexStore, index.workers);
+  const parts = new PartsService(indexStore, index.workers, (id) => {
+    const p = projects.get(id);
+    return p ? (index.status(p).stats?.indexedAt ?? 0) : 0;
+  });
   const agents = new AgentStore(db);
   let boundPort = config.port;
   const skills = new SkillStore(db, config.cicHome);
   const notices = new PaneNotices(hub);
+  /** Waking or stopping an agent starts or stops the clock of what it works on. */
+  const clocksChanged = (pane: Pane) => {
+    for (const t of agents.listTasks(pane.projectId)) if (t.paneId === pane.id && t.status === 'working') hub.broadcast(Topics.taskChanged, t);
+  };
   const panes = new PaneManager({
     store: agents,
     hub,
@@ -127,12 +144,52 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
     log: app.log,
     skillsFor: (project) => skills.effective(project.id, project.root),
     notices,
+    current: (id) => projects.get(id),
     // Install dependencies right away, so the agent can run the project's tests.
-    onStarted: (project, pane) => void review.prepare(project, pane).catch((err) => app.log.warn({ err, pane: pane.id }, 'worktree setup failed')),
+    onStarted: (project, pane) => {
+      clocksChanged(pane);
+      void review.prepare(project, pane).catch((err) => app.log.warn({ err, pane: pane.id }, 'worktree setup failed'));
+      void handoffs.pump(project.id);
+      void subtrees.pump(project.id);
+    },
+    // Another lockfile may have arrived with the newer code.
+    onCaughtUp: (project, pane) => {
+      void review.prepare(project, pane).catch((err) => app.log.warn({ err, pane: pane.id }, 'worktree setup failed'));
+      void activity.refresh(pane.id).catch(() => undefined);
+    },
+    onExited: (pane) => {
+      clocksChanged(pane);
+      live.forgetPane(pane.id);
+      void handoffs.pump(pane.projectId);
+      void subtrees.pump(pane.projectId);
+    },
+    held: (paneId) => live.lockOf(paneId).userId !== null,
     ...(config.delivery ? { delivery: config.delivery } : {}),
+    ...(config.stallMs ? { stallMs: config.stallMs } : {}),
+    onStalled: clocksChanged,
   });
+  const viewers = new Viewers((paneId, cols, rows) => void panes.resize(paneId, cols, rows));
   const review = new ReviewService({ db, hub, projects, agents, panes, index, indexStore, graph, cicHome: config.cicHome, notices, log: app.log, skills, live });
   const activity = new ActivityTracker(panes, agents, indexStore, hub, (id) => projects.get(id), (pane) => review.snapshot(pane));
+  const handoffs: Handoffs = new Handoffs({
+    db, hub, projects, agents, panes, parts, activity, log: app.log,
+    summaries: (projectId, ids) => indexStore.summaries(projectId, ids),
+    inUse: (paneId) => live.lockOf(paneId).userId !== null || live.listPresence().some((p) => p.paneId === paneId),
+    whenFree: (paneId, fn) => live.whenFree(paneId, fn),
+    brief: (project, part, without, most) => briefs.tell(project, part, without, most),
+    objection: (task) => review.objection(task),
+  });
+  const history = new History();
+  const notes = new Notes({ db, hub });
+  const briefs = new Briefs({
+    agents, parts, history, notes, index: indexStore,
+    handoffs: (id) => handoffs.list(id), reports: (id) => review.listReports(id), proofs: (id) => review.proofs(id),
+  });
+  const subtrees = new Subtrees({
+    db, hub, projects, agents, panes, parts, handoffs, notes, log: app.log,
+    brief: (project, part, most) => briefs.tell(project, part, null, most),
+    whenFree: (paneId, fn) => live.whenFree(paneId, fn),
+  });
   const sharing = new SharingService({
     db,
     cicHome: config.cicHome,
@@ -163,27 +220,47 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
     ...(config.allowLocalRemotes ? { allowLocalRemotes: true } : {}),
     onCheckoutChanged: (p) => void index.index(p).catch(() => undefined),
   });
-  hub.onConnClosed((conn) => coedit.leave(conn));
+  hub.onConnClosed((conn) => {
+    coedit.leave(conn);
+    // A closed tab no longer holds a keyboard, even while the same person has CIC open elsewhere.
+    for (const { paneId, userId } of viewers.left(conn)) if (!viewers.watches(userId, paneId)) live.release(paneId, userId);
+  });
   const handlers = {
     ...createHandlers({
-      version: VERSION, startedAt, audit: (userId, action, detail) => team.audit(userId, action, detail), cicHome: config.cicHome, projects, hub, index, indexStore, clones, graph,
-      onProjectRemoved: (id) => {
+      version: VERSION, startedAt, audit: (userId, action, detail) => team.audit(userId, action, detail), cicHome: config.cicHome, projects, hub, index, indexStore, clones, graph, parts,
+      about: (project, part) => briefs.about(project, part),
+      edited: (project, file) => briefs.edited(project, file),
+      onAgentsChanged: (id) => void handoffs.pump(id),
+      stopAgents: (id) => {
+        history.forget(id);
+        handoffs.stopping(id);
+        subtrees.stopping(id);
         for (const pane of agents.listPanes(id)) panes.close(pane.id);
       },
+      whatStops: (id, userId) => ({
+        awake: panes.livePanes().filter((p) => p.projectId === id).map((p) => p.title),
+        openTasks: agents.listTasks(id).filter((t) => t.status !== 'shipped' && t.status !== 'cancelled').length,
+        people: live.listPresence().filter((p) => p.projectId === id && p.userId !== userId).map((p) => p.name),
+      }),
     }),
     ...createAgentHandlers({
-      projects, hub, panes, agents, index, indexStore, graph, activity, live, notices,
+      projects, hub, panes, agents, index, indexStore, graph, parts, briefs, notes, handoffs, activity, live, viewers, notices,
       signature: (pane) => review.signature(pane),
-      onTaskComplete: (task) => review.onTaskComplete(task),
+      onTaskComplete: (task, again) => {
+        review.onTaskComplete(task);
+        handoffs.onTaskComplete(task, again);
+      },
       onDiscard: (pane) => review.forgetPane(pane),
     }),
     ...createReviewHandlers({ projects, agents, review }),
+    ...createSubtreeHandlers({ projects, agents, subtrees }),
     ...createSkillHandlers({ projects, skills, panes, hub }),
-    ...createTeamHandlers({ team, live, hub, sharing, agents, coedit }),
+    ...createTeamHandlers({ team, live, hub, sharing, agents, coedit, viewers }),
     ...createRepoHandlers({ projects, branches, hub, team }),
     ...createShipHandlers(
       new ShipService({
         db, hub, projects, agents, review, worktreesRoot: panes.worktreesRoot,
+        setBase: (project, paneId, baseRef) => panes.setBase(project, paneId, baseRef, null),
         ...(config.githubApi ? { githubApi: config.githubApi } : {}),
         ...(config.tokenStore ? { tokens: config.tokenStore } : {}),
         audit: (userId, action, detail) => team.audit(userId, action, detail),
@@ -370,6 +447,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
   let tidying: Promise<void> = Promise.resolve();
   const alive = new WeakMap<WebSocket, boolean>();
   const heartbeat = setInterval(() => {
+    agents.saveClocks();
     for (const ws of wss.clients) {
       if (alive.get(ws) === false) {
         ws.terminate();
@@ -423,6 +501,8 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
       boundPort = port;
       // Only now is it certain that no other CIC is running these panes.
       agents.markAllExited();
+      handoffs.afterRestart();
+      subtrees.afterRestart();
       activity.start();
       team.tidy();
       // One project at a time, in the background: snapshots pile up as loose files.
@@ -436,12 +516,16 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
     },
     team,
     coedit,
+    subtrees,
     async close() {
       closing.abort();
       await tidying;
       clones.closeAll();
+      handoffs.close();
+      subtrees.close();
       await activity.stop();
       panes.closeAll();
+      agents.saveClocks();
       await review.close();
       hub.closeAll();
       clearInterval(heartbeat);

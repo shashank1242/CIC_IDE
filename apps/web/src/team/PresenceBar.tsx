@@ -1,5 +1,6 @@
 import type { Presence, User } from '@cic/protocol';
 import { useApp } from '../store';
+import { useAgents } from '../agents/store';
 import { useTeam } from './store';
 import { PAGE_IDS } from '../lib/place';
 
@@ -17,6 +18,7 @@ function where(p: Presence): string {
   const projects = useApp.getState().projects;
   const project = p.projectId ? projects.find((x) => x.id === p.projectId)?.name : null;
   const parts = [project, p.page ? PAGE_NAMES[p.page] ?? p.page : null].filter(Boolean);
+  if (p.part) parts.push(p.part.replace(/#.*$/, ''));
   if (p.editingSnippetId) parts.push('editing a snippet');
   return parts.join(' · ') || 'online';
 }
@@ -27,7 +29,13 @@ export async function follow(p: Presence): Promise<void> {
   const page = PAGE_IDS.find((x) => x === p.page);
   if (p.projectId && p.projectId !== app.currentProjectId) await app.openProject(p.projectId, page);
   if (p.projectId && page) app.setPage(page);
-  if (p.snippetId && p.page === 'universe') app.showSnippet(p.snippetId);
+  if (p.part !== null && p.page === 'universe') {
+    // A place can have several terminals: the one they are looking at.
+    if (p.paneId) useAgents.setState({ activePane: p.paneId });
+    // And see it the way they do: as terminals, or as the code.
+    if (p.look) app.setLook(p.look);
+    app.goTo(p.part);
+  }
 }
 
 export function Avatar({ user, presence, me }: { user: Pick<User, 'name' | 'color'>; presence?: Presence; me?: boolean }) {

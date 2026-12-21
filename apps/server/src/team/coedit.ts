@@ -10,8 +10,8 @@ const lf = (s: string) => s.replace(/\r\n?/g, '\n');
 const toB64 = (u: Uint8Array) => Buffer.from(u).toString('base64');
 const fromB64 = (s: string) => new Uint8Array(Buffer.from(s, 'base64'));
 
-/** Unsaved shared edits survive everyone dropping off this long (a reconnect merges back in). */
-const EMPTY_ROOM_GRACE_MS = 60_000;
+/** Unsaved shared edits survive everyone dropping off this long: going to look at another terminal must not cost them. */
+const EMPTY_ROOM_GRACE_MS = 12 * 3600_000;
 /** Origin of changes the daemon makes itself (file changed, discard). */
 const SERVER = 'server';
 

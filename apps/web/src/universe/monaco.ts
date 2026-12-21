@@ -1,4 +1,5 @@
 import type * as Monaco from 'monaco-editor';
+import { THEME } from '../styles/theme';
 
 let loading: Promise<typeof Monaco> | null = null;
 
@@ -31,19 +32,19 @@ export function loadMonaco(): Promise<typeof Monaco> {
       inherit: true,
       rules: [],
       colors: {
-        'editor.background': '#08090d',
-        'editor.lineHighlightBackground': '#12151c',
-        'editorLineNumber.foreground': '#6d768a',
-        'editorLineNumber.activeForeground': '#b3bac9',
-        'editorCursor.foreground': '#7cb0ff',
-        'editor.selectionBackground': '#2b4468',
-        'diffEditor.insertedTextBackground': '#62d29626',
-        'diffEditor.removedTextBackground': '#ff7f8526',
-        'diffEditor.insertedLineBackground': '#62d29614',
-        'diffEditor.removedLineBackground': '#ff7f8514',
-        'scrollbarSlider.background': '#3d445588',
-        'scrollbarSlider.hoverBackground': '#525b70aa',
-        'editorGutter.background': '#08090d',
+        'editor.background': THEME.bg,
+        'editor.lineHighlightBackground': THEME.panel,
+        'editorLineNumber.foreground': THEME.text3,
+        'editorLineNumber.activeForeground': THEME.text2,
+        'editorCursor.foreground': THEME.gold,
+        'editor.selectionBackground': THEME.blueDeep,
+        'diffEditor.insertedTextBackground': '#74d8a026',
+        'diffEditor.removedTextBackground': '#ff857c26',
+        'diffEditor.insertedLineBackground': '#74d8a014',
+        'diffEditor.removedLineBackground': '#ff857c14',
+        'scrollbarSlider.background': '#55555288',
+        'scrollbarSlider.hoverBackground': '#6a6a66aa',
+        'editorGutter.background': THEME.bg,
       },
     });
     monaco.editor.setTheme('cic'); // also for code coloured without an editor (the list view)

@@ -69,6 +69,88 @@ export async function unmergedWork(root: string, dir: string): Promise<{ files: 
   return { files: status.stdout.split('\n').filter(Boolean).length, commits: commits.code === 0 ? Number(commits.stdout.trim()) : 0 };
 }
 
+/**
+ * Bring a worktree up to the main checkout, if nothing in it would be lost or mixed in: no changed files, and no
+ * commits that aren't in the main checkout yet. Returns the commit it is at then, or null when it was left alone.
+ */
+export async function catchUp(root: string, dir: string, baseRef: string | null): Promise<string | null> {
+  const status = await git(dir, ['status', '--porcelain', '--untracked-files=all']);
+  if (status.code !== 0 || status.stdout.trim()) return null;
+  const head = await commitAt(root);
+  if (!head) return null;
+  // Fails when the branch has commits that aren't in the main checkout: its own, or someone's it started from and added nothing to.
+  if ((await git(dir, ['merge', '--ff-only', head], 180_000)).code !== 0 && ((await commitAt(dir)) !== baseRef || (await git(dir, ['reset', '--keep', head], 180_000)).code !== 0)) return null;
+  return (await commitAt(dir)) === head ? head : null;
+}
+
+const commitAt = async (dir: string, ref = 'HEAD'): Promise<string> => (await git(dir, ['rev-parse', ref])).stdout.trim();
+/** Both hold exactly the same files. */
+export const sameFiles = async (dir: string, a: string, b: string): Promise<boolean> => (await commitAt(dir, `${a}^{tree}`)) === (await commitAt(dir, `${b}^{tree}`));
+
+/** For commits that only carry work from one copy to another: they work without knowing who the person is. */
+const AS_CIC = { GIT_AUTHOR_NAME: 'CIC', GIT_AUTHOR_EMAIL: 'cic@localhost', GIT_COMMITTER_NAME: 'CIC', GIT_COMMITTER_EMAIL: 'cic@localhost' };
+
+/** A worktree as it is now, new files included, as a commit on top of its own. Its branch, index and files stay as they are. */
+export function commitOfNow(dir: string, message: string): Promise<string> {
+  return withIndex(dir, async (run) => {
+    const need = (r: GitResult) => {
+      if (r.code !== 0) throw new Error(r.stderr.trim() || 'Cannot read the files of that copy');
+      return r.stdout.trim();
+    };
+    need(await run(['read-tree', 'HEAD']));
+    need(await run(['add', '-A', '--', '.'], 180_000));
+    const tree = need(await run(['write-tree']));
+    if (tree === (await commitAt(dir, 'HEAD^{tree}'))) return commitAt(dir);
+    return need(await git(dir, ['commit-tree', tree, '-p', 'HEAD', '-m', message], 60_000, { env: AS_CIC }));
+  });
+}
+
+/**
+ * In a throwaway worktree: put what changed between two commits on top of the one it is at, as a single commit.
+ * Returns the files where both changed the same lines; those are left with conflict markers, and nothing is committed.
+ */
+export async function pick(dir: string, from: string, work: string, asCic = false): Promise<string[]> {
+  if (await sameFiles(dir, from, work)) return [];
+  const env = asCic ? { env: AS_CIC } : {};
+  const message = (await git(dir, ['log', '-1', '--format=%B', work])).stdout.trim() || 'Changes';
+  // One commit with all of it: its history may hold merges, which can't be repeated one by one.
+  const one = await git(dir, ['commit-tree', `${work}^{tree}`, '-p', from, '-m', message], 60_000, env);
+  if (one.code !== 0) throw new Error(one.stderr.trim());
+  const r = await git(dir, ['cherry-pick', '--allow-empty', '--keep-redundant-commits', one.stdout.trim()], 180_000, env);
+  if (r.code === 0) return [];
+  const clash = [...new Set((await git(dir, ['ls-files', '--unmerged', '-z'])).stdout.split('\0').filter(Boolean).map((l) => l.slice(l.indexOf('\t') + 1)))];
+  if (!clash.length) throw new Error(r.stderr.trim() || 'Git could not put the changes together');
+  return clash;
+}
+
+/**
+ * Move a worktree to another commit and put what it changed since `base` on top, not committed. Returns the files
+ * where both changed the same lines: they get conflict markers, or with `keep` the worktree stays as it was.
+ * `spare` is a free folder for trying that out.
+ */
+export async function moveOnto(root: string, dir: string, base: string, onto: string, at: { spare: string; worktreesRoot: string }, keep: boolean): Promise<string[]> {
+  const before = await commitAt(dir);
+  const now = await commitOfNow(dir, 'Before it moved');
+  let next = onto;
+  let clash: string[] = [];
+  if (!(await sameFiles(dir, base, now))) {
+    try {
+      await addDetachedWorktree(root, at.spare, onto);
+      clash = await pick(at.spare, base, now, true);
+      if (clash.length && keep) return clash;
+      if (clash.length) await git(at.spare, ['add', '-A']);
+      next = (await git(at.spare, ['write-tree'])).stdout.trim();
+    } finally {
+      await removeWorktree(root, at.spare, null, at.worktreesRoot).catch(() => undefined);
+    }
+  }
+  const put = async (files: string, head: string) =>
+    (await git(dir, ['add', '-A'])).code === 0 && (await git(dir, ['read-tree', '--reset', '-u', files], 180_000)).code === 0 && (await git(dir, ['reset', '-q', '--mixed', head])).code === 0;
+  if (next && (await put(next, onto))) return clash;
+  await put(now, before);
+  throw new Error('Git could not change the files. Is one of them open in another program?');
+}
+
 /** Remove a worktree and its branch. Refuses paths that are not CIC worktrees. */
 export async function removeWorktree(root: string, dir: string, branch: string | null, worktreesRoot: string): Promise<void> {
   const resolved = path.resolve(dir);
@@ -177,7 +259,12 @@ export function worktreeChanges(cwd: string, baseRef: string): Promise<WorktreeC
   return withIndex(cwd, async (run, index) => {
     const own = (await git(cwd, ['rev-parse', '--git-path', 'index'])).stdout.trim();
     try {
-      fs.copyFileSync(path.resolve(cwd, own), index); // keeps git's record of unchanged files: much faster
+      const from = path.resolve(cwd, own);
+      fs.copyFileSync(from, index); // keeps git's record of unchanged files: much faster
+      // and its time, which git needs: a file written in the same second as the index, at the same size, is only
+      // re-read when git sees it as no older than the index. A fresh copy is newer, and such an edit would go unseen.
+      const { atime, mtime } = fs.statSync(from);
+      fs.utimesSync(index, atime, mtime);
     } catch {
       await run(['read-tree', 'HEAD']);
     }

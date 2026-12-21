@@ -39,9 +39,11 @@ interface Stored {
   timeoutSec: number;
   autoRun: boolean;
   autoVerifier: string | null;
+  /** Undefined in settings saved before this could be chosen: it counts. */
+  verifierApproves?: boolean | undefined;
 }
 
-const DEFAULTS = { timeoutSec: 600, autoRun: true, autoVerifier: null };
+const DEFAULTS = { timeoutSec: 600, autoRun: true, autoVerifier: null, verifierApproves: true };
 
 /**
  * Check configuration. Precedence: cic.config.json in the repo, then settings
@@ -57,7 +59,7 @@ export class ChecksSettings {
 
   get(projectId: string, root: string): ChecksConfig {
     const saved = this.stored(projectId);
-    const flags = { timeoutSec: saved?.timeoutSec ?? DEFAULTS.timeoutSec, autoRun: saved?.autoRun ?? DEFAULTS.autoRun, autoVerifier: saved?.autoVerifier ?? DEFAULTS.autoVerifier, setup: saved?.setup === undefined ? detectSetup(root) : saved.setup };
+    const flags = { timeoutSec: saved?.timeoutSec ?? DEFAULTS.timeoutSec, autoRun: saved?.autoRun ?? DEFAULTS.autoRun, autoVerifier: saved?.autoVerifier ?? DEFAULTS.autoVerifier, verifierApproves: saved?.verifierApproves ?? DEFAULTS.verifierApproves, setup: saved?.setup === undefined ? detectSetup(root) : saved.setup };
     const repoFile = path.join(root, 'cic.config.json');
     if (fs.existsSync(repoFile)) {
       try {
@@ -88,7 +90,8 @@ export function runCommand(cwd: string, check: CheckSpec, timeoutSec: number, si
   const started = Date.now();
   return new Promise((resolve) => {
     const env: NodeJS.ProcessEnv = { ...process.env, CI: '1', FORCE_COLOR: '0', NO_COLOR: '1' };
-    delete env.CIC_TOKEN;
+    // The daemon's own settings are not for the code being checked (it may be CIC itself).
+    for (const k of Object.keys(env)) if (/^CIC_/i.test(k)) delete env[k];
     // Its own process group on POSIX, so a timeout can stop everything the command started.
     const child = spawn(check.command, { cwd, shell: true, env, windowsHide: true, detached: process.platform !== 'win32' });
     let output = '';

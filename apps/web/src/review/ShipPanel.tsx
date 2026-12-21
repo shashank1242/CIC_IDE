@@ -35,7 +35,7 @@ export function ShipPanel({ paneId, task, review, onShipped }: { paneId: string;
   useEffect(() => {
     void refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [paneId, review?.state, review?.reports.length, task?.status]);
+  }, [paneId, review?.state, review?.reports.length, task?.status, task?.approvedSignature]);
   useEffect(() => {
     setBody(prBody(task, review));
   }, [task, review]);
@@ -76,6 +76,41 @@ export function ShipPanel({ paneId, task, review, onShipped }: { paneId: string;
           </label>
         )}
       </div>
+
+      {status.together && (
+        <div className="ship-step together">
+          <h4>Ship together <span className="muted">{status.together.parts.map((p) => `T-${p.number}`).join(', then ')}</span></h4>
+          <p className="hint">
+            This work builds on tasks that are not shipped yet, so it may not pass its checks without them. Shipped together, the checks run once on all of them combined, one approval covers them all, and they are merged into {base} in this order.
+          </p>
+          {status.together.parts.length > 0 && (
+            <ol className="small">
+              {status.together.parts.map((p) => (
+                <li key={p.taskId}>T-{p.number} {p.title}{p.approvedBy ? <span className="muted"> · approved by {p.approvedBy}</span> : null}{p.uncommitted > 0 ? <span className="muted"> · {p.uncommitted} uncommitted file{p.uncommitted === 1 ? '' : 's'}</span> : null}</li>
+              ))}
+            </ol>
+          )}
+          {status.together.reasons.length > 0 && <ul>{status.together.reasons.map((r) => <li key={r}>{r}</li>)}</ul>}
+          <div className="row">
+            {status.together.needsApproval && status.together.parts.length > 0 && (
+              <button
+                className="btn small"
+                disabled={busy !== null}
+                onClick={() => void act('approve-together', () => connection.request('ship.approveTogether', { paneId, signatures: status.together!.parts.map((p) => p.signature) }), (r) => `Approved ${r.approved.length} tasks together`)}
+              >
+                {busy === 'approve-together' ? 'Approving…' : `Approve all ${status.together.parts.length}`}
+              </button>
+            )}
+            <button
+              className="btn primary small"
+              disabled={busy !== null || !status.together.ok}
+              onClick={() => void act('merge-together', () => connection.request('ship.mergeTogether', { paneId, base }, CHECKED_MERGE), (r) => `Checked together and merged ${r.shipped.length} tasks as ${String(r.commit).slice(0, 8)}`)}
+            >
+              {busy === 'merge-together' ? 'Checking and merging…' : `Check and merge all into ${base}`}
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="ship-step">
         <h4>1. Commit <span className="muted">{status.uncommitted > 0 ? `${status.uncommitted} changed file${status.uncommitted === 1 ? '' : 's'}` : status.ahead > 0 ? `done, ${status.ahead} commit${status.ahead === 1 ? '' : 's'}` : 'nothing to commit'}</span></h4>

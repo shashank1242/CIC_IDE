@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import type { Terminal as HeadlessTerminal } from '@xterm/headless';
-import type { Pane, PaneNotice } from '@cic/protocol';
+import type { Pane, PaneNotice, PaneScreen } from '@cic/protocol';
 import type { PaneNotices } from './notices.js';
 
 // @xterm/headless is CommonJS without named ESM exports.
@@ -39,7 +39,18 @@ export function screenState(agent: string, screen: string): ScreenState {
 }
 
 /** The colours the web terminal draws with (see TerminalView), for programs that ask in order to pick a theme. */
-const COLOURS: Record<number, string> = { 10: 'rgb:e8e8/eaea/f0f0', 11: 'rgb:0808/0909/0d0d', 12: 'rgb:7c7c/b0b0/ffff' };
+const COLOURS: Record<number, string> = { 10: 'rgb:f3f3/f3f3/f0f0', 11: 'rgb:0a0a/0a0a/0a0a', 12: 'rgb:dada/fafa/9c9c' };
+
+const ANSI = ['#5c6370', '#ff7f85', '#7ee0a3', '#f0c674', '#82b4ff', '#e79ac0', '#7adfe6', '#d8dce6', '#7f8799', '#ff9ea2', '#a3edbd', '#ffdf9a', '#a9ccff', '#f3b8d4', '#a2eef2', '#ffffff'];
+/** One of the 256 colours terminals agree on. */
+function paletteColour(n: number): string {
+  if (n < 16) return ANSI[n]!;
+  const hex = (v: number) => v.toString(16).padStart(2, '0');
+  if (n >= 232) return `#${hex(8 + (n - 232) * 10).repeat(3)}`;
+  const level = (v: number) => hex(v === 0 ? 0 : 55 + v * 40);
+  const i = n - 16;
+  return `#${level(Math.floor(i / 36))}${level(Math.floor(i / 6) % 6)}${level(i % 6)}`;
+}
 
 /**
  * Renders a terminal's output without a window, so CIC can read what the user would see.
@@ -51,7 +62,9 @@ const COLOURS: Record<number, string> = { 10: 'rgb:e8e8/eaea/f0f0', 11: 'rgb:080
 export class Screen {
   private readonly term: HeadlessTerminal;
   constructor(cols: number, rows: number, reply: (data: string) => void = () => undefined) {
-    this.term = new Terminal({ cols, rows, scrollback: 0, allowProposedApi: true });
+    // Never 0: without any, xterm loses a row when a terminal becomes narrower and lower at once, and the next line
+    // feed throws, in a timer nobody can catch. That stopped all of CIC, and every agent with it.
+    this.term = new Terminal({ cols, rows, scrollback: 100, allowProposedApi: true });
     this.term.onData(reply);
     for (const [code, colour] of Object.entries(COLOURS)) {
       this.term.parser.registerOscHandler(Number(code), (data) => {
@@ -61,16 +74,48 @@ export class Screen {
       });
     }
   }
-  write(data: string): void {
-    this.term.write(data);
+  /** `done`: once it has been drawn. */
+  write(data: string, done?: () => void): void {
+    this.term.write(data, done);
   }
   resize(cols: number, rows: number): void {
     this.term.resize(cols, rows);
   }
+  get size(): { cols: number; rows: number } {
+    return { cols: this.term.cols, rows: this.term.rows };
+  }
+  /** The last lines with something on them, in their colours: a small picture of the terminal. */
+  picture(max: number, width = 110): PaneScreen['lines'] {
+    const b = this.term.buffer.active;
+    const cell = b.getNullCell();
+    const out: PaneScreen['lines'] = [];
+    for (let y = this.term.rows - 1; y >= 0 && out.length < max; y--) {
+      const line = b.getLine(b.viewportY + y);
+      const runs: PaneScreen['lines'][number] = [];
+      for (let x = 0; line && x < Math.min(line.length, width); x++) {
+        const c = line.getCell(x, cell);
+        if (!c || c.getWidth() === 0) continue;
+        const colour = c.isDim() ? 'dim' : c.isFgRGB() ? `#${c.getFgColor().toString(16).padStart(6, '0')}` : c.isFgPalette() ? paletteColour(c.getFgColor()) : null;
+        const last = runs.at(-1);
+        // One place on the screen can hold any number of accents.
+        const ch = c.getChars().slice(0, 8) || ' ';
+        if (last && (last[1] === colour || ch === ' ')) last[0] += ch;
+        else runs.push([ch, colour]);
+      }
+      const last = runs.at(-1);
+      if (last) last[0] = last[0].trimEnd();
+      const empty = runs.every(([t]) => !t.trim());
+      // Nothing below the last text, and never two empty lines in a row.
+      if (empty && (out.length === 0 || out[0]!.length === 0)) continue;
+      out.unshift(empty ? [] : runs);
+    }
+    while (out.length && out[0]!.length === 0) out.shift();
+    return out;
+  }
   text(): string {
     const b = this.term.buffer.active;
     const out: string[] = [];
-    for (let i = 0; i < this.term.rows; i++) out.push(b.getLine(b.viewportY + i)?.translateToString(true) ?? '');
+    for (let i = 0; i < this.term.rows; i++) out.push(b.getLine(b.viewportY + i)?.translateToString(true).slice(0, 4000) ?? '');
     return out.join('\n');
   }
   dispose(): void {
@@ -86,7 +131,20 @@ export function plainText(text: string): string {
   return text
     .replace(/\r\n?/g, '\n')
     .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '')
-    .replace(/[\u200b\u2060\u202a-\u202e\u2066-\u2069\ufeff]|[\u{e0000}-\u{e007f}]/gu, '');
+    .replace(/[\u061c\u200b\u200e\u200f\u2060\u202a-\u202e\u2066-\u2069\ufeff]|[\u{e0000}-\u{e01ef}]/gu, '');
+}
+
+/**
+ * What a person's keys do to an agent's input box: true, they leave words in it that were not sent yet;
+ * false, it is empty afterwards; null, can't say (moving around, deleting).
+ */
+export function leavesWords(keys: string): boolean | null {
+  // Enter inside a paste is part of the text.
+  if (keys.startsWith('\x1b[200~')) return true;
+  const rest = keys.slice(keys.lastIndexOf('\r') + 1);
+  if (/^[^\x00-\x1f\x7f]/.test(rest)) return true;
+  // Enter; Ctrl+C, Ctrl+U and Esc, which clear it.
+  return rest !== keys || /^[\x03\x15\x1b]$/.test(keys) ? false : null;
 }
 
 /** The live terminal a delivery types into. */
@@ -95,12 +153,16 @@ export interface DeliveryTarget {
   startedAt: number;
   lastOutputAt: number;
   screen: Screen;
+  /** A person has its keyboard. */
+  held: boolean;
   /** Type text; false when the pane can't take input any more. */
   write(data: string): boolean;
 }
 
 interface Item {
   text: string;
+  /** Asked right before typing: it can wait for minutes, and by then nobody may want it any more. */
+  wanted: () => boolean;
   done: (delivered: boolean) => void;
 }
 interface Queue {
@@ -135,6 +197,8 @@ const DEFAULTS: DeliveryOptions = { pollMs: 250, settleMs: 1500, typingMs: 2000,
 export class Deliveries {
   private readonly queues = new Map<string, Queue>();
   private readonly typedAt = new Map<string, number>();
+  /** Panes whose input box holds words a person typed and hasn't sent. */
+  private readonly unsent = new Set<string>();
   private readonly opt: DeliveryOptions;
 
   constructor(
@@ -145,11 +209,11 @@ export class Deliveries {
     this.opt = { ...DEFAULTS, ...options };
   }
 
-  /** Resolves true once typed and sent, false if the agent stopped first. */
-  send(paneId: string, text: string): Promise<boolean> {
+  /** Resolves true once typed and sent, false if the agent stopped first or it is not wanted any more. */
+  send(paneId: string, text: string, wanted: () => boolean = () => true): Promise<boolean> {
     if (!this.target(paneId)) return Promise.resolve(false);
     return new Promise((done) => {
-      const item = { text: plainText(text), done };
+      const item = { text: plainText(text), wanted, done };
       const q = this.queues.get(paneId);
       if (q) q.items.push(item);
       else {
@@ -171,15 +235,18 @@ export class Deliveries {
     return true;
   }
 
-  /** Someone typed in this pane. */
-  typed(paneId: string): void {
+  /** Someone typed in this pane. `words`: see leavesWords. */
+  typed(paneId: string, words: boolean | null): void {
     this.typedAt.set(paneId, Date.now());
+    if (words) this.unsent.add(paneId);
+    else if (words === false) this.unsent.delete(paneId);
   }
 
   /** The pane stopped: nothing waiting for it will arrive. */
   drop(paneId: string): void {
     const q = this.queues.get(paneId);
     this.typedAt.delete(paneId);
+    this.unsent.delete(paneId);
     if (!q) return;
     this.finish(paneId, q, null);
     for (const i of q.items) i.done(false);
@@ -203,6 +270,8 @@ export class Deliveries {
     if (q.force) return null;
     if (state === 'question') return 'question';
     if (now - (this.typedAt.get(t.pane.id) ?? 0) < this.opt.typingMs) return 'typing';
+    // Someone stopped to think in the middle of a sentence: ours would end up inside theirs, and Enter would send both.
+    if (t.held && this.unsent.has(t.pane.id)) return 'typing';
     const known = t.pane.agent in READY;
     if (known ? state === 'ready' : now - t.lastOutputAt >= this.opt.quietMs && now - t.startedAt >= this.opt.minAgeMs) return null;
     return now - Math.max(q.since, t.startedAt) > this.opt.unsureMs ? 'unsure' : 'starting';
@@ -213,6 +282,8 @@ export class Deliveries {
     if (!q || q.busy) return;
     const t = this.target(paneId);
     if (!t) return this.drop(paneId);
+    while (q.items.length && !q.items[0]!.wanted()) q.items.shift()!.done(false);
+    if (!q.items.length) return this.finish(paneId, q, t.pane);
     const reason = this.blocked(q, t);
     if (reason) q.readyAt = null;
     else q.readyAt ??= Date.now();

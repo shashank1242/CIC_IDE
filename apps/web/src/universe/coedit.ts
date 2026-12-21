@@ -129,7 +129,7 @@ function cursorCss(cursors: Iterable<CoeditCursor>): string {
     const color = safeColor(c.color);
     css += `.coedit-sel-${k}{background:${color}33;}`;
     css += `.coedit-caret-${k}{border-left:2px solid ${color};margin-left:-1px;position:relative;}`;
-    css += `.coedit-caret-${k}::after{content:${cssString(c.name)};position:absolute;left:-2px;top:-1.15em;font:10px/1.2 system-ui,sans-serif;padding:0 3px;border-radius:2px;background:${color};color:#0a0c14;white-space:nowrap;pointer-events:none;z-index:3;}`;
+    css += `.coedit-caret-${k}::after{content:${cssString(c.name)};position:absolute;left:-2px;top:-1.15em;font:10px/1.2 system-ui,sans-serif;padding:0 3px;border-radius:2px;background:${color};color:#0a0a0b;white-space:nowrap;pointer-events:none;z-index:3;}`;
   }
   return css;
 }

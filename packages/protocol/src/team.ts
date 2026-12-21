@@ -61,12 +61,16 @@ export type GitHubSignIn = z.infer<typeof GitHubSignIn>;
 export const PresenceState = z.object({
   projectId: z.string().nullable(),
   page: z.string().nullable(),
+  /** Where in the universe they are. */
+  part: z.string().max(2000).nullable(),
   /** Selected snippet in the universe. */
   snippetId: z.string().nullable(),
   /** Snippet open with unsaved edits. */
   editingSnippetId: z.string().nullable(),
   /** Agent pane in view. */
   paneId: z.string().nullable(),
+  /** The universe as terminals, or as a picture of the code. */
+  look: z.enum(['terminals', 'code']).nullable().optional(),
 });
 export type PresenceState = z.infer<typeof PresenceState>;
 

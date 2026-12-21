@@ -6,7 +6,10 @@ import { ShipMethods } from './ship.js';
 import { TeamMethods, TeamOwnerMethods } from './team.js';
 import { CoeditMethods } from './coedit.js';
 import { RepoMethods } from './repo.js';
-import { IndexStatus, Project, SnippetDetail, SnippetKind, SnippetSummary, SystemInfo, UniverseGraph } from './models.js';
+import { PartAgentMethods, PartMethods } from './parts.js';
+import { NoteAgentMethods, NoteMethods } from './notes.js';
+import { SubtreeAgentMethods, SubtreeMethods } from './subtrees.js';
+import { IndexStatus, Project, SnippetDetail, SnippetKind, SnippetSummary, SystemInfo } from './models.js';
 
 const ProjectRef = z.object({ projectId: z.string().min(1) });
 
@@ -31,6 +34,18 @@ export const Methods = {
   'projects.remove': {
     params: z.object({ id: z.string().min(1) }).strict(),
     result: z.object({ removed: z.boolean() }),
+  },
+  /** What removing a project would stop or take with it, for everyone: to ask before doing it. */
+  'projects.removal': {
+    params: z.object({ id: z.string().min(1) }).strict(),
+    result: z.object({
+      /** Agents awake in it now, by name. */
+      awake: z.array(z.string()),
+      /** Tasks not shipped or cancelled. */
+      openTasks: z.number(),
+      /** Other people in it now. */
+      people: z.array(z.string()),
+    }),
   },
   'projects.open': {
     params: z.object({ id: z.string().min(1) }).strict(),
@@ -108,21 +123,6 @@ export const Methods = {
     params: ProjectRef.extend({ ids: z.array(z.string().min(1)).max(500) }).strict(),
     result: z.array(SnippetSummary),
   },
-  'graph.get': {
-    params: ProjectRef.strict(),
-    result: UniverseGraph,
-  },
-  /** Save user-dragged node positions (pinned until unpinned). */
-  'graph.pin': {
-    params: ProjectRef.extend({
-      positions: z.array(z.object({ id: z.string().min(1), x: z.number().finite(), y: z.number().finite() })).max(10_000),
-    }).strict(),
-    result: z.object({ pinned: z.number() }),
-  },
-  'graph.unpin': {
-    params: ProjectRef.extend({ ids: z.array(z.string()).max(100_000).nullable() }).strict(),
-    result: z.object({ unpinned: z.number() }),
-  },
   /** Replace a snippet's code in its file. `expected` is the code the editor started from. */
   'snippets.save': {
     params: ProjectRef.extend({ id: z.string().min(1), code: z.string().max(2_000_000), expected: z.string().max(2_000_000) }).strict(),
@@ -139,6 +139,12 @@ export const Methods = {
   ...TeamOwnerMethods,
   ...CoeditMethods,
   ...RepoMethods,
+  ...PartMethods,
+  ...PartAgentMethods,
+  ...NoteMethods,
+  ...NoteAgentMethods,
+  ...SubtreeMethods,
+  ...SubtreeAgentMethods,
 } as const;
 
 export type MethodName = keyof typeof Methods;

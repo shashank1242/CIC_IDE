@@ -1,4 +1,4 @@
-import { Topics, type Project } from '@cic/protocol';
+import { Topics, type PartAbout, type Project } from '@cic/protocol';
 import type { Hub } from './hub.js';
 import type { IndexService } from './indexing/service.js';
 import type { IndexStore } from './indexing/store.js';
@@ -11,7 +11,9 @@ import type { Handlers } from './rpc.js';
 import { RpcError } from './errors.js';
 import { saveAndReindex } from './edit.js';
 import type { GraphService } from './graph.js';
+import type { PartsService } from './parts.js';
 import { person } from './team/handlers.js';
+import { listProfiles } from './agents/profiles.js';
 
 export interface HandlerDeps {
   version: string;
@@ -23,16 +25,23 @@ export interface HandlerDeps {
   indexStore: IndexStore;
   clones: CloneManager;
   graph: GraphService;
+  parts: PartsService;
+  about: (project: Project, part: string) => Promise<PartAbout>;
+  edited: (project: Project, file: string) => Promise<Record<string, string[]>>;
   /** Remember who did what. */
   audit: (userId: string, action: string, detail: string) => void;
-  /** Stop anything still running for a project being forgotten (agent panes). */
-  onProjectRemoved?: (projectId: string) => void;
+  /** Stop every terminal of a project that is being forgotten, or not trusted any more. */
+  stopAgents?: (projectId: string) => void;
+  /** What removing a project would stop, for `userId` to see before they do it. */
+  whatStops?: (projectId: string, userId: string | null) => { awake: string[]; openTasks: number; people: string[] };
+  /** More agents may be awake now, or any at all. */
+  onAgentsChanged?: (projectId: string) => void;
 }
 
 export function createHandlers(
   deps: HandlerDeps,
-): Omit<Handlers, Extract<keyof Handlers, `agents.${string}` | `panes.${string}` | `tasks.${string}` | `messages.${string}` | `agent.${string}` | `checks.${string}` | `review.${string}` | `reports.${string}` | `verify.${string}` | `history.${string}` | `skills.${string}` | `ship.${string}` | `git.${string}` | `team.${string}` | `presence.${string}` | `sharing.${string}` | `coedit.${string}` | `repo.${string}`>> {
-  const { projects, hub, index, indexStore, clones, graph } = deps;
+): Omit<Handlers, Extract<keyof Handlers, `agents.${string}` | `panes.${string}` | `tasks.${string}` | `messages.${string}` | `agent.${string}` | `checks.${string}` | `review.${string}` | `reports.${string}` | `verify.${string}` | `history.${string}` | `skills.${string}` | `ship.${string}` | `git.${string}` | `team.${string}` | `presence.${string}` | `sharing.${string}` | `coedit.${string}` | `repo.${string}` | `handoffs.${string}` | `notes.${string}` | `subtrees.${string}`> | 'parts.wake'> {
+  const { projects, hub, index, indexStore, clones, graph, parts } = deps;
   const projectsChanged = () => hub.broadcast(Topics.projectsChanged, projects.list());
   const project = (id: string): Project => {
     const p = projects.get(id);
@@ -55,10 +64,15 @@ export function createHandlers(
       if (created) projectsChanged();
       return p;
     },
+    'projects.removal': ({ id }, scope) => {
+      project(id);
+      return deps.whatStops?.(id, scope.kind === 'user' ? scope.userId : null) ?? { awake: [], openTasks: 0, people: [] };
+    },
     'projects.remove': ({ id }) => {
-      deps.onProjectRemoved?.(id);
+      deps.stopAgents?.(id);
       index.forget(id);
       graph.forget(id);
+      parts.forget(id);
       const removed = projects.remove(id);
       if (removed) projectsChanged();
       return { removed };
@@ -75,7 +89,16 @@ export function createHandlers(
       const p = projects.setTrusted(id, trusted);
       deps.audit(person(scope).userId, trusted ? 'project.trust' : 'project.distrust', `${p.name} (${p.root})`);
       projectsChanged();
+      if (trusted) deps.onAgentsChanged?.(id);
+      else deps.stopAgents?.(id);
       return p;
+    },
+    'projects.setAgents': ({ id, agent, maxAwake }) => {
+      if (agent && !listProfiles().some((p) => p.id === agent && p.id !== 'shell')) throw new RpcError('invalid_params', `Unknown agent: ${agent}`);
+      projects.setAgents(id, { agent, maxAwake });
+      projectsChanged();
+      deps.onAgentsChanged?.(id);
+      return { ok: true };
     },
     'projects.trustInfo': ({ id }) => {
       const p = project(id);
@@ -102,17 +125,15 @@ export function createHandlers(
       project(projectId);
       return indexStore.summaries(projectId, ids);
     },
-    'graph.get': ({ projectId }) => {
-      const p = project(projectId);
-      return graph.get(projectId, index.status(p).stats?.indexedAt ?? 0);
-    },
-    'graph.pin': ({ projectId, positions }) => {
+    'parts.level': async ({ projectId, part }) => (await parts.tree(project(projectId))).level(part),
+    'parts.picture': ({ projectId, part }) => parts.picture(project(projectId), part),
+    'parts.about': ({ projectId, part }) => deps.about(project(projectId), part),
+    'parts.edited': ({ projectId, file }) => deps.edited(project(projectId), file),
+    'parts.find': async ({ projectId, query, limit }) => (await parts.tree(project(projectId))).find(query, limit ?? 20),
+    'parts.locate': ({ projectId, snippetId }) => {
       project(projectId);
-      return { pinned: indexStore.pin(projectId, positions) };
-    },
-    'graph.unpin': ({ projectId, ids }) => {
-      project(projectId);
-      return { unpinned: indexStore.unpin(projectId, ids) };
+      const s = indexStore.summaries(projectId, [snippetId])[0];
+      return { part: s ? `${s.file}#${s.id}` : null };
     },
     'snippets.save': ({ projectId, id, code, expected }) => saveAndReindex(indexStore, index, project(projectId), id, code, expected),
     'snippets.get': ({ projectId, id }) => {

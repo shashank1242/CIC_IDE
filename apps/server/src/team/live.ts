@@ -110,11 +110,6 @@ export class LiveTeam {
     }
   }
 
-  /** Whether this person may resize the terminal (only whoever holds it, or anyone when free). */
-  mayResize(paneId: string, userId: string): boolean {
-    return this.heldByOther(paneId, userId) === null;
-  }
-
   release(paneId: string, userId: string): boolean {
     const l = this.locks.get(paneId);
     if (!l || l.userId !== userId) return false;
@@ -133,10 +128,10 @@ export class LiveTeam {
     return prev;
   }
 
-  /** The pane is gone: forget its lock and anything waiting for it. */
+  /** The pane stopped: forget its lock. What waited for it runs now, and finds out that nobody is there. */
   forgetPane(paneId: string): void {
     if (this.locks.delete(paneId)) this.hub.broadcast(Topics.paneLock, this.lockOf(paneId));
-    this.waiting.delete(paneId);
+    this.flushWaiting(paneId);
   }
 
   /** Run now if nobody holds the pane, otherwise as soon as it frees up. */

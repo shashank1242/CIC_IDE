@@ -5,14 +5,13 @@ import { displayName } from '../lib/universe';
 import { Icon } from '../ui/Icon';
 import { LinkList, neighbours } from './LinkList';
 import { loadMonaco, monacoLanguage } from './monaco';
-import { ViewSwitch, type UniverseMode } from './ViewSwitch';
 
 const KINDS: SnippetKind[] = [
   'function', 'method', 'class', 'interface', 'type', 'enum', 'module', 'impl', 'constant', 'macro', 'rule', 'section', 'block',
 ];
 
 /** The code as a list: search and filter on the left, the snippet with its links on the right. */
-export function IndexExplorer({ projectId, onView }: { projectId: string; onView: (v: UniverseMode) => void }) {
+export function IndexExplorer({ projectId, onTerminals }: { projectId: string; onTerminals: () => void }) {
   const status = useApp((s) => s.indexStatus[projectId]);
   const [query, setQuery] = useState('');
   const [kind, setKind] = useState<SnippetKind | ''>('');
@@ -53,7 +52,7 @@ export function IndexExplorer({ projectId, onView }: { projectId: string; onView
     <div className="explorer">
       <aside className="explorer-side">
         <div className="explorer-top">
-          <div className="row"><ViewSwitch view="list" onView={onView} /></div>
+          <div className="row"><button className="btn small" onClick={onTerminals}><Icon name="back" size={14} /> Back to the map</button></div>
           <div className="explorer-search">
             <input className="input" type="search" placeholder="Search snippets and files" aria-label="Search snippets and files" value={query} onChange={(e) => setQuery(e.target.value)} />
             <select className="input" aria-label="Kind of snippet" value={kind} onChange={(e) => setKind(e.target.value as SnippetKind | '')}>
@@ -104,11 +103,13 @@ function IndexFacts({ status, projectId }: { status: IndexStatus | undefined; pr
   if (!stats) return status?.state === 'error' ? <p className="index-facts error small">Couldn't read the code: {status.error}</p> : null;
   const skipped = Object.entries(stats.skipped).sort((a, b) => b[1] - a[1]);
   return (
-    <div className="index-facts meta">
+    // Folded: it is about CIC's reading of the code, not the code, and on a phone it took half the list's room.
+    <details className="index-facts meta">
+      <summary>{stats.files.toLocaleString()} files read in {(stats.durationMs / 1000).toFixed(1)} s</summary>
       <span>{stats.files.toLocaleString()} files, {stats.edges.toLocaleString()} links. {stats.languages.slice(0, 4).map((l) => l.lang).join(', ')}{stats.languages.length > 4 ? ` and ${stats.languages.length - 4} more languages` : ''}.</span>
       {skipped.length > 0 && <span>Skipped: {skipped.map(([r, n]) => `${n} ${r.replace('_', ' ')}`).join(', ')}.</span>}
       <span>Read in {(stats.durationMs / 1000).toFixed(1)} s. <button className="link" onClick={() => void connection.request('index.rebuild', { projectId, full: true }).catch((e) => useApp.getState().setError(message(e)))}>Read everything again</button></span>
-    </div>
+    </details>
   );
 }
 
@@ -131,7 +132,7 @@ function SnippetView({ s, onNavigate }: { s: SnippetDetail; onNavigate: (id: str
         <span className={`kind k-${s.kind}`}>{s.kind}</span>
         <span className="meta mono">{s.file}:{s.startLine + 1}–{s.endLine + 1}</span>
         <span className="grow" />
-        <button className="btn small" onClick={() => useApp.getState().showSnippet(s.id)}><Icon name="universe" size={14} /> Show on the map</button>
+        <button className="btn small" onClick={() => useApp.getState().showSnippet(s.id)}><Icon name="terminal" size={14} /> Go to its terminal</button>
       </header>
       <div className="code">
         <div className="ln" aria-hidden="true">{s.code.split('\n').map((_, i) => s.startLine + i + 1).join('\n')}</div>

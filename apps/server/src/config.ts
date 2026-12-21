@@ -37,6 +37,8 @@ export interface ServerConfig {
   printLink?: () => void;
   /** Tests only: faster checks of whether an agent is ready for text. */
   delivery?: Partial<import('./agents/delivery.js').DeliveryOptions>;
+  /** How long an agent at work may print nothing, and nobody type to it, before CIC counts it as stalled (tests shorten it). */
+  stallMs?: number;
   /** Fixed token (tests). When null a random token is generated at startup. */
   token: string | null;
 }
@@ -50,8 +52,13 @@ function parsePort(raw: string | undefined, fallback: number): number {
   return n;
 }
 
+/** A path from the environment. Blank counts as not set: resolving it would give the current folder. */
+function pathFromEnv(raw: string | undefined, fallback: string): string {
+  return path.resolve(raw?.trim() ? raw : fallback);
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
-  const cicHome = path.resolve(env.CIC_HOME ?? path.join(os.homedir(), '.cic'));
+  const cicHome = pathFromEnv(env.CIC_HOME, path.join(os.homedir(), '.cic'));
   const port = parsePort(env.CIC_PORT, DEFAULT_PORT);
   const extraAllowedPorts = env.CIC_DEV_PORT ? [parsePort(env.CIC_DEV_PORT, 0)] : [];
   const forwardedPorts = (env.CIC_ALLOW_PORTS ?? '')
@@ -62,13 +69,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const remote = env.CIC_REMOTE === '1' || (env.CIC_REMOTE !== '0' && Boolean(env.SSH_CONNECTION || env.SSH_TTY));
   return {
     cicHome,
-    workspaceRoot: path.resolve(env.CIC_WORKSPACES ?? path.join(cicHome, 'workspaces')),
+    workspaceRoot: pathFromEnv(env.CIC_WORKSPACES, path.join(cicHome, 'workspaces')),
     host: '127.0.0.1',
     port,
     extraAllowedPorts,
     forwardedPorts,
     remote,
-    webDist: env.CIC_WEB_DIST ? path.resolve(env.CIC_WEB_DIST) : null,
+    webDist: env.CIC_WEB_DIST?.trim() ? path.resolve(env.CIC_WEB_DIST) : null,
     token: env.CIC_TOKEN && env.CIC_TOKEN.length >= 32 ? env.CIC_TOKEN : null,
   };
 }

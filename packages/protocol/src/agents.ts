@@ -27,10 +27,14 @@ export const Pane = z.object({
   isolated: z.boolean(),
   branch: z.string().nullable(),
   baseRef: z.string().nullable(),
+  /** The task whose changes, not merged yet, this copy started from (then `baseRef` is that work). That one ships first. */
+  buildsOn: z.string().nullable(),
   color: z.string(),
   status: PaneStatus,
   exitCode: z.number().nullable(),
   createdAt: z.number(),
+  /** When its agent last stopped. Null while it runs, or when CIC wasn't there to see it. */
+  stoppedAt: z.number().nullable(),
   /** Latest intent the agent declared with cic_intent. */
   intent: z.string().nullable(),
   /** worker: does tasks; verifier/reviewer: checks another pane's work. */
@@ -45,6 +49,10 @@ export const Pane = z.object({
   sessionId: z.string().nullable(),
   /** How many times the agent was started in this pane. */
   launches: z.number(),
+  /** The part of the project it works from ('' is the Origin). */
+  part: z.string(),
+  /** It was given something to do at least once, so there is a conversation to continue. */
+  spoken: z.boolean(),
 });
 export type Pane = z.infer<typeof Pane>;
 
@@ -88,6 +96,12 @@ export const Task = z.object({
   approvedBy: z.string().nullable(),
   /** Signature of the exact code that was approved; the approval covers nothing else. */
   approvedSignature: z.string().nullable(),
+  /** How long agents have worked on it, not counting the time since `workingSince`. */
+  workedMs: z.number(),
+  /** Since when its clock runs; null while no agent is at it. */
+  workingSince: z.number().nullable(),
+  /** Why a person cancelled it, if they said. Null for any other status. */
+  cancelReason: z.string().nullable(),
   createdBy: z.string(),
   createdAt: z.number(),
   updatedAt: z.number(),
@@ -127,6 +141,8 @@ export const PaneMethods = {
       projectId: Id,
       agent: Id,
       title: z.string().max(80).optional(),
+      /** The part of the project it works from (default: the Origin). */
+      part: z.string().max(2000).optional(),
       /** Work in a separate git worktree (default when the project is a git repo). */
       isolate: z.boolean().optional(),
       cols: z.number().int().min(20).max(500).optional(),
@@ -136,8 +152,11 @@ export const PaneMethods = {
   },
   /** Scrollback so far, to draw a pane after (re)connecting. */
   /** `end` is the stream offset just after `buffer`; output events carry their `start` offset. */
-  'panes.attach': { params: z.object({ paneId: Id }).strict(), result: z.object({ pane: Pane, buffer: z.string(), end: z.number() }) },
+  'panes.attach': { params: z.object({ paneId: Id }).strict(), result: z.object({ pane: Pane, buffer: z.string(), end: z.number(), cols: z.number(), rows: z.number() }) },
+  /** This tab no longer shows the pane: its size stops counting, and its keyboard is let go. */
+  'panes.detach': { params: z.object({ paneId: Id }).strict(), result: z.object({ ok: z.boolean() }) },
   'panes.input': { params: z.object({ paneId: Id, data: z.string().max(65536) }).strict(), result: z.object({ ok: z.boolean() }) },
+  /** How much room this tab has for the pane. ok: false when someone else's window decides its size (see Topics.paneSize). */
   'panes.resize': {
     params: z.object({ paneId: Id, cols: z.number().int().min(20).max(500), rows: z.number().int().min(5).max(200) }).strict(),
     result: z.object({ ok: z.boolean() }),
@@ -183,11 +202,15 @@ export const PaneMethods = {
       status: TaskStatus.optional(),
       /** When approving: the Review.signature you looked at. Refused if the code changed since. */
       signature: z.string().max(100).nullable().optional(),
+      /** When cancelling (status 'cancelled' only): why. Kept with the task and told to its agent if it is running. */
+      reason: z.string().max(2000).optional(),
     }).strict(),
     result: Task,
   },
   /** Give a task to a pane: the task text is pasted into the agent's terminal. */
   'tasks.assign': { params: z.object({ id: Id, paneId: Id }).strict(), result: Task },
+  /** Wake the agent that stopped in the middle of a task (or that a reviewer wants changes from) and tell it where things stand. */
+  'tasks.pickUp': { params: z.object({ id: Id }).strict(), result: z.object({ paneId: z.string() }) },
   'messages.list': { params: z.object({ projectId: Id }).strict(), result: z.array(AgentMessage) },
 } as const;
 
@@ -206,11 +229,16 @@ export const AgentMethods = {
       snippets: z.number(),
       links: z.number(),
       languages: z.array(z.object({ lang: z.string(), files: z.number(), snippets: z.number() })),
-      galaxies: z.array(z.object({ label: z.string(), area: z.string(), size: z.number() })),
+      /** Groups of code that belong together by their links. */
+      clusters: z.array(z.object({ label: z.string(), area: z.string(), size: z.number() })),
       entryPoints: z.array(SnippetSummary),
       task: Task.nullable(),
       /** Dependency install in this worktree: running, ok, failed, or null when there is none. */
       setup: z.enum(['running', 'ok', 'failed']).nullable(),
+      /** The part of the project this agent looks after ('' is everything). */
+      part: z.string(),
+      /** What that part is for, what is open there and what was done lately, in words. */
+      standing: z.string(),
     }),
   },
   'agent.search': {
@@ -268,6 +296,6 @@ export const AgentMethods = {
   'agent.messages': { params: z.object({}).strict(), result: z.array(AgentMessage) },
   'agent.agents': {
     params: z.object({}).strict(),
-    result: z.array(z.object({ paneId: Id, agent: z.string(), title: z.string(), status: z.string(), task: z.string().nullable(), intent: z.string().nullable() })),
+    result: z.array(z.object({ paneId: Id, agent: z.string(), title: z.string(), part: z.string(), status: z.string(), task: z.string().nullable(), intent: z.string().nullable() })),
   },
 } as const;

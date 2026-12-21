@@ -7,6 +7,7 @@ import type { CoeditService } from './coedit.js';
 import type { LiveTeam } from './live.js';
 import type { SharingService } from './sharing.js';
 import type { TeamStore } from './store.js';
+import type { Viewers } from './viewers.js';
 
 type TeamHandlers = Pick<
   Handlers,
@@ -20,6 +21,7 @@ export interface TeamHandlerDeps {
   sharing: SharingService;
   agents: AgentStore;
   coedit: CoeditService;
+  viewers: Viewers;
 }
 
 export function person(scope: Scope): UserScope {
@@ -27,7 +29,7 @@ export function person(scope: Scope): UserScope {
   return scope;
 }
 
-export function createTeamHandlers({ team, live, hub, sharing, agents, coedit }: TeamHandlerDeps): TeamHandlers {
+export function createTeamHandlers({ team, live, hub, sharing, agents, coedit, viewers }: TeamHandlerDeps): TeamHandlers {
   const usersChanged = () => hub.broadcast(Topics.usersChanged, team.list());
   const me = (scope: Scope) => {
     const u = team.get(person(scope).userId);
@@ -65,6 +67,7 @@ export function createTeamHandlers({ team, live, hub, sharing, agents, coedit }:
       const owner = me(scope);
       agents.requirePane(paneId);
       const prev = live.takeover(paneId, owner);
+      viewers.typed(paneId, person(scope).conn ?? owner.id);
       team.audit(owner.id, 'pane.takeover', `${agents.pane(paneId)?.title ?? paneId}${prev ? ` (from ${prev})` : ''}`);
       return live.lockOf(paneId);
     },

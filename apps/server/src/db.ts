@@ -204,6 +204,96 @@ const MIGRATIONS: string[] = [
    DROP INDEX snippets_by_file;`,
   // GitHub names can be given up and taken by someone else; the account number can't.
   `ALTER TABLE users ADD COLUMN github_id TEXT;`,
+  // Agents live in parts of the project ('' is the Origin) and hand context to each other. The map with
+  // hand-placed snippets is gone.
+  `ALTER TABLE panes ADD COLUMN part TEXT NOT NULL DEFAULT '';
+   ALTER TABLE panes ADD COLUMN spoken INTEGER NOT NULL DEFAULT 1;
+   ALTER TABLE projects ADD COLUMN agent TEXT;
+   ALTER TABLE projects ADD COLUMN max_awake INTEGER NOT NULL DEFAULT 6;
+   DROP TABLE graph_positions;
+   CREATE TABLE handoffs (
+     id TEXT PRIMARY KEY,
+     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+     kind TEXT NOT NULL,
+     from_part TEXT,
+     from_pane TEXT,
+     to_part TEXT NOT NULL,
+     to_pane TEXT,
+     title TEXT NOT NULL,
+     context TEXT NOT NULL,
+     snippet_ids TEXT NOT NULL,
+     task_id TEXT,
+     by_whom TEXT NOT NULL,
+     state TEXT NOT NULL,
+     reason TEXT,
+     hops INTEGER NOT NULL DEFAULT 0,
+     created_at INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL
+   );
+   CREATE INDEX handoffs_by_project ON handoffs(project_id, created_at);`,
+  // work that starts from changes that aren't merged yet
+  `ALTER TABLE panes ADD COLUMN builds_on TEXT;
+   ALTER TABLE handoffs ADD COLUMN builds_on TEXT;
+   ALTER TABLE handoffs ADD COLUMN start_commit TEXT;`,
+  // how long agents have worked on a task, and since when the clock runs now
+  `ALTER TABLE tasks ADD COLUMN worked_ms INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE tasks ADD COLUMN working_since INTEGER;`,
+  // why a person cancelled a task, if they said
+  `ALTER TABLE tasks ADD COLUMN cancel_reason TEXT;`,
+  // People come back later and ask how long ago an agent stopped.
+  `ALTER TABLE panes ADD COLUMN stopped_at INTEGER;`,
+  // What agents and people wrote down about a part (after idle-c). What agents said at the end of earlier tasks is where it starts.
+  `CREATE TABLE notes (
+     id TEXT PRIMARY KEY,
+     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+     part TEXT NOT NULL,
+     text TEXT NOT NULL,
+     by_whom TEXT NOT NULL,
+     edited_by TEXT,
+     task_id TEXT,
+     created_at INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL
+   );
+   CREATE INDEX notes_by_project ON notes(project_id, updated_at);
+   INSERT INTO notes (id, project_id, part, text, by_whom, task_id, created_at, updated_at)
+     SELECT lower(hex(randomblob(16))), t.project_id, p.part, t.summary, p.id, t.id, t.updated_at, t.updated_at
+     FROM tasks t JOIN panes p ON p.id = t.pane_id WHERE length(t.summary) >= 25;`,
+  // Subtrees: one process wakes only the panes its goal needs, and every message between them is a flow.
+  `CREATE TABLE subtrees (
+     id TEXT PRIMARY KEY,
+     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+     number INTEGER NOT NULL,
+     goal TEXT NOT NULL,
+     root_pane TEXT NOT NULL,
+     root_part TEXT NOT NULL,
+     parent TEXT,
+     depth INTEGER NOT NULL,
+     state TEXT NOT NULL,
+     members TEXT NOT NULL,
+     created_by TEXT NOT NULL,
+     reason TEXT,
+     result TEXT,
+     created_at INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL
+   );
+   CREATE INDEX subtrees_by_project ON subtrees(project_id, created_at);
+   CREATE TABLE subtree_flows (
+     id TEXT PRIMARY KEY,
+     subtree_id TEXT NOT NULL REFERENCES subtrees(id) ON DELETE CASCADE,
+     from_part TEXT NOT NULL,
+     to_part TEXT NOT NULL,
+     kind TEXT NOT NULL,
+     summary TEXT NOT NULL,
+     size INTEGER NOT NULL,
+     source TEXT,
+     text TEXT,
+     from_pane TEXT,
+     to_pane TEXT,
+     pending INTEGER NOT NULL DEFAULT 0,
+     answered INTEGER NOT NULL DEFAULT 0,
+     at INTEGER NOT NULL
+   );
+   CREATE INDEX subtree_flows_by_subtree ON subtree_flows(subtree_id, at);`,
 ];
 
 export type Db = DatabaseSync;
