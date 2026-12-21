@@ -110,6 +110,11 @@ export const SubtreeMethods = {
   'subtrees.list': { params: z.object({ projectId: Id }).strict(), result: z.array(Subtree) },
   /** One subtree with everything that passed in it, oldest first. */
   'subtrees.get': { params: z.object({ id: Id }).strict(), result: z.object({ subtree: Subtree, flows: z.array(Flow) }) },
+  /** The parts that matter for a goal, ranked, with why (what cic_relevant tells agents), for people narrowing the map. */
+  'subtrees.relevant': {
+    params: z.object({ projectId: Id, goal: Goal, limit: z.number().int().min(1).max(30).optional() }).strict(),
+    result: z.object({ goal: z.string(), parts: z.array(Relevant), notChosen: z.number() }),
+  },
   /** Stop a subtree and the subtrees under it. Its members are told to stop. */
   'subtrees.cancel': { params: z.object({ id: Id, reason: z.string().max(2000).optional() }).strict(), result: Subtree },
 } as const;

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import type { PartLevel } from '@cic/protocol';
+import { Topics, type PartLevel } from '@cic/protocol';
 import { connection } from '../store';
-import { NONE, made, type Flow, type Processes, type Subtree } from './processes';
+import { NONE, made, type Processes } from './processes';
 
 export type { Flow, Member, Processes, Subtree } from './processes';
 
@@ -14,16 +14,10 @@ export function wantsFixture(): boolean {
   }
 }
 
-type Loose = (method: string, params: unknown) => Promise<unknown>;
-const ask = connection.request.bind(connection) as unknown as Loose;
-
 async function load(projectId: string): Promise<Processes> {
-  const listed = (await ask('subtrees.list', { projectId })) as Subtree[] | { subtrees: Subtree[]; flows?: Flow[] };
-  const subtrees = Array.isArray(listed) ? listed : listed.subtrees;
-  if (!Array.isArray(listed) && listed.flows) return { subtrees, flows: listed.flows };
-  const got = await Promise.all(subtrees.map((s) => ask('subtrees.get', { projectId, id: s.id }).catch(() => null)));
-  const flows = got.flatMap((g) => ((g as { flows?: Flow[] } | null)?.flows ?? []));
-  return { subtrees, flows };
+  const subtrees = await connection.request('subtrees.list', { projectId });
+  const got = await Promise.all(subtrees.map((s) => connection.request('subtrees.get', { id: s.id }).catch(() => null)));
+  return { subtrees, flows: got.flatMap((g) => g?.flows ?? []) };
 }
 
 /** The processes of a project: subtrees of panes and what passed between them. Follows them as they change. */
@@ -47,10 +41,17 @@ export function useProcesses(projectId: string, origin: PartLevel | null): Proce
     let live = true;
     const again = () => void load(projectId).then((p) => live && set(p), () => live && set(NONE));
     again();
-    const offs = ['subtree.changed', 'subtree.flow'].map((t) => connection.on(t, again));
+    // A burst of flows is read once.
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const soon = (data: unknown) => {
+      if ((data as { projectId?: string } | null)?.projectId !== projectId) return;
+      if (!timer) timer = setTimeout(() => ((timer = null), again()), 150);
+    };
+    const offs = [Topics.subtreeChanged, Topics.subtreeFlow].map((t) => connection.on(t, soon));
     return () => {
       live = false;
       offs.forEach((off) => off());
+      if (timer) clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId, fixture, ids]);

@@ -1,50 +1,11 @@
 /** Processes: subtrees of panes and what passed between them. Pure, so it can be tested without a page. */
-// The model of E:\cic-swarm\SUBTREES.md (packages/protocol/src/subtrees.ts on swarm/subtrees), with the same names.
-// Kept here until that branch is merged; then these become imports from @cic/protocol.
+import type { Flow, FlowKind, Subtree } from '@cic/protocol';
 
-export type SubtreeState = 'gathering' | 'working' | 'reporting' | 'done' | 'failed' | 'cancelled';
-export type MemberState = 'waiting' | 'asked' | 'working' | 'answered' | 'left-out';
-export interface Member {
-  part: string;
-  paneId: string | null;
-  ask: string;
-  /** One line: why this pane matters to the goal (or, left out, why it does not). */
-  why: string;
-  state: MemberState;
-}
-export interface Subtree {
-  id: string;
-  projectId: string;
-  number: number;
-  goal: string;
-  rootPane: string;
-  rootPart: string;
-  parent: string | null;
-  depth: number;
-  state: SubtreeState;
-  members: Member[];
-  createdBy: string;
-  createdAt: number;
-  updatedAt: number;
-}
-export type FlowKind = 'ask' | 'answer' | 'context' | 'result' | 'fetch';
-export interface Flow {
-  id: string;
-  subtreeId: string;
-  from: string;
-  to: string | 'outside';
-  kind: FlowKind;
-  summary: string;
-  size: number;
-  at: number;
-  /** For a fetch: where it came from. */
-  source?: string;
-}
+export type { Flow, FlowKind, Member, MemberState, Subtree, SubtreeState } from '@cic/protocol';
 export interface Processes {
   subtrees: Subtree[];
   flows: Flow[];
 }
-
 export const NONE: Processes = { subtrees: [], flows: [] };
 
 /**
@@ -59,7 +20,7 @@ export function made(projectId: string, parts: string[], now = Date.now()): Proc
   const min = 60_000;
   const t0 = now - 14 * min;
   const s1: Subtree = {
-    id: 'st-1', projectId, number: 1, depth: 0, parent: null, rootPane: 'origin', rootPart: '', state: 'working', createdBy: 'Maya Torres', createdAt: t0, updatedAt: now - min,
+    id: 'st-1', projectId, number: 1, depth: 1, parent: null, rootPane: 'origin', rootPart: '', state: 'working', createdBy: 'Maya Torres', createdAt: t0, updatedAt: now - min, reason: null, result: null,
     goal: cic ? 'Show in the app whether a project is ready to work in' : `Make ${a} and ${b} agree on one shape`,
     members: [
       { part: a, paneId: null, state: 'working', ask: cic ? 'Answer whether a project is ready' : `Change ${a}`, why: cic ? 'it is the only part that knows when reading a project has finished' : `${a} uses ${b} the most` },
@@ -70,7 +31,7 @@ export function made(projectId: string, parts: string[], now = Date.now()): Proc
     ],
   };
   const s2: Subtree = {
-    id: 'st-2', projectId, number: 2, depth: 1, parent: 'st-1', rootPane: 'pane-a', rootPart: a, state: 'working', createdBy: 'Maya Torres', createdAt: t0 + 6 * min, updatedAt: now - min,
+    id: 'st-2', projectId, number: 2, depth: 2, parent: 'st-1', rootPane: 'pane-a', rootPart: a, state: 'working', createdBy: 'Maya Torres', createdAt: t0 + 6 * min, updatedAt: now - min, reason: null, result: null,
     goal: cic ? 'Find where a project counts as ready' : `Find what ${a} needs from the others`,
     members: [
       ...(d ? [{ part: d, paneId: null, state: 'answered' as const, ask: cic ? 'When is a project fully read?' : 'What do you hold?', why: cic ? 'it knows when indexing finished' : `${a} uses it` }] : []),
@@ -79,7 +40,7 @@ export function made(projectId: string, parts: string[], now = Date.now()): Proc
     ],
   };
   let n = 0;
-  const flow = (s: Subtree, from: string, to: string, kind: FlowKind, summary: string, at: number, size = 400, source?: string): Flow => ({ id: `f${++n}`, subtreeId: s.id, from, to, kind, summary, size, at: t0 + at * min, ...(source ? { source } : {}) });
+  const flow = (s: Subtree, from: string, to: string, kind: FlowKind, summary: string, at: number, size = 400, source?: string): Flow => ({ id: `f${++n}`, subtreeId: s.id, from, to, kind, summary, size, at: t0 + at * min, source: source ?? null });
   const flows: Flow[] = cic ? [
     flow(s1, '', a, 'ask', 'Answer whether a project is ready, over the wire', 0.2, 620),
     flow(s1, '', b, 'ask', 'Add a Ready type the server and the app share', 0.3, 540),

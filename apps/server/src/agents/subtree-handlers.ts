@@ -23,6 +23,10 @@ export function createSubtreeHandlers({ projects, agents, subtrees }: { projects
   return {
     'subtrees.list': ({ projectId }) => subtrees.list(project(projectId).id),
     'subtrees.get': ({ id }) => subtrees.get(id),
+    'subtrees.relevant': async ({ projectId, goal, limit }) => {
+      const { all: _all, ...r } = await subtrees.relevant(project(projectId).id, '', goal, limit ?? 10);
+      return r;
+    },
     'subtrees.cancel': ({ id, reason }, scope) => subtrees.cancel(id, person(scope).name, reason),
     'agent.relevant': async ({ goal, limit }, scope) => {
       const { paneId, projectId } = worker(scope);
