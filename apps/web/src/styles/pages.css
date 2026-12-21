@@ -351,7 +351,9 @@ button.stop:hover > i, li[data-drop] .stop > i { border-color: var(--text); back
 .agent-choice:has(:checked) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--panel)); }
 .agent-choice.missing { color: var(--text-3); border-style: dashed; cursor: not-allowed; background: none; }
 .agent-choice .tag { margin-left: auto; }
-.pane-lock { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: 8px; font-size: var(--t-2); color: var(--text); }
+/* In a narrow pane the footer wraps: the lock keeps a readable line of its own instead of a one-word column under its buttons. */
+.doing:has(.pane-lock) { flex-wrap: wrap; row-gap: 4px; }
+.pane-lock { flex: 1 1 260px; min-width: min(260px, 100%); display: flex; align-items: center; gap: 8px; font-size: var(--t-2); color: var(--text); }
 .pane-lock.other > .icon { color: var(--warn); }
 .doing:has(.pane-lock) .leave, .doing:has(.pane-lock.other) > .clip { display: none; }
 .unsent textarea { min-height: 32px; resize: none; field-sizing: content; max-height: 30vh; }
