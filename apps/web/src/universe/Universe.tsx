@@ -618,7 +618,7 @@ export function Universe({ project, onList }: { project: Project; onList(): void
   const main = rows.rows.flat();
   const degree = (id: string) => new Set(rel.filter((r) => r.from === id || r.to === id).map((r) => (r.from === id ? r.to : r.from))).size;
   // Folders and groups make the parts of a project; files are not called its parts.
-  const hub = [...main].filter((id) => children.find((c) => c.id === id)?.kind !== 'file').sort((a, b) => degree(b) - degree(a))[0];
+  const hub = [...main].filter((id) => children.find((c) => c.id === id)?.kind === 'folder').sort((a, b) => degree(b) - degree(a))[0];
   const needs = awake.filter((a) => a.state === 'asking').map((a) => label(a.part));
   const name = level.part.id === '' ? project.name : level.part.label;
 
