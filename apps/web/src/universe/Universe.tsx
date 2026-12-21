@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Handoff, Part, PartLevel, Project } from '@cic/protocol';
-import { cut, isOpen, partFile, partHolds } from '@cic/protocol';
-import { useApp } from '../store';
+import { cut, isOpen, partFile, partHolds, type Relevant } from '@cic/protocol';
+import { connection, message, useApp } from '../store';
 import { useAgents } from '../agents/store';
 import { useTeam } from '../team/store';
 import { focusOn } from '../lib/focus';
@@ -11,7 +11,7 @@ import { Guard } from '../ui/Guard';
 import { Icon } from '../ui/Icon';
 import { Center } from './Center';
 import { HandoffDialog, HandoffLog, partName } from './HandoffDialog';
-import { People, PartCard, sizeOf, type Folk } from './PartCard';
+import { PartCard, sizeOf, type Folk } from './PartCard';
 import { useProofs, useWork } from './picture';
 import { reaching, tipOf, useAbout, useEdited, useStrands, within } from './strands';
 import { isNews, useVisit, watchVisit } from '../lib/away';
@@ -26,6 +26,7 @@ import { tourOf } from './tour';
 import { cast, headline, tell, treeOf } from './story';
 import { useProcesses } from './subtrees';
 import { Story, Tour } from './Narrator';
+import { About } from './About';
 
 const placeName = (id: string) => (id === '' ? 'the Origin' : partName(id, ''));
 const FULL_KEY = 'cic.universe.full';
@@ -115,7 +116,7 @@ export function Universe({ project, onList }: { project: Project; onList(): void
   const all = useMemo(() => (level ? relations(level) : []), [level]);
   const rows = useMemo(() => tiers(children, all), [children, all]);
   const rel = useMemo(() => tidy(all, rows), [all, rows]);
-  const atRest = useMemo(() => quiet(rel, Math.max(8, children.length + 4)), [rel, children.length]);
+  const atRest = useMemo(() => quiet(rel, 2), [rel]);
   const plan = useMemo<MapPlan | null>(() => {
     if (children.length) return mapPlan(children, rows, size.w, size.h);
     const a = arrange(0, size.w, size.h);
@@ -128,24 +129,50 @@ export function Universe({ project, onList }: { project: Project; onList(): void
   const [telling, setTelling] = useState<{ id: string; at: number; playing: boolean } | null>(null);
   const endTour = useCallback(() => {
     setTouring(null);
+    setFirstVisit(false);
     try {
       localStorage.setItem(TOURED_KEY(project.id), '1');
     } catch {
       /* private mode: the tour comes again next time */
     }
   }, [project.id]);
-  // The first time someone opens a project, CIC shows them around it first.
-  useEffect(() => {
-    if (!level || level.part.id !== '' || !plan || !children.length) return;
-    let seen = false;
+  // The first visit asks whether to be shown around; it never takes over.
+  const [firstVisit, setFirstVisit] = useState(() => {
     try {
-      seen = localStorage.getItem(TOURED_KEY(project.id)) === '1';
+      return localStorage.getItem(TOURED_KEY(project.id)) !== '1';
+    } catch {
+      return false;
+    }
+  });
+  const noTour = useCallback(() => {
+    setFirstVisit(false);
+    try {
+      localStorage.setItem(TOURED_KEY(project.id), '1');
     } catch {
       /* private mode */
     }
-    if (!seen) setTouring((t) => t ?? 0);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [level?.part.id, project.id, Boolean(plan), children.length]);
+  }, [project.id]);
+  // The panel on the right: what this place is, a process told, or the terminal. Chosen again at each place.
+  const [tab, setTab] = useState<'about' | 'process' | 'terminal' | null>(null);
+  useEffect(() => setTab(null), [level?.part.id]);
+  // A goal narrows the map to the parts that matter for it (the ranking agents get from cic_relevant).
+  const [goal, setGoal] = useState<{ text: string; parts: Relevant[] | null; error: string | null } | null>(null);
+  const [goalText, setGoalText] = useState('');
+  useEffect(() => setGoal(null), [level?.part.id]);
+  const askGoal = useCallback((text: string) => {
+    const t = text.trim();
+    if (!t) return setGoal(null);
+    setTelling(null);
+    setGoal({ text: t, parts: null, error: null });
+    connection.request('subtrees.relevant', { projectId: project.id, goal: t, limit: 10 }).then(
+      (r) => setGoal((g) => (g?.text === t ? { ...g, parts: r.parts } : g)),
+      (e: unknown) => setGoal((g) => (g?.text === t ? { ...g, error: message(e) } : g)),
+    );
+  }, [project.id]);
+  // Parts tied to nothing are a count until asked for; parts left out of what is shown fade into one.
+  const [asideOpen, setAsideOpen] = useState(false);
+  const [reveal, setReveal] = useState(false);
+  useEffect(() => setReveal(false), [goal?.text, telling?.id]);
 
   // ---------------------------------------------------------------- moving between levels
 
@@ -298,13 +325,13 @@ export function Universe({ project, onList }: { project: Project; onList(): void
   const linesRef = useRef(0);
   // The keys read everything through this, filled in on every render: the listener below stays the same, so
   // there is no moment between a change and React putting in a new listener in which a key sees the old state.
-  const keyState = useRef({ up, asking, nextAsking, level, siblings, go, trusted: project.trusted, touring, telling, stops: 0, lines: 0, endTour });
-  keyState.current = { up, asking, nextAsking, level, siblings, go, trusted: project.trusted, touring, telling, stops: stopsRef.current, lines: linesRef.current, endTour };
+  const keyState = useRef({ up, asking, nextAsking, level, siblings, go, trusted: project.trusted, touring, telling, stops: 0, lines: 0, endTour, goal });
+  keyState.current = { up, asking, nextAsking, level, siblings, go, trusted: project.trusted, touring, telling, stops: stopsRef.current, lines: linesRef.current, endTour, goal };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // A view still on its way in counts as there: the key acts on what it will see.
       if (!typing(e.target)) settle();
-      const { up, asking, nextAsking, level, siblings, go, trusted, touring, telling, stops, lines, endTour } = keyState.current;
+      const { up, asking, nextAsking, level, siblings, go, trusted, touring, telling, stops, lines, endTour, goal } = keyState.current;
       const full = fullNow.current;
       // Out of the terminal (or the code) and back, with a key no program in it uses.
       if (e.ctrlKey && e.code === 'Backquote') {
@@ -343,6 +370,11 @@ export function Universe({ project, onList }: { project: Project; onList(): void
           return;
         }
       }
+      if (goal && pressed === 'Escape') {
+        e.preventDefault();
+        setGoal(null);
+        return;
+      }
       const arrow = ({ ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' } as Record<string, Direction>)[e.key];
       const root = stage.current;
       if (arrow && root && !(e.target as HTMLElement).closest('[role=tablist]')) {
@@ -364,7 +396,7 @@ export function Universe({ project, onList }: { project: Project; onList(): void
         // Still held down from opening this terminal: that was one press, not two.
         if (!e.repeat) keyboardOf(root)?.focus();
       }
-      else if (key === 't' && level && level.children.length) (setTelling(null), setTouring(0));
+      else if (key === 't' && level && level.children.length) (setTelling(null), setGoal(null), setTouring(0));
       else if (key === 'z') setFull(!full);
       else if (key === 'n' && asking.length) nextAsking();
       else if (key === 'h' && level && trusted) {
@@ -428,33 +460,33 @@ export function Universe({ project, onList }: { project: Project; onList(): void
     onTrail.set(stop, [...(onTrail.get(stop) ?? []), f]);
   }
 
-  // ---------------------------------------------------------------- the tour and the story, as what to light
+  // ---------------------------------------------------------------- what to light: the tour, a process, a goal
 
   const labelOf = (id: string) => (id === '' ? 'Origin' : id === 'outside' ? 'outside the project' : (level && standsFor(level, id)?.id === id ? standsFor(level, id)!.label : partName(id, '')));
+  const awake = useMemo(() => children.flatMap((c) => {
+    const within = panes.filter((p) => partHolds(c, p.part) && p.status === 'running');
+    const states = within.map((p) => stateOf(p, screens[p.id], notices[p.id]));
+    const s = states.includes('asking') ? 'asking' : states.find((x) => x !== 'asleep');
+    return s ? [{ part: c.id, state: s as Exclude<typeof s, 'asleep'> }] : [];
+  }), [children, panes, screens, notices]);
+  const roots = processes.subtrees.filter((s) => s.parent === null);
+  const going = roots.filter((s) => s.state !== 'done' && s.state !== 'cancelled' && s.state !== 'failed');
   const stops = useMemo(() => {
     if (!level) return [];
-    const awake = children.flatMap((c) => {
-      const within = panes.filter((p) => partHolds(c, p.part) && p.status === 'running');
-      const states = within.map((p) => stateOf(p, screens[p.id], notices[p.id]));
-      const s = states.includes('asking') ? 'asking' : states.find((x) => x !== 'asleep');
-      return s ? [{ part: c.id, state: s as Exclude<typeof s, 'asleep'> }] : [];
-    });
-    const roots = processes.subtrees.filter((s) => s.parent === null && s.state !== 'done' && s.state !== 'cancelled' && s.state !== 'failed');
     const onMap = (p: string) => (p === '' ? '' : (standsFor(level, p)?.id ?? p));
     return tourOf({
       project: level.part.id === '' ? project.name : level.part.label,
       says: about?.here.words ? cut(about.here.words, 220) : null,
       parts: children.map((c) => ({ id: c.id, label: c.label, words: about?.children.find((a) => a.part === c.id)?.words ?? null, inside: c.inside.filter((n) => n !== 'imports').slice(0, 8) })),
-      rel, tiers: rows, awake,
-      processes: roots.map((r) => {
+      rel, tiers: rows, awake: awake.filter((a) => a.state === 'asking' || a.state === 'working'),
+      processes: going.map((r) => {
         const c = cast(r, processes);
         return { number: r.number, goal: r.goal, in: [...new Set(c.in.map(onMap))], out: [...new Set(c.out.map((o) => onMap(o.part)))] };
       }),
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [level, children, rel, rows, about, processes, panes, screens, project.name]);
+  }, [level, children, rel, rows, about, processes, awake, project.name]);
   stopsRef.current = stops.length;
-  const roots = processes.subtrees.filter((s) => s.parent === null);
   const story = telling ? roots.find((s) => s.id === telling.id) : undefined;
   const lines = useMemo(() => (story ? tell(story, processes) : []), [story, processes]);
   linesRef.current = lines.length;
@@ -466,46 +498,53 @@ export function Universe({ project, onList }: { project: Project; onList(): void
     return () => clearTimeout(t);
   }, [telling, lines.length]);
   if (touring !== null && touring >= stops.length && stops.length) setTouring(stops.length - 1);
+  const at = telling ? Math.min(telling.at, Math.max(0, lines.length - 1)) : 0;
 
-  /** What is lit on the map now: gold for what it is about, blue for what it names, the rest dimmed. */
-  const light = useMemo(() => {
+  type Light = { spot: Set<string>; lit: Set<string>; out: Map<string, string>; edges: Set<string>; notes: Map<string, { label: string; text: string; tone?: string }>; flows: { n: number; from: string; to: string; now: boolean; kind: string }[] };
+  /** What is lit on the map now: gold for the one thing it is about, blue for what it names, the rest faded to a count. */
+  const light = useMemo<Light | null>(() => {
     if (!level) return null;
-    const onMap = (p: string) => (p === 'outside' ? 'outside' : (standsFor(level, p)?.id ?? null));
+    const onMap = (p: string) => (p === 'outside' ? 'outside' : p === '' ? '' : (standsFor(level, p)?.id ?? null));
     if (touring !== null && stops[touring]) {
       const s = stops[touring]!;
-      return { spot: new Set(s.spot), lit: new Set(s.lit), out: new Map<string, string>(), edges: new Set(s.edges.map(([a, b]) => `${a}\n${b}`)), flow: null as null | { from: string; to: string; kind: string }, tags: new Map<string, string>() };
+      return { spot: new Set(s.spot), lit: new Set(s.lit), out: new Map(), edges: new Set(s.edges.map(([a, b]) => `${a}\n${b}`)), notes: new Map(), flows: [] };
     }
     if (story && telling) {
-      const line = lines[telling.at];
+      const line = lines[at];
       // What is lit is the process this line belongs to: inside a smaller one, only its panes, and those it left out.
-      const c = cast(processes.subtrees.find((x) => x.id === line?.subtree) ?? story, processes);
-      const lit = new Set(c.in.flatMap((p) => onMap(p) ?? []));
+      const sub = processes.subtrees.find((x) => x.id === line?.subtree) ?? story;
+      // Only this (sub)process: a pane left out here may be a member of a smaller process inside it, and is told so there.
+      const lit = new Set([sub.rootPart, ...sub.members.filter((m) => m.state !== 'left-out').map((m) => m.part)].flatMap((p) => onMap(p) ?? []));
       const out = new Map<string, string>();
-      for (const o of c.out) {
-        const id = onMap(o.part);
-        if (id && !lit.has(id)) out.set(id, o.why);
+      for (const m of sub.members.filter((x) => x.state === 'left-out')) {
+        const id = onMap(m.part);
+        if (id && !lit.has(id) && !out.has(id)) out.set(id, m.why);
       }
-      const spot = new Set([line?.from, line?.to].flatMap((p) => (p == null ? [] : (onMap(p) ?? []))));
-      const flow = line && line.to !== null && line.kind !== 'open' && line.kind !== 'now' ? { from: onMap(line.from) ?? '', to: line.to === 'outside' || line.kind === 'fetch' ? 'outside' : (onMap(line.to) ?? ''), kind: line.kind } : null;
-      // Which process each pane on the map is in: "1", or "1 › 2" inside a smaller one.
-      const tags = new Map<string, string>();
-      const chain = (st: typeof story): string => {
-        const up = processes.subtrees.find((x) => x.id === st.parent);
-        return up ? `${chain(up)} › ${st.number}` : `${st.number}`;
-      };
-      for (const st of processes.subtrees) {
-        if (st.id !== story.id && !lines.some((l) => l.subtree === st.id)) continue;
-        for (const m of st.members) {
-          const id = m.state === 'left-out' ? null : onMap(m.part);
-          if (id && (!tags.has(id) || chain(st).length > tags.get(id)!.length)) tags.set(id, chain(st));
-        }
+      const isFlow = (l: (typeof lines)[number]) => l.to !== null && l.kind !== 'open' && l.kind !== 'now';
+      const flows = lines.slice(0, at + 1).filter((l) => isFlow(l) && l.subtree === sub.id).map((l, i, all) => ({ n: i + 1, from: onMap(l.kind === 'fetch' ? 'outside' : l.from) ?? '', to: onMap(l.kind === 'fetch' ? l.from : l.to!) ?? '', now: i === all.length - 1 && l === line, kind: l.kind }));
+      const spot = new Set(line && isFlow(line) ? [line.from, line.to!].flatMap((p) => onMap(p) ?? []) : line?.kind === 'open' ? [onMap(line.from) ?? ''] : []);
+      // Each pane's part in the process, on the card's second line.
+      const notes = new Map<string, { label: string; text: string; tone?: string }>();
+      for (const m of sub.members) {
+        const id = onMap(m.part);
+        if (!id || id === '' || notes.has(id)) continue;
+        if (m.state === 'left-out') notes.set(id, { label: 'left out', text: m.why, tone: 'out' });
+        else notes.set(id, { label: `${sub.number} · ${m.state === 'working' ? 'at work' : m.state === 'answered' ? 'answered' : m.state === 'asked' ? 'asked' : 'waits'}`, text: m.ask || m.why, tone: 'in' });
       }
-      return { spot, lit, out, edges: new Set<string>(), flow, tags };
+      return { spot, lit, out, edges: new Set(), notes, flows };
+    }
+    if (goal?.parts) {
+      const notes = new Map<string, { label: string; text: string; tone?: string }>();
+      for (const r of goal.parts) {
+        const id = onMap(r.part);
+        if (id && id !== '' && !notes.has(id)) notes.set(id, { label: 'why', text: r.why, tone: 'in' });
+      }
+      return { spot: new Set(), lit: new Set(notes.keys()), out: new Map(), edges: new Set(), notes, flows: [] };
     }
     return null;
-  }, [level, touring, stops, story, telling, lines, processes]);
+  }, [level, touring, stops, story, telling, lines, at, processes, goal]);
 
-  /** The box of a part on the map (the panel for the part you are at, the bar for the world outside). */
+  /** The box of a part on the map (the panel for the part you are at, the box for the world outside). */
   const placeOf = useCallback((id: string): Rect | undefined => {
     if (!plan) return undefined;
     if (id === 'outside') return plan.outside;
@@ -513,18 +552,6 @@ export function Universe({ project, onList }: { project: Project; onList(): void
     const i = children.findIndex((c) => c.id === id);
     return i < 0 ? undefined : plan.slots[i];
   }, [plan, children, level?.part.id]);
-
-  // A line of the story that passes something on: it flies from one pane to the other, carrying what was said.
-  const toldAt = useRef<string | null>(null);
-  useEffect(() => {
-    const line = telling && lines[telling.at];
-    const f = light?.flow;
-    if (!line || !f || !flights.current || toldAt.current === line.id) return;
-    toldAt.current = line.id;
-    const a = placeOf(line.kind === 'fetch' ? 'outside' : f.from);
-    const b = placeOf(line.kind === 'fetch' ? f.from : f.to);
-    if (a && b && a !== b) void fly(flights.current, route(a, b), line.quote ?? '');
-  }, [telling, lines, light, placeOf]);
 
   if (!level) {
     return (
@@ -544,25 +571,55 @@ export function Universe({ project, onList }: { project: Project; onList(): void
   const tiesOf = (id: string) => ({ uses: rel.filter((r) => r.from === id).map((r) => label(r.to)), usedBy: rel.filter((r) => r.to === id).map((r) => label(r.from)) });
   const lastRow = Math.max(-1, ...(plan?.rowOf ?? []));
   const rowTop = (i: number) => Math.min(...children.flatMap((_, j) => (plan?.rowOf[j] === i ? [plan.slots[j]!.y] : [])));
+  const focused = light !== null && !reveal;
   const edgeClass = (a: string, b: string, weak: boolean) => {
-    if (light) return light.edges.has(`${a}\n${b}`) ? 'hot' : light.flow ? 'dim' : (light.lit.has(a) || light.spot.has(a)) && (light.lit.has(b) || light.spot.has(b)) ? 'lit' : 'dim';
+    if (light && touring !== null) return light.edges.has(`${a}\n${b}`) ? 'hot' : (light.lit.has(a) || light.spot.has(a)) && (light.lit.has(b) || light.spot.has(b)) ? 'lit' : 'dim';
+    if (light) return 'dim';
     if (pointed) return a === pointed || b === pointed ? 'hot' : 'dim';
     return weak ? 'weak' : '';
   };
   const cardClass = (id: string) => {
-    if (light) return light.spot.has(id) ? 'spot' : light.lit.has(id) ? 'lit' : light.out.has(id) ? 'left-out' : 'dim';
+    if (light) return light.spot.has(id) ? 'spot' : light.lit.has(id) ? 'lit' : light.out.has(id) ? 'left-out' : focused ? 'dim faded' : 'dim';
     if (pointed) return id === pointed ? 'spot' : rel.some((r) => (r.from === pointed && r.to === id) || (r.to === pointed && r.from === id)) ? 'lit' : 'dim';
     return '';
   };
+  const notInvolved = light && touring === null ? children.filter((c) => !light.spot.has(c.id) && !light.lit.has(c.id) && !light.out.has(c.id) && plan?.rowOf[children.indexOf(c)] !== -1).length : 0;
   const showRel = plan && children.length > 0;
-  const going = roots.filter((s) => s.state !== 'done' && s.state !== 'cancelled' && s.state !== 'failed');
+  const asideIds = new Set(rows.aside);
+  const asideShown = asideOpen || (light !== null && rows.aside.some((id) => light.spot.has(id) || light.lit.has(id) || light.out.has(id)));
+  const running = session?.status === 'running';
+  const panel = touring !== null && stops[touring] ? 'tour' : (tab ?? (story ? 'process' : running || goal ? (running ? 'terminal' : 'about') : 'about'));
+
+  // The one sentence a newcomer reads first: how many parts, which connects to most, what runs, who needs you.
+  const main = rows.rows.flat();
+  const degree = (id: string) => new Set(rel.filter((r) => r.from === id || r.to === id).map((r) => (r.from === id ? r.to : r.from))).size;
+  const hub = [...main].sort((a, b) => degree(b) - degree(a))[0];
+  const needs = awake.filter((a) => a.state === 'asking').map((a) => label(a.part));
+  const name = level.part.id === '' ? project.name : level.part.label;
 
   return (
     <div className="universe">
       <div className="universe-bar">
         <Trail level={level} siblings={siblings} asking={asking.filter((p) => p.id !== session?.id).length} onGo={go} onNextAsking={nextAsking} people={onTrail} />
+        {going.length > 0 && (
+          <ul className="processes" aria-label="Processes under way">
+            {going.slice(0, 3).map((s) => (
+              <li key={s.id}>
+                <button className={`process ${telling?.id === s.id ? 'on' : ''}`} aria-pressed={telling?.id === s.id} onClick={() => (telling?.id === s.id ? (setTelling(null), setTab(null)) : (setTouring(null), setGoal(null), setTab('process'), setTelling({ id: s.id, at: 0, playing: false })))} title={`${s.goal}: ${headline(s, processes)}`}>
+                  <span className="num">{s.number}</span><span className="clip">{s.goal}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
         {level.children.length > 0 && (
-          <button className="btn ghost small" onClick={() => (setTelling(null), setTouring(0))} aria-pressed={touring !== null} title="CIC shows you around this place (T)">
+          <form className="goal" role="search" onSubmit={(e) => { e.preventDefault(); askGoal(goalText); }}>
+            <Icon name="search" size={14} />
+            <input value={goalText} onChange={(e) => setGoalText(e.target.value)} placeholder="A goal…" aria-label="A goal: show only the parts that matter for it" onKeyDown={(e) => { if (e.key === 'Escape') { setGoal(null); setGoalText(''); } }} />
+          </form>
+        )}
+        {level.children.length > 0 && (
+          <button className="btn ghost small" onClick={() => (setTelling(null), setGoal(null), setTouring(0))} aria-pressed={touring !== null} title="CIC shows you around this place (T)">
             <Icon name="home" size={14} /> <span className="word">Tour</span>
           </button>
         )}
@@ -571,6 +628,17 @@ export function Universe({ project, onList }: { project: Project; onList(): void
         </button>
         <button className="btn ghost small" onClick={onList} aria-label="List" title="Search and read the code as a list"><Icon name="list" size={14} /> <span className="word">List</span></button>
       </div>
+      <p className="topline">
+        {goal ? (
+          <>Showing what matters for “{goal.text}”: {goal.error ? <span className="bad">{goal.error}</span> : goal.parts === null ? 'ranking the parts…' : `${goal.parts.length} ${goal.parts.length === 1 ? 'part' : 'parts'}, each with why.`} <button className="link" onClick={() => (setGoal(null), setGoalText(''))}>Show everything (Esc)</button></>
+        ) : (
+          <>
+            <b>{name}</b> has {main.length} main {main.length === 1 ? 'part' : 'parts'}{hub && main.length > 2 ? <>; <b>{label(hub)}</b> connects to the most ({degree(hub)} others)</> : null}.{' '}
+            {going.length ? `${going.length === 1 ? 'One process is' : `${going.length} processes are`} running${going.length === 1 ? `: “${going[0]!.goal}”` : ''}.` : 'Nothing is running.'}{' '}
+            {needs.length > 0 && <span className="needs">{needs.join(', ')} {needs.length === 1 ? 'needs' : 'need'} you.</span>}
+          </>
+        )}
+      </p>
       {/* Asked when it matters: once there is a handoff that could have been shown moving. Settings has the switch too. */}
       {motion.systemCalm && motion.choice === null && handoffs.length > 0 && (
         <div className="notice still" role="status">
@@ -585,89 +653,83 @@ export function Universe({ project, onList }: { project: Project; onList(): void
         {showRel && (
           <div className="map-chrome" style={style(plan.map)}>
             <div className="map-head">
-              <h2 className="map-title">How {level.part.id === '' ? project.name : level.part.label} fits together</h2>
-              {light?.flow?.to === 'outside' || (story && lines.some((l) => l.kind === 'fetch')) ? null : going.length > 0 && (
-                <ul className="processes" aria-label="Processes under way">
-                  {going.slice(0, 3).map((s) => (
-                    <li key={s.id}>
-                      <button className={`process ${telling?.id === s.id ? 'on' : ''}`} onClick={() => (setTouring(null), setTelling({ id: s.id, at: 0, playing: true }))} title={`${s.goal}: ${headline(s, processes)}. Tell it as a story.`}>
-                        <span className="num">{s.number}</span><span className="clip">{s.goal}</span><span className="meta">{headline(s, processes)}</span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
+              <h2 className="map-title">How {name} fits together</h2>
             </div>
-            {lastRow > 0 && <p className="row-cap" style={{ top: rowTop(0) - plan.map.y - 22 }}>Uses what is below</p>}
-            {lastRow > 0 && <p className="row-cap" style={{ top: rowTop(lastRow) - plan.map.y - 22 }}>What the rest relies on</p>}
-            {rows.aside.length > 0 && <p className="row-cap aside-cap" style={{ top: (plan.slots[children.findIndex((c) => c.id === rows.aside[0])]?.y ?? 0) - plan.map.y - 22, right: 0 }}>On their own</p>}
+            {lastRow > 0 && <p className="row-cap" style={{ top: rowTop(0) - plan.map.y - 22 }}>Built on top</p>}
+            {lastRow > 0 && <p className="row-cap" style={{ top: rowTop(lastRow) - plan.map.y - 22 }}>The base: the rest relies on it</p>}
+            {rows.aside.length > 0 && asideShown && <p className="row-cap aside-cap" style={{ top: (plan.slots[children.findIndex((c) => c.id === rows.aside[0])]?.y ?? 0) - plan.map.y - 22, right: 0 }}>On their own</p>}
             <p className="map-legend" aria-hidden="true">
               <span><svg width="34" height="10"><path d="M2 5H28" className="lg-line" /><path d="M26 1.5 31 5 26 8.5" className="lg-head" /></svg>uses (thicker: more of it)</span>
-              <span><i className="lg-gold" />needs you, chosen, or being told</span>
-              <span><i className="lg-out" />left out of a process</span>
+              {story ? <><span><i className="lg-num">2</i>what passed, in order</span><span><i className="lg-out" />left out, with why</span></> : <span><i className="lg-gold" />needs you, or chosen</span>}
             </p>
           </div>
         )}
         {showRel && (
           <svg className="cables relations" aria-hidden="true">
             <defs>
-              {['n', 'lit', 'hot', 'dim'].map((k) => <marker key={k} id={`head-${k}`} viewBox="0 0 10 10" refX="7" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 8 5 1 9" className={`head ${k}`} /></marker>)}
+              {['n', 'lit', 'hot', 'dim', 'flow', 'now'].map((k) => <marker key={k} id={`head-${k}`} viewBox="0 0 10 10" refX="7" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 8 5 1 9" className={`head ${k}`} /></marker>)}
             </defs>
             {rel.map((r) => {
               const a = placeOf(r.from);
               const b = placeOf(r.to);
-              if (!a || !b) return null;
+              if (!a || !b || ((asideIds.has(r.from) || asideIds.has(r.to)) && !asideShown)) return null;
               const k = edgeClass(r.from, r.to, r.weak);
-              // Only the strongest at rest, or a large project is a tangle; all of a part's when it is pointed at or told of.
-              if (!atRest.has(r) && !(r.weak && rel.length <= 16) && (k === '' || k === 'weak' || k === 'dim')) return null;
+              // Only each part's strongest ties at rest, or a large project is a tangle; all of a part's when it is pointed at.
+              if (!atRest.has(r) && (k === '' || k === 'weak' || k === 'dim')) return null;
               return <path key={`${r.from}>${r.to}`} d={arrow(a, b)} className={`rel ${k}`} markerEnd={`url(#head-${k === 'hot' ? 'hot' : k === 'lit' ? 'lit' : k === 'dim' ? 'dim' : 'n'})`} style={{ strokeWidth: r.weak ? 1 : Math.min(3.5, 1 + Math.log10(r.weight)) }} />;
             })}
           </svg>
         )}
         {story && lines.some((l) => l.kind === 'fetch') && plan && (
-          <div className={`outside-box ${light?.flow?.to === 'outside' ? 'spot' : ''}`} style={style(plan.outside)}>Outside the project</div>
+          <div className={`outside-box ${light?.flows.some((f) => f.now && (f.from === 'outside' || f.to === 'outside')) ? 'spot' : ''}`} style={style(plan.outside)}>Outside the project</div>
         )}
-        {touring !== null && stops[touring] ? (
-          <div className="narr-slot" style={style(plan?.center)}>
-            <Tour stops={stops} at={touring} onAt={setTouring} onEnd={endTour} name={labelOf} />
-          </div>
-        ) : story && telling ? (
-          <div className="narr-slot" style={style(plan?.center)}>
-            <Story root={story} tree={treeOf(story, processes)} lines={lines} at={Math.min(telling.at, lines.length - 1)} playing={telling.playing} onAt={(i) => setTelling({ ...telling, at: i, playing: false })} onPlay={(p) => setTelling({ ...telling, at: p && telling.at >= lines.length - 1 ? 0 : telling.at, playing: p })} onClose={() => setTelling(null)} onTalk={() => { setTelling(null); if (story.rootPart !== level.part.id) go(story.rootPart); }} name={labelOf} />
-          </div>
-        ) : (
-        <section key={`c:${level.part.id}`} className="node center-node" data-part={level.part.id} data-center="" data-home="" tabIndex={-1} style={style(plan?.center)} aria-label={`${hereName}, ${STATE_WORD[state]}, the terminal you are at`} aria-describedby="surroundings">
-          <Guard what="This terminal">
-            <Center
-              project={project}
-              level={level}
-              sessions={sessions}
-              session={session}
-              state={state}
-              screen={session && screens[session.id]}
-              arriving={pending.filter((h) => h.toPart === level.part.id && (h.state !== 'sending' || h.reason === 'typing'))}
-              full={full}
-              onFull={setFull}
-              onHandOff={() => setHanding({ from: level.part.id, to: null })}
-              onGrab={(e) => grab(level.part.id, e)}
-              thread={<Thread project={project} level={level} strands={here} about={about} onLight={() => undefined} />}
-              open={here.find(isOpen)}
-            />
-          </Guard>
-        </section>
-        )}
+        <div className="narr-slot" style={style(plan?.center)}>
+          {panel !== 'tour' && (
+            <div className="panel-tabs segmented" role="tablist" aria-label="The panel">
+              <button role="tab" aria-selected={panel === 'about'} onClick={() => setTab('about')}>About</button>
+              {story && <button role="tab" aria-selected={panel === 'process'} onClick={() => setTab('process')}>Process {story.number}</button>}
+              <button role="tab" aria-selected={panel === 'terminal'} onClick={() => setTab('terminal')}>Terminal</button>
+            </div>
+          )}
+          {panel === 'tour' ? (
+            <Tour stops={stops} at={touring!} onAt={setTouring} onEnd={endTour} name={labelOf} />
+          ) : panel === 'process' && story ? (
+            <Story root={story} tree={treeOf(story, processes)} lines={lines} at={at} playing={telling!.playing} onAt={(i) => setTelling({ ...telling!, at: i, playing: false })} onPlay={(p) => setTelling({ ...telling!, at: p && at >= lines.length - 1 ? 0 : at, playing: p })} onClose={() => (setTelling(null), setTab(null))} onTalk={() => { setTelling(null); if (story.rootPart !== level.part.id) go(story.rootPart); else setTab('terminal'); }} name={labelOf} />
+          ) : panel === 'about' ? (
+            <About project={project} level={level} about={about} rel={rel} tiers={rows} awake={awake} going={going} firstVisit={firstVisit} onTour={() => (setTelling(null), setGoal(null), setTouring(0))} onNoTour={noTour} onGo={go} onProcess={(id) => (setTab('process'), setTelling({ id, at: 0, playing: false }))} onTalk={() => setTab('terminal')} canTalk={project.trusted} />
+          ) : (
+            <section key={`c:${level.part.id}`} className="node center-node" data-part={level.part.id} data-center="" data-home="" tabIndex={-1} aria-label={`${hereName}, ${STATE_WORD[state]}, the terminal you are at`} aria-describedby="surroundings">
+              <Guard what="This terminal">
+                <Center
+                  project={project}
+                  level={level}
+                  sessions={sessions}
+                  session={session}
+                  state={state}
+                  screen={session && screens[session.id]}
+                  arriving={pending.filter((h) => h.toPart === level.part.id && (h.state !== 'sending' || h.reason === 'typing'))}
+                  full={full}
+                  onFull={setFull}
+                  onHandOff={() => setHanding({ from: level.part.id, to: null })}
+                  onGrab={(e) => grab(level.part.id, e)}
+                  thread={<Thread project={project} level={level} strands={here} about={about} onLight={() => undefined} />}
+                  open={here.find(isOpen)}
+                />
+              </Guard>
+            </section>
+          )}
+        </div>
         {level.children.length > 0 && <h2 className="sr-only">Inside {hereName}</h2>}
         <p className="sr-only" id="surroundings">{surroundings(level, siblings)}</p>
         {children.map((c, i) => {
+          if (asideIds.has(c.id) && !asideShown) return null;
           const f = facts(c);
           const changedIt = c.snippet ? strands.filter((s) => isOpen(s) && s.pane && edited[c.snippet!.id]?.includes(s.pane.id)) : [];
-          // Another part's work that changed code here says whose it is and what for, but waits for nobody here.
           const others = [...new Set([...changedIt, ...reaching(c, strands)])];
           const tip = tipOf(within(c, strands), visit, now) ?? (others[0] ? { strand: others[0], more: others.length - 1, by: partName(others[0].parts[0]!, '') } : null);
           const a = about?.children.find((x) => x.part === c.id);
           const latest = tip?.strand ?? (a?.commits[0] && { at: a.commits[0].at, parts: [c.id] });
           const lit = cardClass(c.id);
-          const why = light?.out.get(c.id);
           return (
             <article
               key={c.id}
@@ -679,12 +741,35 @@ export function Universe({ project, onList }: { project: Project; onList(): void
               onFocus={() => setHover(c.id)}
               onBlur={() => setHover(null)}
             >
-              <PartCard part={c} {...f} links={linkedTo(level, c.id)} onOpen={() => go(c.id)} onGrab={(e) => grab(c.id, e)} ties={tiesOf(c.id)} about={a} used={c.snippet ? about?.usedIn[c.snippet.id] : undefined} tip={tip} news={Boolean(latest && isNews(visit, latest.parts[0]!, latest.at))} now={now} />
-              {why && <p className="out-why"><b>Left out:</b> {why}</p>}
-              {light?.tags.get(c.id) && <span className="ptag" title="The process it is in">{light.tags.get(c.id)}</span>}
+              <PartCard part={c} {...f} links={linkedTo(level, c.id)} onOpen={() => go(c.id)} onGrab={(e) => grab(c.id, e)} ties={tiesOf(c.id)} about={a} used={c.snippet ? about?.usedIn[c.snippet.id] : undefined} tip={tip} news={Boolean(latest && isNews(visit, latest.parts[0]!, latest.at))} now={now} note={light?.notes.get(c.id) ?? null} />
             </article>
           );
         })}
+        {showRel && rows.aside.length > 0 && !asideShown && (() => {
+          const r = plan.slots[children.findIndex((c) => c.id === rows.aside[0])];
+          return r && <button className="count-chip aside-chip" style={{ left: r.x, top: r.y, maxWidth: r.w }} onClick={() => setAsideOpen(true)}>+{rows.aside.length} on their own<span className="meta">{rows.aside.map(label).slice(0, 3).join(', ')}</span></button>;
+        })()}
+        {showRel && notInvolved > 0 && (
+          <button className="count-chip involved-chip" style={{ left: plan.map.x + plan.map.w - 180, top: plan.map.y + plan.map.h - 30 }} onClick={() => setReveal(!reveal)} aria-pressed={reveal}>{reveal ? 'Fade the rest' : `+${notInvolved} not involved`}</button>
+        )}
+        {showRel && light && light.flows.length > 0 && (
+          <svg className="cables relations flows" aria-hidden="true">
+            {light.flows.map((f, i) => {
+              const a = placeOf(f.from);
+              const b = placeOf(f.to);
+              if (!a || !b || a === b) return null;
+              const same = light.flows.slice(0, i).filter((x) => (x.from === f.from && x.to === f.to) || (x.from === f.to && x.to === f.from)).length;
+              const p = straight(a, b, same);
+              return (
+                <g key={i} className={`flow k-${f.kind} ${f.now ? 'now' : ''}`}>
+                  <path d={p.d} markerEnd={`url(#head-${f.now ? 'now' : 'flow'})`} />
+                  <circle cx={p.mx} cy={p.my} r="9" />
+                  <text x={p.mx} y={p.my + 3.5}>{f.n}</text>
+                </g>
+              );
+            })}
+          </svg>
+        )}
         {pointed && plan && (() => {
           const i = children.findIndex((c) => c.id === pointed);
           const r = plan.slots[i];
@@ -696,7 +781,7 @@ export function Universe({ project, onList }: { project: Project; onList(): void
           const uses = rel.filter((x) => x.from === c.id);
           const by = rel.filter((x) => x.to === c.id);
           return (
-            <aside className="relcard" aria-hidden="true" style={{ left: right ? r.x + r.w + 16 : r.x - 16 - 300, top: Math.max(plan.map.y, Math.min(r.y, plan.map.y + plan.map.h - 300)) }}>
+            <aside className="relcard" aria-hidden="true" style={{ left: right ? r.x + r.w + 16 : Math.max(plan.map.x, r.x - 16 - 300), top: Math.max(plan.map.y, Math.min(r.y, plan.map.y + plan.map.h - 300)) }}>
               <h3>{c.label} <span className="meta">{c.path || c.label}</span></h3>
               <p>{a?.words ?? `It does not say what it is for. ${sizeOf(c)}.`}</p>
               <dl>
@@ -704,21 +789,35 @@ export function Universe({ project, onList }: { project: Project; onList(): void
                 {by.length > 0 && <div><dt>Used by</dt><dd>{by.map((x) => <span key={x.from}><b className="pname">{label(x.from)}</b> {how(x.weight)}</span>)}</dd></div>}
                 {c.inside.length > 0 && <div><dt>Inside</dt><dd className="mono">{c.inside.filter((n) => n !== 'imports').slice(0, 6).join('  ')}</dd></div>}
               </dl>
-              <p className="meta">{sizeOf(c)}. Open it to talk to its agent.</p>
+              <p className="meta">{sizeOf(c)}. Open it to see its parts and talk to its agent.</p>
             </aside>
           );
         })()}
-        {showRel && light?.flow && (
-          <svg className="cables relations flowing" aria-hidden="true">
-            {light?.flow && placeOf(light.flow.from) && placeOf(light.flow.to) && light.flow.from !== light.flow.to && (
-              <path className={`flow ${light.flow.kind}`} d={route(placeOf(light.flow.kind === 'fetch' ? 'outside' : light.flow.from)!, placeOf(light.flow.kind === 'fetch' ? light.flow.from : light.flow.to)!)} />
-            )}
-          </svg>
-        )}
         <div className="flights" ref={flights} aria-hidden="true" />
       </div>
       {handing && <HandoffDialog key={`${handing.from}>${handing.to}`} level={level} from={handing.from} to={handing.to} onClose={() => setHanding(null)} />}
       {log && <HandoffLog open={pending.at(-1)?.id ?? null} onGo={(p) => { setLog(false); go(p); }} onClose={() => setLog(false)} />}
     </div>
   );
+}
+
+/** A straight arrow between two boxes, edge to edge; `nth` parallel ones are set apart. Where its number goes. */
+function straight(a: Rect, b: Rect, nth: number): { d: string; mx: number; my: number } {
+  const ca = { x: a.x + a.w / 2, y: a.y + a.h / 2 };
+  const cb = { x: b.x + b.w / 2, y: b.y + b.h / 2 };
+  const dx = cb.x - ca.x;
+  const dy = cb.y - ca.y;
+  const len = Math.hypot(dx, dy) || 1;
+  const off = nth * 14;
+  const n = { x: (-dy / len) * off, y: (dx / len) * off };
+  // Where the line between the middles leaves a box.
+  const edge = (r: Rect, sx: number, sy: number) => {
+    const t = Math.min(Math.abs(r.w / 2 / (sx || 1e-9)), Math.abs(r.h / 2 / (sy || 1e-9)));
+    return t;
+  };
+  const ta = edge(a, dx, dy);
+  const tb = edge(b, -dx, -dy);
+  const p = { x: ca.x + dx * ta + n.x, y: ca.y + dy * ta + n.y };
+  const q = { x: cb.x - dx * tb + n.x - (dx / len) * 3, y: cb.y - dy * tb + n.y - (dy / len) * 3 };
+  return { d: `M${Math.round(p.x)} ${Math.round(p.y)}L${Math.round(q.x)} ${Math.round(q.y)}`, mx: Math.round((p.x + q.x) / 2), my: Math.round((p.y + q.y) / 2) };
 }

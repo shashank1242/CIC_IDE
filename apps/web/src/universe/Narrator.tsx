@@ -72,7 +72,7 @@ export function Story({ root, tree, lines, at, playing, onAt, onPlay, onClose, o
       <header>
         <span className="eyebrow"><Icon name="handoff" size={14} />Process {root.number}</span>
         <span className={`meta state-${root.state}`}>{STATE[root.state]}</span>
-        <button ref={close} className="btn ghost small" onClick={onClose}>Back to the terminal</button>
+        <button ref={close} className="btn ghost small" onClick={onClose}>Close</button>
       </header>
       <div className="narr-body">
         <h2>{root.goal}</h2>
@@ -92,6 +92,7 @@ export function Story({ root, tree, lines, at, playing, onAt, onPlay, onClose, o
             );
           })}
         </ul>
+        <h3 className="about-h">What passed</h3>
         <ol className="story-lines" ref={list}>
           {lines.map((l, i) => (
             <li key={l.id} className={`k-${l.kind} ${i === at ? 'is-now' : i < at ? 'is-past' : 'is-later'}`} style={{ marginInlineStart: l.depth * 22 }} aria-current={i === at ? 'step' : undefined}>

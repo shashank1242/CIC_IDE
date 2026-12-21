@@ -1,11 +1,10 @@
 import { memo } from 'react';
-import { ago, standWord, type About, type Handoff, type Pane, type PaneScreen, type Part, type Strand } from '@cic/protocol';
+import { standWord, type About, type Handoff, type Pane, type PaneScreen, type Part, type Strand } from '@cic/protocol';
 import { Fit } from '../ui/Fit';
-import { CardTip } from './CardWords';
 import { wordsOf } from './strands';
 import { Icon, type IconName } from '../ui/Icon';
 import { legible } from '../lib/colour';
-import { STATE_WORD, gist, type AgentState } from './level';
+import { STATE_WORD, type AgentState } from './level';
 
 export const KIND_ICON: Record<Part['kind'], IconName> = { origin: 'home', folder: 'folder', file: 'file', group: 'stack', snippet: 'code' };
 
@@ -93,11 +92,12 @@ interface Props {
   now: number;
   /** A snippet: how many other files use it. */
   used?: number | undefined;
+  /** Its part in what is being shown (a process, a goal), in place of its ties. */
+  note?: { label: string; text: string; tone?: string } | null;
 }
 
 /** One terminal around the one you are at. */
-export const PartCard = memo(function PartCard({ part, state, screen, inside, changed, problems, people, arriving, links, onOpen, onGrab, ties, about, tip, news, now, used }: Props) {
-  const lines = screen && state !== 'asleep' ? gist(screen, 3) : [];
+export const PartCard = memo(function PartCard({ part, state, screen, inside, changed, problems, people, arriving, links, onOpen, onGrab, ties, about, tip, now, used, note }: Props) {
   const asking = inside.filter((x) => x.state === 'asking').length;
   const awake = inside.filter((x) => x.state !== 'asleep').length;
   const notes = [
@@ -110,46 +110,22 @@ export const PartCard = memo(function PartCard({ part, state, screen, inside, ch
   ].filter((x): x is { text: string; tone: string } => Boolean(x));
   // Everything the card shows with colours, dots and lines, in words.
   const more = [people.length > 0 && `${people.map((p) => p.says).join('. ')}.`, links.length > 0 && `Linked to ${links.slice(0, 4).join(', ')}${links.length > 4 ? ` and ${links.length - 4} more` : ''}.`].filter(Boolean).join(' ');
-  if (state === 'asleep') {
-    // Findings are told by the work they are about.
-    const said = notes.filter((n) => n.tone !== 'bad' || arriving);
-    const word = tip && (arriving && arriving.taskId === tip.strand.task?.id ? waitingWord(arriving) : tip.by ? `Changed for ${tip.by}` : standWord(tip.strand));
-    const at = tip?.strand.at ?? about?.commits[0]?.at;
-    return (
-      <>
-        <header>
-          <Icon name={KIND_ICON[part.kind]} size={14} />
-          <button className="node-open" onClick={onOpen} aria-label={[`${part.label}: asleep`, word ?? said[0]?.text].filter(Boolean).join(', ')} aria-description={more || undefined}><span className="clip">{part.label}</span></button>
-          <People people={people} />
-          {at !== undefined && <span className={`age ${news ? 'news' : ''}`}>{news && <b>new</b>} {ago(at, now)}</span>}
-        </header>
-        <div className="node-body">
-          {/* What it is, what it connects, then how the work there stands. Never its code. */}
-          <Fit className="what roomy" text={purpose(part, about, used)} />
-          <TiesLine ties={ties} />
-          {tip && (asking === 0 || !said.length) ? <CardTip strand={tip.strand} more={tip.more} word={word} news={news} by={tip.by} /> : said.length > 0 && <p className={`tip-word ${said[0]!.tone}`}>{said[0]!.text}</p>}
-        </div>
-        <button className="port" tabIndex={-1} aria-hidden="true" title="Drag onto another terminal to hand something over" onPointerDown={onGrab} />
-      </>
-    );
-  }
+  // The work itself is told in the panel and the top line: a card says what the part is and what it connects.
+  const word = tip && state === 'asleep' ? (arriving && arriving.taskId === tip.strand.task?.id ? waitingWord(arriving) : tip.by ? `Changed for ${tip.by}` : standWord(tip.strand)) : null;
+  const mark: AgentState | null = state !== 'asleep' ? state : asking > 0 ? 'asking' : awake > 0 ? 'working' : null;
   return (
     <>
       <header>
         <Icon name={KIND_ICON[part.kind]} size={14} />
-        <button className="node-open" onClick={onOpen} aria-label={[`${part.label}: ${STATE_WORD[state]}`, ...(notes.length ? notes.map((n) => n.text) : [sizeOf(part)])].join(', ')} aria-description={more || undefined}><span className="clip">{part.label}</span></button>
+        <button className="node-open" onClick={onOpen} aria-label={[`${part.label}: ${STATE_WORD[state]}`, purpose(part, about, used), note ? `${note.label} ${note.text}` : null, word, ...notes.map((n) => n.text)].filter(Boolean).join(', ')} aria-description={more || undefined}><span className="clip">{part.label}</span></button>
         <People people={people} />
-        <StateMark state={state} />
+        {mark && <StateMark state={mark} />}
       </header>
       <div className="node-body">
         <Fit className="what" text={purpose(part, about, used)} />
-        <TiesLine ties={ties} />
-        {lines.length > 0 && <Picture lines={lines} />}
+        {note ? <p className={`card-note ${note.tone ?? ''}`}><span className="tie-word">{note.label}</span><span className="clip">{note.text}</span></p> : <TiesLine ties={ties} />}
       </div>
-      <footer>
-        {notes.length ? notes.slice(0, 2).map((n) => <span key={n.text} className={n.tone}>{n.text}</span>) : <span>{sizeOf(part)}</span>}
-        <button className="port" tabIndex={-1} aria-hidden="true" title="Drag onto another terminal to hand something over" onPointerDown={onGrab} />
-      </footer>
+      <button className="port" tabIndex={-1} aria-hidden="true" title="Drag onto another terminal to hand something over" onPointerDown={onGrab} />
     </>
   );
 });

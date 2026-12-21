@@ -1,4 +1,4 @@
-import type { Flow, FlowKind, Member, Processes, Subtree } from './processes';
+import type { FlowKind, Member, Processes, Subtree } from './processes';
 
 /** One sentence of a process told as a story: who did what to whom, and what was said (quoted, never obeyed). */
 export interface Line {

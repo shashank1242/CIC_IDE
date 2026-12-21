@@ -98,9 +98,12 @@ export function tiers(children: Pick<Part, 'id'>[], rel: Relation[]): Tiers {
   return { rows: out, aside };
 }
 
-/** The arrows drawn at rest: the strongest few. The rest appear when a part they join is pointed at or told of. */
-export function quiet(rel: Relation[], most: number): Set<Relation> {
-  return new Set(rel.filter((r) => !r.weak).slice(0, most));
+/** The arrows drawn at rest: each part's strongest one or two. The rest appear when a part they join is pointed at or told of. */
+export function quiet(rel: Relation[], perPart = 2): Set<Relation> {
+  const out = new Set<Relation>();
+  const strong = rel.filter((r) => !r.weak);
+  for (const id of new Set(strong.flatMap((r) => [r.from, r.to]))) for (const r of strong.filter((x) => x.from === id || x.to === id).slice(0, perPart)) out.add(r);
+  return out;
 }
 
 export interface MapPlan extends Arrangement {
@@ -128,10 +131,10 @@ export function mapPlan(children: Pick<Part, 'id'>[], t: Tiers, width: number, h
   // Rows of more than four are wrapped; the legend below the map takes 44px.
   const rows = t.rows.flatMap((r) => Array.from({ length: Math.ceil(r.length / PER_ROW) }, (_, i) => r.slice(i * PER_ROW, (i + 1) * PER_ROW)));
   const rowsOf = rows.length || 1;
-  const top = map.y + 64;
-  const usable = map.h - 64 - 44;
+  const top = map.y + 54;
+  const usable = map.h - 54 - 44;
   const gapY = rowsOf > 1 ? Math.min(72, Math.max(34, usable * 0.12)) : 0;
-  const cardH = Math.round(Math.min(164, (usable - gapY * (rowsOf - 1)) / rowsOf));
+  const cardH = Math.round(Math.min(132, (usable - gapY * (rowsOf - 1)) / rowsOf));
   const block = cardH * rowsOf + gapY * (rowsOf - 1);
   const y0 = top + Math.max(0, (usable - block) / 2);
   const slots = new Map<string, Rect>();
