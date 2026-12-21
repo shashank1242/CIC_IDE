@@ -75,7 +75,7 @@ export function Story({ root, tree, lines, at, playing, onAt, onPlay, onClose, o
         <button ref={close} className="btn ghost small" onClick={onClose}>Close</button>
       </header>
       <div className="narr-body">
-        <h2>{root.goal}</h2>
+        <h2>{lines.find((l) => l.kind === 'open' && l.subtree === lines[at]?.subtree)?.quote ?? root.goal}</h2>
         <ul className="story-tree" aria-label="The panes in it">
           {tree.map((b, i) => {
             const line = lines[at];
