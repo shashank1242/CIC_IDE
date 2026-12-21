@@ -1,7 +1,8 @@
 import type { Part, PartLevel } from '@cic/protocol';
 import type { Arrangement, Rect } from './layout';
 
-const PER_ROW = 4;
+const PER_ROW = 5;
+const MAX_ROWS = 5;
 
 /** "a uses b": a's code relies on b's, `weight` times. `weak`: so little next to the rest that it is drawn faint. */
 export interface Relation {
@@ -88,12 +89,13 @@ export function tiers(children: Pick<Part, 'id'>[], rel: Relation[]): Tiers {
     row.forEach((id, j) => order.set(id, j / Math.max(1, row.length - 1)));
   });
   let out = rows.filter((r) => r.length);
-  // A long chain would make rows too thin to read: keep the order from top to bottom, in at most a few rows.
-  const most = Math.max(3, Math.ceil(main.length / PER_ROW));
-  if (out.length > most) {
-    const flat = out.flat();
-    const per = Math.ceil(flat.length / most);
-    out = Array.from({ length: most }, (_, i) => flat.slice(i * per, (i + 1) * per)).filter((r) => r.length);
+  // A long chain would make rows too thin to read: the middle levels share rows, in order. The top stays the top and
+  // the base stays the bottom, so an arrow never points up (inside a shared row it goes sideways).
+  if (out.length > MAX_ROWS) {
+    const last = out.length - 1;
+    const middle: string[][] = Array.from({ length: MAX_ROWS - 2 }, () => []);
+    out.slice(1, last).forEach((r, i) => middle[Math.floor((i * (MAX_ROWS - 2)) / (last - 1))]!.push(...r));
+    out = [out[0]!, ...middle.filter((r) => r.length), out[last]!];
   }
   return { rows: out, aside };
 }
@@ -129,14 +131,7 @@ export function mapPlan(children: Pick<Part, 'id'>[], t: Tiers, width: number, h
   const asideW = t.aside.length ? Math.round(Math.min(200, map.w * 0.22)) : 0;
   const mainW = map.w - (asideW ? asideW + 28 : 0);
   // Rows of more than four are wrapped; the legend below the map takes 44px.
-  let rows = t.rows.flatMap((r) => Array.from({ length: Math.ceil(r.length / PER_ROW) }, (_, i) => r.slice(i * PER_ROW, (i + 1) * PER_ROW)));
-  // Wrapping must not make rows too thin to read: then the same order goes into a few even rows.
-  const flat = t.rows.flat();
-  const most = Math.max(3, Math.ceil(flat.length / PER_ROW));
-  if (rows.length > most) {
-    const per = Math.ceil(flat.length / most);
-    rows = Array.from({ length: most }, (_, i) => flat.slice(i * per, (i + 1) * per)).filter((r) => r.length);
-  }
+  const rows = t.rows.flatMap((r) => Array.from({ length: Math.ceil(r.length / PER_ROW) }, (_, i) => r.slice(i * PER_ROW, (i + 1) * PER_ROW)));
   const rowsOf = rows.length || 1;
   const top = map.y + 54;
   const usable = map.h - 54 - 44;

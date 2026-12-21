@@ -171,3 +171,17 @@ describe('marks of a story on the map', async () => {
     expect(lines.filter((l) => l.n !== null && l.kind !== 'now').map((l) => [l.n, l.process])).toEqual([[1, 1], [2, 2]]);
   });
 });
+
+describe('rows by depth', () => {
+  it('keeps the base at the bottom and never lets an arrow point up, even on a long chain', () => {
+    const ids7 = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
+    const kids = ids7.map((id) => ({ id }));
+    const chain = relations({ children: kids as never, links: ids7.slice(0, -1).map((id, i) => [id, ids7[i + 1]!, 50] as [string, string, number]) });
+    const r = tiers(kids, chain);
+    expect(r.rows.length).toBeLessThanOrEqual(5);
+    expect(r.rows[0]).toEqual(['a']);
+    expect(r.rows.at(-1)).toEqual(['g']);
+    const row = (id: string) => r.rows.findIndex((x) => x.includes(id));
+    for (const e of chain) expect(row(e.from)).toBeLessThanOrEqual(row(e.to));
+  });
+});

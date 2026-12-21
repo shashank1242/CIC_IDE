@@ -21,7 +21,7 @@ import { Trail } from './Trail';
 import { fly, receive, survey, travel, type Seen } from './flight';
 import { PENDING, STATE_WORD, linkedTo, loadLevel, mainSession, sessionsHere, standsFor, stateOf, surroundings, useLevel, useNeedsYou } from './level';
 import { arrange, cable, neighbour, route, type Direction, type Rect } from './layout';
-import { arrow, mapPlan, quiet, relations, tidy, tiers, type MapPlan } from './architecture';
+import { arrow, mapPlan, plain, quiet, relations, tidy, tiers, type MapPlan } from './architecture';
 import { tourOf } from './tour';
 import { cast, headline, marks, tell, treeOf } from './story';
 import { useProcesses } from './subtrees';
@@ -117,6 +117,14 @@ export function Universe({ project, onList }: { project: Project; onList(): void
   const rows = useMemo(() => tiers(children, all), [children, all]);
   const rel = useMemo(() => tidy(all, rows), [all, rows]);
   const atRest = useMemo(() => quiet(rel, 2), [rel]);
+  // Inside a part, a small outline of where it sits among the parts beside it.
+  const outline = useMemo(() => {
+    if (!above || !level || level.part.id === '') return null;
+    const r = relations(above);
+    const t = tiers(above.children, r);
+    return t.rows.map((row) => row.flatMap((id) => above.children.find((c) => c.id === id) ?? [])).filter((row) => row.length);
+  }, [above, level]);
+  const outlineHere = above && level ? above.children.find((c) => partHolds(c, level.part.id))?.id : undefined;
   // What the part you are at connects to, among the parts beside it (the level above).
   const beside = useMemo(() => {
     if (!above || !level || level.part.id === '') return null;
@@ -591,6 +599,15 @@ export function Universe({ project, onList }: { project: Project; onList(): void
   };
   const notInvolved = light && touring === null ? children.filter((c) => !light.spot.has(c.id) && !light.lit.has(c.id) && !light.out.has(c.id) && plan?.rowOf[children.indexOf(c)] !== -1).length : 0;
   const showRel = plan && children.length > 0;
+  const how = (w: number) => (w >= 100 ? 'a lot' : w >= 10 ? 'some' : 'a little');
+  /** Pointing at a part: each neighbour says in a line why it is lit. */
+  const pointedNote = (id: string) => {
+    if (!pointed || id === pointed) return null;
+    const to = rel.find((r) => r.from === id && r.to === pointed);
+    const from = rel.find((r) => r.from === pointed && r.to === id);
+    if (!to && !from) return null;
+    return to ? { label: `uses ${label(pointed)}`, text: `${how(to.weight)} (${to.weight} links)`, tone: 'in' } : { label: `${label(pointed)} uses it`, text: `${how(from!.weight)} (${from!.weight} links)`, tone: 'in' };
+  };
   const asideIds = new Set(rows.aside);
   const asideShown = asideOpen || (light !== null && rows.aside.some((id) => light.spot.has(id) || light.lit.has(id) || light.out.has(id)));
   // The terminal comes first only when there is something to see in it: an agent at work, or asking.
@@ -662,10 +679,25 @@ export function Universe({ project, onList }: { project: Project; onList(): void
           <div className="map-chrome" style={style(plan.map)}>
             <div className="map-head">
               <h2 className="map-title">How {name} fits together</h2>
+              {outline && (
+                <nav className="whereami" aria-label={`Where ${name} sits in ${above!.part.id === '' ? project.name : above!.part.label}`}>
+                  <span className="meta">In {above!.part.id === '' ? project.name : above!.part.label}</span>
+                  {outline.map((row, i) => (
+                    <span key={i} className="wa-row">
+                      {row.map((c) => <button key={c.id} className={c.id === outlineHere ? 'here' : undefined} aria-current={c.id === outlineHere ? 'location' : undefined} onClick={() => go(c.id)} title={c.label}>{c.label}</button>)}
+                    </span>
+                  ))}
+                </nav>
+              )}
             </div>
             {lastRow > 0 && <p className="row-cap" style={{ top: rowTop(0) - plan.map.y - 22 }}>Built on top</p>}
             {lastRow > 0 && <p className="row-cap" style={{ top: rowTop(lastRow) - plan.map.y - 22 }}>The base: the rest relies on it</p>}
             {rows.aside.length > 0 && asideShown && <p className="row-cap aside-cap" style={{ top: (plan.slots[children.findIndex((c) => c.id === rows.aside[0])]?.y ?? 0) - plan.map.y - 22, right: 0 }}>On their own</p>}
+            <div className="map-counts">
+              {rows.aside.length > 0 && !asideShown && <button className="count-chip" onClick={() => setAsideOpen(true)} title={rows.aside.map(label).join(', ')}>+{rows.aside.length} on their own</button>}
+              {rows.aside.length > 0 && asideOpen && !light && <button className="count-chip" onClick={() => setAsideOpen(false)}>Fold the {rows.aside.length} on their own</button>}
+              {notInvolved > 0 && <button className="count-chip" onClick={() => setReveal(!reveal)} aria-pressed={reveal}>{reveal ? 'Fade the rest' : `+${notInvolved} not involved`}</button>}
+            </div>
             <p className="map-legend" aria-hidden="true">
               <span><svg width="34" height="10"><path d="M2 5H28" className="lg-line" /><path d="M26 1.5 31 5 26 8.5" className="lg-head" /></svg>uses (thicker: more of it)</span>
               {story ? <><span><i className="lg-num">2</i>what passed, in order</span><span><i className="lg-out" />left out, with why</span></> : <span><i className="lg-gold" />needs you, or chosen</span>}
@@ -688,6 +720,24 @@ export function Universe({ project, onList }: { project: Project; onList(): void
             })}
           </svg>
         )}
+        {showRel && light && light.flows.length > 0 && (
+          <svg className="cables relations flows" aria-hidden="true">
+            {light.flows.map((f, i) => {
+              const a = placeOf(f.from);
+              const b = placeOf(f.to);
+              if (!a || !b || a === b) return null;
+              const same = light.flows.slice(0, i).filter((x) => (x.from === f.from && x.to === f.to) || (x.from === f.to && x.to === f.from)).length;
+              const p = straight(a, b, same);
+              return (
+                <g key={i} className={`flow k-${f.kind} ${f.now ? 'now' : ''}`}>
+                  <path d={p.d} markerEnd={`url(#head-${f.now ? 'now' : 'flow'})`} />
+                  <circle cx={p.mx} cy={p.my} r="9" />
+                  <text x={p.mx} y={p.my + 3.5}>{f.n}</text>
+                </g>
+              );
+            })}
+          </svg>
+        )}
         {story && lines.some((l) => l.kind === 'fetch') && plan && (
           <div className={`outside-box ${light?.flows.some((f) => f.now && (f.from === 'outside' || f.to === 'outside')) ? 'spot' : ''}`} style={style(plan.outside)}>Outside the project</div>
         )}
@@ -706,6 +756,14 @@ export function Universe({ project, onList }: { project: Project; onList(): void
           ) : panel === 'about' ? (
             <About project={project} level={level} about={about} beside={beside} rel={rel} tiers={rows} awake={awake} going={going} firstVisit={firstVisit} onTour={() => (setTelling(null), setGoal(null), setTouring(0))} onNoTour={noTour} onGo={go} onProcess={(id) => (setTab('process'), setTelling({ id, at: 0, playing: false }))} onTalk={() => setTab('terminal')} canTalk={project.trusted} />
           ) : (
+            <p className="pane-strip">
+              <b>{level.part.id === '' ? project.name : level.part.label}</b>
+              <span className="clip">{(about?.here.words && plain(about.here.words)) || sizeOf(level.part)}</span>
+              {beside && beside.uses.length > 0 && <span className="ties-mini">uses {beside.uses.slice(0, 3).join(', ')}</span>}
+              {beside && beside.usedBy.length > 0 && <span className="ties-mini">used by {beside.usedBy.slice(0, 3).join(', ')}</span>}
+            </p>
+          )}
+          {panel === 'terminal' && (
             <section key={`c:${level.part.id}`} className="node center-node" data-part={level.part.id} data-center="" data-home="" tabIndex={-1} aria-label={`${hereName}, ${STATE_WORD[state]}, the terminal you are at`} aria-describedby="surroundings">
               <Guard what="This terminal">
                 <Center
@@ -749,35 +807,10 @@ export function Universe({ project, onList }: { project: Project; onList(): void
               onFocus={() => setHover(c.id)}
               onBlur={() => setHover(null)}
             >
-              <PartCard part={c} {...f} links={linkedTo(level, c.id)} onOpen={() => go(c.id)} onGrab={(e) => grab(c.id, e)} ties={tiesOf(c.id)} about={a} used={c.snippet ? about?.usedIn[c.snippet.id] : undefined} tip={tip} news={Boolean(latest && isNews(visit, latest.parts[0]!, latest.at))} now={now} note={light?.notes.get(c.id) ?? null} />
+              <PartCard part={c} {...f} note={light?.notes.get(c.id) ?? pointedNote(c.id)} links={linkedTo(level, c.id)} onOpen={() => go(c.id)} onGrab={(e) => grab(c.id, e)} ties={tiesOf(c.id)} about={a} used={c.snippet ? about?.usedIn[c.snippet.id] : undefined} tip={tip} news={Boolean(latest && isNews(visit, latest.parts[0]!, latest.at))} now={now} />
             </article>
           );
         })}
-        {showRel && rows.aside.length > 0 && !asideShown && (() => {
-          const r = plan.slots[children.findIndex((c) => c.id === rows.aside[0])];
-          return r && <button className="count-chip aside-chip" style={{ left: r.x, top: r.y, maxWidth: r.w }} onClick={() => setAsideOpen(true)}>+{rows.aside.length} on their own<span className="meta">{rows.aside.map(label).slice(0, 3).join(', ')}</span></button>;
-        })()}
-        {showRel && notInvolved > 0 && (
-          <button className="count-chip involved-chip" style={{ left: plan.map.x + plan.map.w - 180, top: plan.map.y + plan.map.h - 30 }} onClick={() => setReveal(!reveal)} aria-pressed={reveal}>{reveal ? 'Fade the rest' : `+${notInvolved} not involved`}</button>
-        )}
-        {showRel && light && light.flows.length > 0 && (
-          <svg className="cables relations flows" aria-hidden="true">
-            {light.flows.map((f, i) => {
-              const a = placeOf(f.from);
-              const b = placeOf(f.to);
-              if (!a || !b || a === b) return null;
-              const same = light.flows.slice(0, i).filter((x) => (x.from === f.from && x.to === f.to) || (x.from === f.to && x.to === f.from)).length;
-              const p = straight(a, b, same);
-              return (
-                <g key={i} className={`flow k-${f.kind} ${f.now ? 'now' : ''}`}>
-                  <path d={p.d} markerEnd={`url(#head-${f.now ? 'now' : 'flow'})`} />
-                  <circle cx={p.mx} cy={p.my} r="9" />
-                  <text x={p.mx} y={p.my + 3.5}>{f.n}</text>
-                </g>
-              );
-            })}
-          </svg>
-        )}
         {pointed && plan && (() => {
           const i = children.findIndex((c) => c.id === pointed);
           const r = plan.slots[i];

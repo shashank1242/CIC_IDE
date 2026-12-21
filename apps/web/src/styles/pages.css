@@ -743,3 +743,20 @@ details.more > div { display: grid; gap: 10px; justify-items: start; padding-top
 .process.on .num { background: var(--accent); color: var(--accent-ink); }
 .process:hover { border-color: var(--blue); }
 .process.on { border-color: var(--accent); }
+.map-counts { position: absolute; right: 0; bottom: 0; display: flex; gap: 8px; }
+.map-counts .count-chip { position: static; }
+.around, .around.asleep { background: var(--panel); }
+.relations.flows { z-index: auto; }
+@container (max-height: 100px) { .around .ties, .around .card-note { display: none; } .around .what { margin-bottom: 0; } }
+.map-head { justify-content: space-between; align-items: flex-start; height: auto; }
+.whereami { display: grid; gap: 3px; justify-items: end; }
+.whereami .meta { font-size: 11px; }
+.wa-row { display: flex; gap: 3px; }
+.whereami button { height: 24px; min-width: 24px; max-width: 76px; padding: 0 6px; border: 1px solid var(--line-2); border-radius: 4px; background: var(--panel); color: var(--text-3); font: 11px/1 var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.whereami button:hover { color: var(--text); border-color: var(--blue); }
+.whereami button.here { border-color: var(--accent); color: var(--text); }
+.pane-strip { flex: none; display: flex; align-items: baseline; gap: 10px; min-width: 0; padding: 8px 14px; border: 1px solid var(--line); border-radius: var(--r-2); background: var(--panel); font-size: var(--t-2); color: var(--text-2); white-space: nowrap; }
+.pane-strip b { font: 500 var(--t-3)/1 var(--mono); color: var(--text); }
+.pane-strip .clip { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.pane-strip .ties-mini { flex: none; color: var(--blue-text); font-size: var(--t-1); }
+.about-list li.proc-row.nested { padding-left: 22px; }

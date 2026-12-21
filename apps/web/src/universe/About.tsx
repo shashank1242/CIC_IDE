@@ -38,6 +38,7 @@ export function About({ project, level, about, beside, rel, tiers, awake, going,
   const used = main.filter((id) => strong.some((r) => r.to === id)).sort((a, b) => weight(b) - weight(a));
   const asking = awake.filter((a) => a.state === 'asking').map((a) => label(a.part));
   const working = awake.filter((a) => a.state === 'working').map((a) => label(a.part));
+  const idle = awake.filter((a) => a.state === 'ready' || a.state === 'starting').map((a) => label(a.part));
   const mine = going.filter((s) => s.rootPart === level.part.id || s.members.some((m) => m.part === level.part.id || m.part.startsWith(`${level.part.id}/`)));
 
   return (
@@ -101,16 +102,18 @@ export function About({ project, level, about, beside, rel, tiers, awake, going,
         <ul className="about-list">
           {origin && asking.length > 0 && <li className="needs"><b>{and(asking)}</b> {asking.length === 1 ? 'needs' : 'need'} you.</li>}
           {origin && working.length > 0 && <li>{and(working)} {working.length === 1 ? 'has an agent' : 'have agents'} at work.</li>}
+          {origin && idle.length > 0 && <li>{and(idle)} {idle.length === 1 ? 'has an agent' : 'have agents'} awake and ready for you.</li>}
           {(origin ? going : mine).map((s) => {
-            const m = s.members.find((x) => x.part === level.part.id);
+            const m = s.members.find((x) => x.part === level.part.id) ?? s.members.find((x) => x.part.startsWith(`${level.part.id}/`) && x.state !== 'left-out');
             return (
-              <li key={s.id} className="proc-row">
+              <li key={s.id} className={`proc-row ${going.some((x) => x.id === s.parent) ? 'nested' : ''}`}>
                 <button className="process" onClick={() => onProcess(s.id)}><span className="num">{s.number}</span><span className="clip">{s.goal}</span></button>
-                {!origin && m && <span className="meta"> {STATE[m.state]}{m.ask ? `: ${cut(m.ask, 90)}` : `: ${cut(m.why, 90)}`}</span>}
+                {!origin && s.rootPart === level.part.id && <span className="meta"> opened it</span>}
+                {!origin && s.rootPart !== level.part.id && m && <span className="meta"> {m.part !== level.part.id ? `${m.part.slice(level.part.id.length + 1)} ` : ''}{STATE[m.state]}{m.ask ? `: ${cut(m.ask, 90)}` : ''}</span>}
               </li>
             );
           })}
-          {(origin ? !going.length && !asking.length && !working.length : !mine.length) && <li className="muted">{origin ? 'Nothing is running. Every agent sleeps until someone gives it work.' : 'None now.'}</li>}
+          {(origin ? !going.length && !awake.length : !mine.length) && <li className="muted">{origin ? 'Nothing is running. Every agent sleeps until someone gives it work.' : 'None now.'}</li>}
         </ul>
       </div>
       <footer className="about-foot">
