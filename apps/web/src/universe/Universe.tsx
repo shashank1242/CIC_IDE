@@ -658,7 +658,7 @@ export function Universe({ project, onList }: { project: Project; onList(): void
           <>Showing what matters for “{goal.text}”: {goal.error ? <span className="bad">{goal.error}</span> : goal.parts === null ? 'ranking the parts…' : `${goal.parts.length} ${goal.parts.length === 1 ? 'part' : 'parts'}, each with why.`} <button className="link" onClick={() => (setGoal(null), setGoalText(''))}>Show everything (Esc)</button></>
         ) : (
           <>
-            <b>{name}</b> holds {inWords(children)}{hub && main.length > 2 ? <>; <b>{label(hub)}</b> is tied to the most ({degree(hub)} others)</> : null}.{' '}
+            <b>{name}</b> holds {inWords(children)}{hub && main.length > 2 && degree(hub) > 0 ? <>; <b>{label(hub)}</b> is tied to the most ({degree(hub)} others)</> : null}.{' '}
             {going.length ? `${going.length === 1 ? 'One process is' : `${going.length} processes are`} running${going.length === 1 ? `: “${going[0]!.goal}”` : going.length > tops.length ? `, ${going.length - tops.length} inside another` : ''}.` : 'Nothing is running.'}{' '}
             {needs.length > 0 && <span className="needs">{needs.join(', ')} {needs.length === 1 ? 'needs' : 'need'} you.</span>}
           </>
