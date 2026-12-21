@@ -63,6 +63,7 @@ export interface CicServer {
   agents: AgentStore;
   team: TeamStore;
   coedit: CoeditService;
+  subtrees: Subtrees;
   /** Run one RPC as a given caller (tests and internal tools); same checks as the WebSocket path. */
   invoke(method: string, params: unknown, scope: Scope): Promise<import('@cic/protocol').ServerMessage>;
   index: IndexService;
@@ -515,6 +516,7 @@ export async function createServer(config: ServerConfig): Promise<CicServer> {
     },
     team,
     coedit,
+    subtrees,
     async close() {
       closing.abort();
       await tidying;

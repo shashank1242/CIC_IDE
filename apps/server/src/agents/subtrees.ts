@@ -58,83 +58,147 @@ const line = (s: string, max = 160) => cut(s.replace(/\s+/g, ' '), max);
 
 // ---------------------------------------------------------------- relevance, without AI
 
+/** Words that say nothing about which part of a project a goal is about. */
 const STOP = new Set(
-  'the and for with that this from into what when where which while have has had are was were will would should could can not but all any its our your their them they then than also just only more most some such each other about over under after before make makes made show shows add adds use uses used get gets set sets new way ways one two does doing done how why who whom whose there here very much many like need needs want wants let lets work works'.split(' '),
+  ('the and for with that this from into what when where which while have has had are was were will would should could can not but all any its our your their ' +
+    'them they then than also just only more most some such each other about over under after before make makes made show shows add adds use uses used get gets ' +
+    'set sets new way ways one two does doing done how why who whom whose there here very much many like need needs want wants let lets work works ' +
+    'speed fast faster slow slower quick quicker fix fixes improve better bug bugs issue issues problem change changes update updates code project projects ' +
+    'thing things stuff whole every everything really still again same instead give gives given take takes keep keeps ' +
+    'to of in on at by is it an as be do if or so up we us me my no')
+    .split(' '),
 );
-/** The words of a text that can say what it is about, each cut to its stem. */
-export function stems(text: string): Set<string> {
-  const out = new Set<string>();
-  for (const w of text.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/)) {
-    if (w.length < 3 || STOP.has(w) || /^\d+$/.test(w)) continue;
-    out.add(stem(w));
+/** File and folder names that every project has, and that say nothing of what is in them. */
+const GENERIC = new Set('index main mod init lib src dist util utils helper helpers misc types package tsconfig readme app apps packages default'.split(' '));
+
+/**
+ * A word cut to its stem, so that index, indexes, indexing and indexer meet, and whole words only: "import" never meets "important",
+ * because nothing is ever cut to a fixed length.
+ */
+export function stem(word: string): string {
+  let w = word.toLowerCase();
+  const cut = (suffix: string, add = '') => {
+    if (!w.endsWith(suffix) || w.length - suffix.length < 3) return false;
+    w = w.slice(0, -suffix.length) + add;
+    return true;
+  };
+  if (/(?:[sxz]|ch|sh)es$/.test(w)) cut('es');
+  else if (w.endsWith('ies')) cut('ies', 'y');
+  else if (w.endsWith('s') && !w.endsWith('ss') && !w.endsWith('us') && !w.endsWith('is')) cut('s');
+  // indexing, indexer, indexed, readiness, settlement, creation…
+  for (const [suffix, add] of [['ations', ''], ['ation', ''], ['ings', ''], ['ing', ''], ['ness', ''], ['ments', ''], ['ment', ''], ['ers', ''], ['er', ''], ['ied', 'y'], ['ed', '']] as const) {
+    if (suffix === 'ed' && w.endsWith('eed')) break;
+    if (cut(suffix, add)) break;
+  }
+  if (w.length > 4 && w.endsWith('e')) w = w.slice(0, -1);
+  if (/([b-df-hj-np-tv-z])\1$/.test(w) && !/(ll|ss|zz)$/.test(w)) w = w.slice(0, -1);
+  if (w.length > 3 && w.endsWith('i')) w = `${w.slice(0, -1)}y`;
+  return w;
+}
+
+/** The words of a text, each with its stem: whole words, split at case changes too (buildIndex is "build" and "index"). */
+export function wordsOf(text: string, skip: Set<string> = STOP): { word: string; stem: string }[] {
+  const out: { word: string; stem: string }[] = [];
+  for (const w of text.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z])([A-Z][a-z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/)) {
+    if (w.length < 2 || skip.has(w) || /^\d/.test(w)) continue;
+    out.push({ word: w, stem: stem(w) });
   }
   return out;
 }
-const stem = (w: string) => w.replace(/(ings|ing|ies|ied|ers|er|ed|es|s)$/, '').slice(0, 6) || w;
+/** Stems of a text. */
+export const stems = (text: string): Set<string> => new Set(wordsOf(text).map((w) => w.stem));
 
 /** Files that are documents or settings rather than code. */
-const META = /\.(md|markdown|txt|rst|json|jsonc|ya?ml|toml|ini|lock|cfg|conf)$/i;
+const META = /\.(md|markdown|txt|rst|json|jsonc|ya?ml|toml|ini|lock|cfg|conf|html?)$/i;
 
-interface Candidate { part: Part; words: string | null; ties: { uses: Tie[]; usedBy: Tie[] } }
+/** The folders and files inside a part, by their own names relative to it ("indexing/", "store.ts"), at most `most`. */
+export function namesIn(part: Pick<Part, 'id' | 'kind'>, files: string[], most = 3000): string[] {
+  if (part.kind === 'file' || part.kind === 'snippet') return [];
+  const prefix = part.kind === 'folder' && part.id ? `${part.id}/` : '';
+  const out = new Set<string>();
+  for (const f of files) {
+    const rel = prefix && f.startsWith(prefix) ? f.slice(prefix.length) : f;
+    const steps = rel.split('/');
+    for (let i = 0; i < steps.length && out.size < most; i++) out.add(i < steps.length - 1 ? `${steps.slice(0, i + 1).join('/')}/` : rel);
+    if (out.size >= most) break;
+  }
+  return [...out];
+}
+
+export interface Candidate { part: Part; words: string | null; ties: { uses: Tie[]; usedBy: Tie[] }; names?: string[] }
 /** `a` and `b` are the same part, or one holds the other. The Origin holds everything, so it is near only itself. */
 const near = (a: string, b: string) => a === b || (a !== '' && b !== '' && (b.startsWith(`${a}/`) || a.startsWith(`${b}/`) || b.startsWith(`${a}#`) || a.startsWith(`${b}#`)));
+/** The last step of a path, as people call it. */
+const last = (p: string) => p.replace(/\/$/, '').slice(p.replace(/\/$/, '').lastIndexOf('/') + 1);
+const listed = (xs: string[]) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`);
+
+/** How much each kind of evidence counts, before the rarity of the matched words. */
+const WEIGHT = { name: 3, purpose: 2.5, inside: 1.5, note: 1.5, work: 1.5 } as const;
 
 /**
- * The parts that matter for a goal, ranked, each with one line saying why: from their names, what they are for, notes and recent
- * work there, and how they are tied to the asking part and to each other. Cheap and the same every time for the same project.
+ * The parts that matter for a goal, ranked, each with one line a person can check: its name, what it is for, the folders and
+ * files in it, notes and recent work there. A word that many parts share counts for less. Ties to the other parts that matter
+ * (and to the asking part) only add weight and a second reason: a part is never chosen for its ties alone. No AI: the same
+ * project and goal give the same answer.
  */
 export function rank(goal: string, from: string, candidates: Candidate[], notes: Note[], recent: { part: string; task: Task }[]): { part: Part; score: number; why: string }[] {
-  const want = stems(goal);
-  const hits = (text: string | null | undefined) => (text ? [...stems(text)].filter((s) => want.has(s)) : []);
-  const scored = candidates.map(({ part, words, ties }) => {
+  const asked = new Map<string, string>();
+  for (const w of wordsOf(goal)) if (!asked.has(w.stem)) asked.set(w.stem, w.word);
+  if (!asked.size) return [];
+  /** The goal's words a text holds: goal stem -> the text's own word. */
+  const found = (text: string | null | undefined, skip?: Set<string>): Map<string, string> => {
+    const m = new Map<string, string>();
+    if (text) for (const w of wordsOf(text, skip)) if (asked.has(w.stem) && !m.has(w.stem)) m.set(w.stem, w.word);
+    return m;
+  };
+  const generic = new Set([...STOP, ...GENERIC]);
+  const meta = (c: Candidate) => c.part.kind === 'file' && META.test(c.part.id);
+  // Rarity: a word found in most parts says little about any of them.
+  const seen = candidates.map((c) => new Set([...found(`${c.part.label} ${meta(c) ? '' : (c.words ?? '')} ${(c.names ?? []).map(last).join(' ')}`, generic).keys()]));
+  const rare = (s: string) => Math.log(1 + candidates.length / (1 + seen.filter((x) => x.has(s)).length));
+  const sum = (m: Map<string, string>) => [...m.keys()].reduce((n, s) => n + rare(s), 0);
+  const goalWord = (m: Map<string, string>) => listed([...m.keys()].map((s) => `"${asked.get(s)}"`));
+
+  const scored = candidates.map((c) => {
+    const { part } = c;
     const reasons: [number, string][] = [];
     let score = 0;
-    // Its own name: what is above it says nothing about it in particular.
-    const named = hits(part.label);
-    if (named.length) {
-      score += 3 * named.length;
-      reasons.push([3, `its name says "${named.join('", "')}"`]);
-    }
+    /** What matched inside it, by name, relative to it; and whether anything about the part itself matched. */
+    const paths: string[] = [];
+    let own = false;
+    const add = (weight: number, m: Map<string, string>, text: () => string) => {
+      if (!m.size) return;
+      if (weight !== WEIGHT.inside) own = true;
+      const n = weight * sum(m);
+      score += n;
+      reasons.push([n, text()]);
+    };
+    // Its own name only: what is above it says nothing about it in particular, and index.ts or src/ say nothing at all.
+    const named = found(part.label, generic);
+    add(WEIGHT.name, named, () => `Its name, ${part.label}, matches ${goalWord(named)}`);
     // Documents and settings describe the whole project in its own words: only their names count.
-    const meta = part.kind === 'file' && META.test(part.id);
-    const purpose = meta ? [] : hits(words);
-    if (purpose.length) {
-      score += 2 * purpose.length;
-      reasons.push([2, `it is for: ${line(words!, 110)}`]);
+    if (!meta(c)) {
+      const purpose = found(c.words);
+      add(WEIGHT.purpose, purpose, () => `Its purpose mentions ${listed([...purpose.values()].map((w) => `"${w}"`))}: ${line(c.words!, 100)}`);
+      const holds = new Map<string, string>();
+      const which: string[] = [];
+      for (const n of [...(c.names ?? []), ...part.inside]) {
+        const f = found(last(n), generic);
+        if (!f.size) continue;
+        // Its shortest name says most: indexing/ rather than indexing/store.ts.
+        if (![...f.keys()].every((s) => holds.has(s)) && !which.some((x) => x.endsWith('/') && n.startsWith(x))) which.push(n);
+        for (const [s, w] of f) if (!holds.has(s)) holds.set(s, w);
+      }
+      add(WEIGHT.inside, holds, () => `It holds ${listed(which.slice(0, 3))}`);
+      paths.push(...which);
     }
-    const inside = meta ? [] : part.inside.filter((n) => hits(n).length).slice(0, 3);
-    if (inside.length) {
-      score += inside.length;
-      reasons.push([1, `it holds ${inside.join(', ')}`]);
-    }
-    const note = notes.find((n) => near(part.id, n.part) && hits(n.text).length);
-    if (note) {
-      score += 1.5;
-      reasons.push([1.5, `a note there says "${line(note.text, 90)}"`]);
-    }
-    const work = recent.find((r) => near(part.id, r.part) && hits(`${r.task.title} ${r.task.summary ?? ''}`).length);
-    if (work) {
-      score += 1.5;
-      reasons.push([1.5, `recent work there: T-${work.task.number} "${line(work.task.title, 70)}"`]);
-    }
-    const uses = ties.usedBy.some((t) => near(t.id, from));
-    const usedBy = ties.uses.some((t) => near(t.id, from));
-    if (score > 0 && (uses || usedBy)) {
-      score += 1;
-      reasons.push([0.5, uses ? 'your part uses it' : 'it uses your part']);
-    }
-    return { part, ties, score, reasons };
+    const note = notes.find((n) => near(part.id, n.part) && found(n.text).size);
+    if (note) add(WEIGHT.note, found(note.text), () => `A note there says "${line(note.text, 90)}"`);
+    const work = recent.find((r) => near(part.id, r.part) && found(r.task.title).size);
+    if (work) add(WEIGHT.work, found(work.task.title), () => `Recent work there: T-${work.task.number} "${line(work.task.title, 70)}"`);
+    return { c, part, score, reasons, paths, own: () => own, support: [] as string[] };
   });
-  // What the strongest ones lean on matters too, even when its words don't say so.
-  const top = scored.filter((s) => s.score > 0).sort((a, b) => b.score - a.score).slice(0, 3);
-  for (const s of scored) {
-    if (s.score > 0 || (s.part.kind === 'file' && META.test(s.part.id))) continue;
-    const by = top.find((t) => t.ties.uses.some((u) => near(u.id, s.part.id)));
-    if (by) {
-      s.score = 0.75;
-      s.reasons.push([0.5, `${name(by.part.id)} uses it`]);
-    }
-  }
+
   // In a small folder, the folder is the pane: what a file in it matches counts for the folder.
   const small = (s: (typeof scored)[number]) => s.part.kind !== 'file' && s.part.files <= SMALL_FOLDER;
   for (const s of [...scored].sort((a, b) => b.part.id.length - a.part.id.length)) {
@@ -142,21 +206,40 @@ export function rank(goal: string, from: string, candidates: Candidate[], notes:
     const holder = scored.filter((o) => o !== s && small(o) && s.part.id.startsWith(`${o.part.id}/`)).sort((a, b) => a.part.id.length - b.part.id.length)[0];
     if (!holder) continue;
     if (s.score > holder.score) {
-      holder.reasons.push([s.score, `${s.reasons.sort((a, b) => b[0] - a[0])[0]?.[1] ?? 'it matters'} (${s.part.label})`]);
+      if (!holder.reasons.length) holder.reasons.push([s.score, `${s.part.label} in it: ${s.reasons.sort((a, b) => b[0] - a[0])[0]![1].replace(/^It/, 'it')}`]);
       holder.score = s.score;
     }
     s.score = 0;
   }
   const kept = scored.filter((s) => s.score > 0);
-  // A larger folder whose own part inside says more is the same answer, less precisely.
-  // And a part inside a folder that matters as much is that folder's business.
+  // A larger folder whose own part inside says more is the same answer, less precisely; a part inside a folder that matters as much
+  // is that folder's business.
+  const only = (s: (typeof kept)[number], o: (typeof kept)[number]) => {
+    const rel = `${o.part.id.slice(s.part.id.length + 1)}/`;
+    return !s.own() && s.paths.every((x) => x.startsWith(rel));
+  };
   const best = kept.filter(
-    (s) => !kept.some((o) => o !== s && ((o.part.id.startsWith(`${s.part.id}/`) && o.score > s.score) || (s.part.id.startsWith(`${o.part.id}/`) && s.score <= o.score))),
+    (s) => !kept.some((o) => o !== s && ((o.part.id.startsWith(`${s.part.id}/`) && o.score > s.score && only(s, o)) || (s.part.id.startsWith(`${o.part.id}/`) && s.score <= o.score))),
   );
+  // Support, never the reason: how it is tied to the asking part and to the other parts that matter.
+  const strongest = Math.max(0, ...best.map((s) => s.score));
+  for (const s of best) {
+    const { uses, usedBy } = s.c.ties;
+    // The tie names the part the code is in, or a part around it: the other part must hold it, not sit inside it.
+    const other = (t: Tie) => best.find((o) => o !== s && !near(o.part.id, s.part.id) && (t.id === o.part.id || t.id.startsWith(`${o.part.id}/`)));
+    const usedByOne = usedBy.map(other).find(Boolean);
+    const usesOne = uses.map(other).find(Boolean);
+    if (from && usedBy.some((t) => near(t.id, from))) s.support.push('your part uses it');
+    else if (from && uses.some((t) => near(t.id, from))) s.support.push('it uses your part');
+    if (usedByOne) s.support.push(`${usedByOne.part.id} uses it`);
+    else if (usesOne) s.support.push(`it uses ${usesOne.part.id}`);
+    s.score += Math.min(s.support.length, 2) * 0.1 * strongest;
+  }
   return best
     .sort((a, b) => b.score - a.score || b.part.snippets - a.part.snippets || (a.part.id < b.part.id ? -1 : 1))
     .map((s) => {
-      const why = s.reasons.sort((a, b) => b[0] - a[0]).slice(0, 2).map((r) => r[1]).join('; ');
+      const main = s.reasons.sort((a, b) => b[0] - a[0]).slice(0, 2).map((r) => r[1]);
+      const why = [...main, ...s.support.slice(0, 1)].join('; ');
       return { part: s.part, score: Math.round(s.score * 100) / 100, why: said(why.charAt(0).toUpperCase() + why.slice(1)) };
     });
 }
@@ -276,7 +359,7 @@ export class Subtrees {
   // ---------------------------------------------------------------- choosing
 
   /** The parts of the project a goal could need: the top two levels, without snippets. */
-  private async candidates(project: Project, tree: PartTree): Promise<Candidate[]> {
+  async candidates(project: Project, tree: PartTree): Promise<Candidate[]> {
     const out: Candidate[] = [];
     const visit = async (id: string, depth: number) => {
       const level = tree.level(id);
@@ -284,7 +367,7 @@ export class Subtrees {
       for (const [i, c] of level.children.entries()) {
         if (c.kind === 'snippet') continue;
         const w = words[i + 1];
-        out.push({ part: c, words: w ? `${w.of ? `${w.of}: ` : ''}${w.words}` : null, ties: tree.ties(c.id) });
+        out.push({ part: c, words: w ? `${w.of ? `${w.of}: ` : ''}${w.words}` : null, ties: tree.ties(c.id), names: namesIn(c, tree.filesIn(c.id).map((f) => f.path)) });
         if (depth < 2 && (c.kind === 'folder' || c.kind === 'group')) await visit(c.id, depth + 1);
       }
     };
