@@ -42,7 +42,7 @@ export function About({ project, level, about, beside, rel, tiers, awake, going,
   const mine = going.filter((s) => s.rootPart === level.part.id || s.members.some((m) => m.part === level.part.id || m.part.startsWith(`${level.part.id}/`)));
 
   return (
-    <section className="node center-node about-panel" data-center="" data-home="" tabIndex={-1} aria-label={origin ? `${project.name} in one minute` : `About ${level.part.label}`}>
+    <section className="node center-node about-panel" data-part={level.part.id} data-center="" data-home="" tabIndex={-1} aria-label={origin ? `${project.name} in one minute` : `About ${level.part.label}`}>
       <div className="about-body">
         {origin ? (
           <>

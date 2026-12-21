@@ -610,9 +610,9 @@ export function Universe({ project, onList }: { project: Project; onList(): void
   };
   const asideIds = new Set(rows.aside);
   const asideShown = asideOpen || (light !== null && rows.aside.some((id) => light.spot.has(id) || light.lit.has(id) || light.out.has(id)));
-  // The terminal comes first only when there is something to see in it: an agent at work, or asking.
+  // The terminal comes first only when there is something to see in it: an agent at work, or asking; a snippet opens on its code.
   const busy = session?.status === 'running' && (state === 'working' || state === 'asking');
-  const panel = touring !== null && stops[touring] ? 'tour' : (tab ?? (story ? 'process' : busy ? 'terminal' : 'about'));
+  const panel = touring !== null && stops[touring] ? 'tour' : (tab ?? (story ? 'process' : busy || level.part.kind === 'snippet' ? 'terminal' : 'about'));
 
   // The one sentence a newcomer reads first: how many parts, which connects to most, what runs, who needs you.
   const main = rows.rows.flat();

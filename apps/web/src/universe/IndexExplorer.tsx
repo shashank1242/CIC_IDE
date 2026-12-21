@@ -52,7 +52,7 @@ export function IndexExplorer({ projectId, onTerminals }: { projectId: string; o
     <div className="explorer">
       <aside className="explorer-side">
         <div className="explorer-top">
-          <div className="row"><button className="btn small" onClick={onTerminals}><Icon name="back" size={14} /> Terminals</button></div>
+          <div className="row"><button className="btn small" onClick={onTerminals}><Icon name="back" size={14} /> Back to the map</button></div>
           <div className="explorer-search">
             <input className="input" type="search" placeholder="Search snippets and files" aria-label="Search snippets and files" value={query} onChange={(e) => setQuery(e.target.value)} />
             <select className="input" aria-label="Kind of snippet" value={kind} onChange={(e) => setKind(e.target.value as SnippetKind | '')}>
