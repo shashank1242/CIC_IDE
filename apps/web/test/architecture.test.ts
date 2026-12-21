@@ -109,3 +109,17 @@ describe('a process told as a story', () => {
     expect(c.out.map((o) => o.part)).toEqual(['packages/mcp']);
   });
 });
+
+describe('calm at rest', () => {
+  it('draws only each part’s strongest one or two ties', async () => {
+    const { quiet } = await import('../src/universe/architecture');
+    const shown = quiet(tidy(rel, t), 2);
+    expect([...shown].every((r) => !r.weak)).toBe(true);
+    for (const id of ids) expect([...shown].filter((r) => r.from === id).length).toBeLessThanOrEqual(2);
+  });
+
+  it('keeps README badges and link targets off the cards', async () => {
+    const { plain } = await import('../src/universe/architecture');
+    expect(plain('[![npm](https://x/y.svg)](https://npm/x) Fast web framework, see [docs](http://d).')).toBe('Fast web framework, see docs.');
+  });
+});

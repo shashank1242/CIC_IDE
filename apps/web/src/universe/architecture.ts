@@ -207,3 +207,6 @@ export function listWords(names: string[], most = 4): string {
   if (rest > 0) return `${shown.join(', ')} and ${rest} more`;
   return `${shown.slice(0, -1).join(', ')} and ${shown.at(-1)}`;
 }
+
+/** Words from a README without its badges, images and link targets: "[![npm](…)](…)" says nothing on a card. */
+export const plain = (s: string): string => s.replace(/!?\[(!\[[^\]]*\]\([^)]*\))?[^\]]*\]\([^)]*\)/g, (m) => (m.startsWith('[') && !m.startsWith('[!') ? m.slice(1, m.indexOf(']')) : '')).replace(/\s+/g, ' ').trim();

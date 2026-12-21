@@ -4,6 +4,7 @@ import { connection, useApp } from '../store';
 import { useAgents } from '../agents/store';
 import { isNews, type Visit } from '../lib/away';
 import { useSnippets } from '../lib/universe';
+import { plain } from './architecture';
 
 /** All work in the project, the open ends first. Follows the records as they change. */
 export function useStrands(projectId: string, proofs: Proof[]): Strand[] {
@@ -98,7 +99,7 @@ export function tipOf(strands: Strand[], visit: Visit, now: number): { strand: S
 
 /** What a part is for, or else what is in it. */
 export const wordsOf = (part: Part, about: About | undefined): string =>
-  about?.words ? `${about.of ? `${about.of}: ` : ''}${about.words}`
+  about?.words && plain(about.words) ? `${about.of ? `${about.of}: ` : ''}${plain(about.words)}`
   // The keys of a settings file say nothing about what it is for.
   : part.kind === 'file' && /\.(json|ya?ml|toml|lock|ini)$/i.test(part.path) ? ''
   : part.inside.filter((n) => n !== 'imports' && !/[<>({]/.test(n)).map((n) => n.replace(/\/$/, '')).join(', ');

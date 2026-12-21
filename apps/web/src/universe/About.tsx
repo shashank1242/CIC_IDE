@@ -1,7 +1,8 @@
 import { cut, type PartAbout, type PartLevel, type Project, type Subtree } from '@cic/protocol';
 import { Icon } from '../ui/Icon';
-import type { Relation, Tiers } from './architecture';
+import { plain, type Relation, type Tiers } from './architecture';
 import { sizeOf } from './PartCard';
+
 
 const and = (xs: string[]) => (xs.length <= 1 ? (xs[0] ?? '') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`);
 const STATE: Record<string, string> = { waiting: 'waits its turn', asked: 'was asked', working: 'at work', answered: 'answered', 'left-out': 'left out' };
@@ -24,7 +25,7 @@ export function About({ project, level, about, rel, tiers, awake, going, firstVi
   canTalk: boolean;
 }) {
   const label = (id: string) => level.children.find((c) => c.id === id)?.label ?? id;
-  const words = (id: string) => about?.children.find((a) => a.part === id)?.words ?? null;
+  const words = (id: string) => plain(about?.children.find((a) => a.part === id)?.words ?? '') || null;
   const origin = level.part.id === '';
   const main = tiers.rows.flat();
   const strong = rel.filter((r) => !r.weak);
