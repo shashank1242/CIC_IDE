@@ -129,7 +129,14 @@ export function mapPlan(children: Pick<Part, 'id'>[], t: Tiers, width: number, h
   const asideW = t.aside.length ? Math.round(Math.min(200, map.w * 0.22)) : 0;
   const mainW = map.w - (asideW ? asideW + 28 : 0);
   // Rows of more than four are wrapped; the legend below the map takes 44px.
-  const rows = t.rows.flatMap((r) => Array.from({ length: Math.ceil(r.length / PER_ROW) }, (_, i) => r.slice(i * PER_ROW, (i + 1) * PER_ROW)));
+  let rows = t.rows.flatMap((r) => Array.from({ length: Math.ceil(r.length / PER_ROW) }, (_, i) => r.slice(i * PER_ROW, (i + 1) * PER_ROW)));
+  // Wrapping must not make rows too thin to read: then the same order goes into a few even rows.
+  const flat = t.rows.flat();
+  const most = Math.max(3, Math.ceil(flat.length / PER_ROW));
+  if (rows.length > most) {
+    const per = Math.ceil(flat.length / most);
+    rows = Array.from({ length: most }, (_, i) => flat.slice(i * per, (i + 1) * per)).filter((r) => r.length);
+  }
   const rowsOf = rows.length || 1;
   const top = map.y + 54;
   const usable = map.h - 54 - 44;

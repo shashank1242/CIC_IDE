@@ -730,3 +730,5 @@ details.more > div { display: grid; gap: 10px; justify-items: start; padding-top
 .relations .head.flow { stroke: var(--blue-text); }
 .relations .head.now { stroke: var(--accent); }
 .lg-num { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--blue-text); font: 600 10px/1 var(--sans); font-style: normal; color: var(--text); }
+.flows .flow:not(.now) { opacity: 0.55; }
+.goal input { height: 28px; }

@@ -117,6 +117,15 @@ export function Universe({ project, onList }: { project: Project; onList(): void
   const rows = useMemo(() => tiers(children, all), [children, all]);
   const rel = useMemo(() => tidy(all, rows), [all, rows]);
   const atRest = useMemo(() => quiet(rel, 2), [rel]);
+  // What the part you are at connects to, among the parts beside it (the level above).
+  const beside = useMemo(() => {
+    if (!above || !level || level.part.id === '') return null;
+    const r = relations(above);
+    const t = tidy(r, tiers(above.children, r));
+    const name = (id: string) => above.children.find((c) => c.id === id)?.label ?? id;
+    const me = level.trail.length ? above.children.find((c) => partHolds(c, level.part.id))?.id : undefined;
+    return me ? { uses: t.filter((x) => x.from === me).map((x) => name(x.to)), usedBy: t.filter((x) => x.to === me).map((x) => name(x.from)) } : null;
+  }, [above, level]);
   const plan = useMemo<MapPlan | null>(() => {
     if (children.length) return mapPlan(children, rows, size.w, size.h);
     const a = arrange(0, size.w, size.h);
@@ -587,8 +596,9 @@ export function Universe({ project, onList }: { project: Project; onList(): void
   const showRel = plan && children.length > 0;
   const asideIds = new Set(rows.aside);
   const asideShown = asideOpen || (light !== null && rows.aside.some((id) => light.spot.has(id) || light.lit.has(id) || light.out.has(id)));
-  const running = session?.status === 'running';
-  const panel = touring !== null && stops[touring] ? 'tour' : (tab ?? (story ? 'process' : running || goal ? (running ? 'terminal' : 'about') : 'about'));
+  // The terminal comes first only when there is something to see in it: an agent at work, or asking.
+  const busy = session?.status === 'running' && (state === 'working' || state === 'asking');
+  const panel = touring !== null && stops[touring] ? 'tour' : (tab ?? (story ? 'process' : busy ? 'terminal' : 'about'));
 
   // The one sentence a newcomer reads first: how many parts, which connects to most, what runs, who needs you.
   const main = rows.rows.flat();
@@ -696,7 +706,7 @@ export function Universe({ project, onList }: { project: Project; onList(): void
           ) : panel === 'process' && story ? (
             <Story root={story} tree={treeOf(story, processes)} lines={lines} at={at} playing={telling!.playing} onAt={(i) => setTelling({ ...telling!, at: i, playing: false })} onPlay={(p) => setTelling({ ...telling!, at: p && at >= lines.length - 1 ? 0 : at, playing: p })} onClose={() => (setTelling(null), setTab(null))} onTalk={() => { setTelling(null); if (story.rootPart !== level.part.id) go(story.rootPart); else setTab('terminal'); }} name={labelOf} />
           ) : panel === 'about' ? (
-            <About project={project} level={level} about={about} rel={rel} tiers={rows} awake={awake} going={going} firstVisit={firstVisit} onTour={() => (setTelling(null), setGoal(null), setTouring(0))} onNoTour={noTour} onGo={go} onProcess={(id) => (setTab('process'), setTelling({ id, at: 0, playing: false }))} onTalk={() => setTab('terminal')} canTalk={project.trusted} />
+            <About project={project} level={level} about={about} beside={beside} rel={rel} tiers={rows} awake={awake} going={going} firstVisit={firstVisit} onTour={() => (setTelling(null), setGoal(null), setTouring(0))} onNoTour={noTour} onGo={go} onProcess={(id) => (setTab('process'), setTelling({ id, at: 0, playing: false }))} onTalk={() => setTab('terminal')} canTalk={project.trusted} />
           ) : (
             <section key={`c:${level.part.id}`} className="node center-node" data-part={level.part.id} data-center="" data-home="" tabIndex={-1} aria-label={`${hereName}, ${STATE_WORD[state]}, the terminal you are at`} aria-describedby="surroundings">
               <Guard what="This terminal">

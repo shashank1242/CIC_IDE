@@ -8,10 +8,12 @@ const and = (xs: string[]) => (xs.length <= 1 ? (xs[0] ?? '') : `${xs.slice(0, -
 const STATE: Record<string, string> = { waiting: 'waits its turn', asked: 'was asked', working: 'at work', answered: 'answered', 'left-out': 'left out' };
 
 /** The project, or the pane you are at, in words: what it is, how its parts relate, what is going on. */
-export function About({ project, level, about, rel, tiers, awake, going, firstVisit, onTour, onNoTour, onGo, onProcess, onTalk, canTalk }: {
+export function About({ project, level, about, beside, rel, tiers, awake, going, firstVisit, onTour, onNoTour, onGo, onProcess, onTalk, canTalk }: {
   project: Project;
   level: PartLevel;
   about: PartAbout | null;
+  /** Among the parts beside it: what it uses and what uses it. */
+  beside: { uses: string[]; usedBy: string[] } | null;
   rel: Relation[];
   tiers: Tiers;
   awake: { part: string; state: string }[];
@@ -77,15 +79,20 @@ export function About({ project, level, about, rel, tiers, awake, going, firstVi
           <>
             <h2>{level.part.label} <span className="meta mono">{level.part.path}</span></h2>
             <p className="about-says">{about?.here.words ?? `It does not say what it is for. ${sizeOf(level.part)}.`}</p>
-            {about && (about.uses.length > 0 || about.usedBy.length > 0) && (
-              <>
-                <h3 className="about-h">What it connects</h3>
-                <ul className="about-list">
-                  {about.uses.length > 0 && <li>It uses <b>{and(about.uses.slice(0, 5).map((t) => t.label))}</b>.</li>}
-                  {about.usedBy.length > 0 && <li><b>{and(about.usedBy.slice(0, 5).map((t) => t.label))}</b> {about.usedBy.length === 1 ? 'uses' : 'use'} it.</li>}
-                </ul>
-              </>
-            )}
+            {(() => {
+              const uses = beside?.uses.length ? beside.uses : (about?.uses ?? []).map((t) => t.label);
+              const usedBy = beside?.usedBy.length ? beside.usedBy : (about?.usedBy ?? []).map((t) => t.label);
+              if (!uses.length && !usedBy.length) return null;
+              return (
+                <>
+                  <h3 className="about-h">What it connects</h3>
+                  <ul className="about-list">
+                    {uses.length > 0 && <li>It uses <b>{and(uses.slice(0, 5))}</b>.</li>}
+                    {usedBy.length > 0 && <li><b>{and(usedBy.slice(0, 5))}</b> {usedBy.length === 1 ? 'uses' : 'use'} it.</li>}
+                  </ul>
+                </>
+              );
+            })()}
             {level.children.length > 0 && <p className="meta">Inside: {level.children.slice(0, 8).map((c) => c.label).join(', ')}{level.children.length > 8 ? ` and ${level.children.length - 8} more` : ''}. {sizeOf(level.part)}.</p>}
           </>
         )}
