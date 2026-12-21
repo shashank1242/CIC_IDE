@@ -52,7 +52,7 @@ export function About({ project, level, about, beside, rel, tiers, awake, going,
               <div className="tour-ask" role="note">
                 <p>New here? CIC can show you around: what each part is and how they fit, a stop at a time.</p>
                 <div className="row">
-                  <button className="btn blue small" onClick={onTour}>Show me around</button>
+                  <button className="btn primary small" onClick={onTour}>Show me around</button>
                   <button className="btn ghost small" onClick={onNoTour}>Not now</button>
                 </div>
               </div>
@@ -119,7 +119,7 @@ export function About({ project, level, about, beside, rel, tiers, awake, going,
       <footer className="about-foot">
         {!firstVisit && origin && <button className="btn ghost small" onClick={onTour}><Icon name="home" size={14} /> Tour (T)</button>}
         <span className="grow" />
-        {canTalk && <button className="btn blue small" onClick={onTalk}>Talk to its agent</button>}
+        {canTalk && <button className="btn primary small" onClick={onTalk}>Talk to its agent</button>}
       </footer>
     </section>
   );

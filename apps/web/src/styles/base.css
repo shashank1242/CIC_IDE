@@ -1,18 +1,21 @@
 /* CIC's look. See DESIGN.md before adding a size, colour or component. */
 :root {
-  /* Surfaces, back to front: black and deep blue, so the panes and what joins them are what you see (theme.ts has the same values) */
-  --well: #06080c;
-  --bg: #06080c;
-  --panel: #0c1220;
-  --raised: #111a2e;
-  --hover: #17223a;
-  --line: #1d2a44;
-  --line-2: #2c3d62;
+  /* Palette share, by area: about 70% black, 20% gold, 10% blue. Surfaces, back to front: neutral black, so the panes and what joins them are what you see (theme.ts has the same values) */
+  --well: #050506;
+  --bg: #070708;
+  --panel: #0f1012;
+  --raised: #16171a;
+  --hover: #1d1f23;
+  --line: #26282d;
+  --line-2: #383b42;
   /* Text: primary, secondary, details. All at least 4.5:1 on every surface above (muted is not for use on --blue-deep). */
-  --text: #e9eef8;
-  --text-2: #b5c0d4;
-  --text-3: #8b97ad;
-  /* Structure: blue. What a pane connects to, the lines between panes, what the tour names */
+  --text: #ecebe7;
+  --text-2: #c2c0b9;
+  --text-3: #98968f;
+  /* Gold carries structure (the lines between panes, what a pane connects to, chips) and the one accent. Blue is only for information moving: flows, working, links */
+  --gold-line: #a8842c;
+  --gold-deep: #3b2e0e;
+  --gold-text: #ecc65a;
   --blue: #3b7bff;
   --blue-deep: #1a3270;
   --blue-text: #6fa0ff;
@@ -94,9 +97,9 @@ code { font-family: var(--mono); font-size: 0.92em; overflow-wrap: anywhere; }
 .btn:hover:not(:disabled) { background: var(--hover); }
 .btn:active:not(:disabled) { translate: 0 1px; scale: 0.985; }
 .btn:disabled { color: var(--text-3); border-color: var(--line); background: transparent; }
-.btn.primary, .btn.blue { background: var(--blue); border-color: transparent; color: var(--bg); font-weight: 500; }
-.btn.primary:hover:not(:disabled), .btn.blue:hover:not(:disabled) { background: var(--blue-hi); }
-.btn.primary:active:not(:disabled), .btn.blue:active:not(:disabled) { background: var(--blue-lo); }
+.btn.primary { background: var(--accent); border-color: transparent; color: var(--accent-ink); font-weight: 500; }
+.btn.primary:hover:not(:disabled) { background: var(--accent-hi); }
+.btn.primary:active:not(:disabled) { background: var(--accent); }
 .btn.primary:disabled { background: var(--raised); color: var(--text-3); border-color: var(--line); }
 .btn.ghost { background: transparent; border-color: transparent; color: var(--text-2); }
 .btn.ghost:hover:not(:disabled) { background: var(--hover); color: var(--text); }

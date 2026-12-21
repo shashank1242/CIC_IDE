@@ -44,7 +44,7 @@ export function Tour({ stops, at, onAt, onEnd, name }: { stops: Stop[]; at: numb
       <footer>
         <span className="meta grow">Arrow keys step through it, Esc ends it, T starts it again.</span>
         <button className="btn ghost small" disabled={at === 0} onClick={() => onAt(at - 1)}>Back</button>
-        <button ref={next} className="btn blue small" onClick={() => (last ? onEnd() : onAt(at + 1))}>{last ? 'Start using the map' : 'Next'}</button>
+        <button ref={next} className="btn primary small" onClick={() => (last ? onEnd() : onAt(at + 1))}>{last ? 'Start using the map' : 'Next'}</button>
       </footer>
     </section>
   );
@@ -117,7 +117,7 @@ export function Story({ root, tree, lines, at, playing, onAt, onPlay, onClose, o
         <button className="btn ghost small" onClick={() => onPlay(!playing)}>{playing ? 'Pause' : at >= lines.length - 1 ? 'Tell it again' : 'Go on telling'}</button>
         <button className="btn ghost small" disabled={at >= lines.length - 1} onClick={() => onAt(at + 1)} aria-label="The next line">Next</button>
         <span className="grow" />
-        <button className="btn blue small" onClick={onTalk}>Talk to {name(root.rootPart)}</button>
+        <button className="btn primary small" onClick={onTalk}>Talk to {name(root.rootPart)}</button>
       </footer>
     </section>
   );
