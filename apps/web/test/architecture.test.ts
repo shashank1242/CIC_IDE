@@ -40,6 +40,8 @@ describe('the map of parts', () => {
     const ring = relations({ children: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] as never, links: [['a', 'b', 50], ['b', 'c', 50], ['c', 'a', 40]] });
     const r = tiers([{ id: 'a' }, { id: 'b' }, { id: 'c' }], ring);
     expect(r.rows.flat().sort()).toEqual(['a', 'b', 'c']);
+    // They use each other: one row, so no arrow has to point up.
+    expect(r.rows).toEqual([expect.arrayContaining(['a', 'b', 'c'])]);
   });
 
   it('places every part without overlap, left of the panel', () => {

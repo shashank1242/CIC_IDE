@@ -713,10 +713,13 @@ export function Universe({ project, onList }: { project: Project; onList(): void
               const a = placeOf(r.from);
               const b = placeOf(r.to);
               if (!a || !b || ((asideIds.has(r.from) || asideIds.has(r.to)) && !asideShown)) return null;
+              // Two parts that use each other: one arrow with a head at each end, drawn downwards.
+              const back = rel.find((x) => x.from === r.to && x.to === r.from);
+              if (back && (a.y > b.y || (a.y === b.y && r.from > r.to))) return null;
               const k = edgeClass(r.from, r.to, r.weak);
               // Only each part's strongest ties at rest, or a large project is a tangle; all of a part's when it is pointed at.
               if (!atRest.has(r) && (k === '' || k === 'weak' || k === 'dim')) return null;
-              return <path key={`${r.from}>${r.to}`} d={arrow(a, b)} className={`rel ${k}`} markerEnd={`url(#head-${k === 'hot' ? 'hot' : k === 'lit' ? 'lit' : k === 'dim' ? 'dim' : 'n'})`} style={{ strokeWidth: r.weak ? 1 : Math.min(3.5, 1 + Math.log10(r.weight)) }} />;
+              return <path key={`${r.from}>${r.to}`} d={arrow(a, b)} className={`rel ${k} ${rows.rows.some((row) => row.includes(r.from) && row.includes(r.to)) ? 'ring' : ''}`} markerEnd={`url(#head-${k === 'hot' ? 'hot' : k === 'lit' ? 'lit' : k === 'dim' ? 'dim' : 'n'})`} markerStart={back ? `url(#head-${k === 'hot' ? 'hot' : k === 'lit' ? 'lit' : k === 'dim' ? 'dim' : 'n'})` : undefined} style={{ strokeWidth: r.weak ? 1 : Math.min(3.5, 1 + Math.log10(r.weight)) }} />;
             })}
           </svg>
         )}

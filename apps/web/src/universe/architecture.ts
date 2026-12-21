@@ -52,17 +52,50 @@ export function tiers(children: Pick<Part, 'id'>[], rel: Relation[]): Tiers {
   const aside = children.map((c) => c.id).filter((id) => !tied.has(id));
   const down = new Map<string, Relation[]>(main.map((id) => [id, []]));
   for (const r of strong) down.get(r.from)?.push(r);
+  // Parts that use each other in a ring share a row (Tarjan): then no arrow has to point up.
+  const ring = new Map<string, number>();
+  {
+    let index = 0;
+    const idx = new Map<string, number>();
+    const low = new Map<string, number>();
+    const stack: string[] = [];
+    const on = new Set<string>();
+    let n = 0;
+    const visit = (v: string) => {
+      idx.set(v, index);
+      low.set(v, index++);
+      stack.push(v);
+      on.add(v);
+      for (const r of down.get(v) ?? []) {
+        if (!idx.has(r.to)) {
+          visit(r.to);
+          low.set(v, Math.min(low.get(v)!, low.get(r.to)!));
+        } else if (on.has(r.to)) low.set(v, Math.min(low.get(v)!, idx.get(r.to)!));
+      }
+      if (low.get(v) === idx.get(v)) {
+        for (let w = stack.pop()!; ; w = stack.pop()!) {
+          on.delete(w);
+          ring.set(w, n);
+          if (w === v) break;
+        }
+        n++;
+      }
+    };
+    for (const id of main) if (!idx.has(id)) visit(id);
+  }
   const height = new Map<string, number>();
-  const onPath = new Set<string>();
+  const byRing = new Map<number, number>();
   const measure = (id: string): number => {
     const known = height.get(id);
     if (known !== undefined) return known;
-    onPath.add(id);
+    const g = ring.get(id)!;
+    const had = byRing.get(g);
+    if (had !== undefined) return had;
+    byRing.set(g, 0);
     let h = 0;
-    // Strongest first, so that a ring is broken where it is weakest.
-    for (const r of down.get(id) ?? []) if (!onPath.has(r.to)) h = Math.max(h, measure(r.to) + 1);
-    onPath.delete(id);
-    height.set(id, h);
+    for (const m of main) if (ring.get(m) === g) for (const r of down.get(m) ?? []) if (ring.get(r.to) !== g) h = Math.max(h, measure(r.to) + 1);
+    byRing.set(g, h);
+    for (const m of main) if (ring.get(m) === g) height.set(m, h);
     return h;
   };
   for (const id of main) measure(id);
