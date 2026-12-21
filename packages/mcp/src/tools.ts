@@ -162,6 +162,63 @@ export const TOOLS: ToolDef[] = [
     render: (r) => `Handed to ${r.toPart || 'the Origin'} (${r.state}).${r.kind === 'work' ? ' Its result will come back to you; carry on with your own work.' : ''}`,
   },
   {
+    name: 'cic_relevant',
+    method: 'agent.relevant',
+    description:
+      'The parts of the project that matter for a goal, ranked, each with one line saying why (from what the parts are for, their ties, notes and recent work). Wakes nobody. Use it to choose the few members of a subtree, and leave the rest out.',
+    input: { goal: z.string().describe('The goal in one sentence'), limit: z.number().int().min(1).max(30).optional().describe('How many parts at most (default 8)') },
+    readOnly: true,
+    render: (r) =>
+      (r.parts.length ? r.parts.map((p: any) => `- ${p.part || 'origin'}  [${p.kind}, agent ${p.agent}] ${p.why}`).join('\n') : 'No part stands out for this goal: do it yourself, or look with cic_parts.') +
+      (r.notChosen ? `\n(${r.notChosen} other parts do not seem to matter.)` : ''),
+  },
+  {
+    name: 'cic_subtree',
+    method: 'agent.subtree',
+    description:
+      'Open a subtree from your pane: wake only the parts the goal needs, each with one ask. Each member gets a short letter with the goal, its ask and its own part, nothing else, and they work at the same time. When all have reported, one merged result is typed into your terminal. Choose members with cic_relevant; fewer is better.',
+    input: {
+      goal: z.string().describe('What the whole process is for, in one sentence'),
+      members: z
+        .array(z.object({ part: z.string().describe('A part id from cic_relevant or cic_parts, or a folder/file path'), ask: z.string().describe('What this part should find out or do') }))
+        .describe('The parts to wake, each with its own ask'),
+    },
+    readOnly: false,
+    render: (r) =>
+      `Opened S-${r.number} (depth ${r.depth}) with ${r.members.filter((m: any) => m.state !== 'left-out').map((m: any) => m.part || 'origin').join(', ')}.` +
+      `${r.members.some((m: any) => m.state === 'left-out') ? ` Left out: ${r.members.filter((m: any) => m.state === 'left-out').map((m: any) => m.part || 'origin').join(', ')}.` : ''}` +
+      ' Their merged result will be typed here; carry on meanwhile.',
+  },
+  {
+    name: 'cic_ask',
+    method: 'agent.ask',
+    description: 'Inside a subtree: ask another part one question and get one answer back, typed into your terminal. The part need not be a member; its agent wakes if it is asleep. Ask instead of reading its code.',
+    input: { part: z.string().describe('The part to ask'), question: z.string().describe('One question') },
+    readOnly: false,
+    render: (r) => `Asked ${r.part || 'the Origin'} (S-${r.subtree}, question ${r.askId}). The answer will be typed here; carry on meanwhile.`,
+  },
+  {
+    name: 'cic_fetch',
+    method: 'agent.fetch',
+    description: 'Inside a subtree: record that you brought in information from outside the project just now (a web page, docs), where from and why. Get it with your own tools first; CIC only records and shows it.',
+    input: {
+      source: z.string().describe('Where it came from: a URL or a document name'),
+      why: z.string().describe('Why it was needed, in one line'),
+      size: z.number().int().min(0).optional().describe('About how many characters you read'),
+    },
+    readOnly: false,
+    render: () => 'Recorded.',
+  },
+  {
+    name: 'cic_report',
+    method: 'agent.report',
+    description:
+      "Report to your subtree in one paragraph: what you found or changed, decisions and why, and what the others need to know. To answer a question from cic_ask, pass its askId instead.",
+    input: { summary: z.string().describe('One paragraph'), askId: z.string().optional().describe('Only when answering a question: its id') },
+    readOnly: false,
+    render: (r) => (r.merged ? `Reported to S-${r.subtree}: everyone has answered, so its root gets the merged result now.` : `Reported to S-${r.subtree}.`),
+  },
+  {
     name: 'cic_build_on',
     method: 'agent.build_on',
     description:

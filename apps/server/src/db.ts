@@ -258,6 +258,42 @@ const MIGRATIONS: string[] = [
    INSERT INTO notes (id, project_id, part, text, by_whom, task_id, created_at, updated_at)
      SELECT lower(hex(randomblob(16))), t.project_id, p.part, t.summary, p.id, t.id, t.updated_at, t.updated_at
      FROM tasks t JOIN panes p ON p.id = t.pane_id WHERE length(t.summary) >= 25;`,
+  // Subtrees: one process wakes only the panes its goal needs, and every message between them is a flow.
+  `CREATE TABLE subtrees (
+     id TEXT PRIMARY KEY,
+     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+     number INTEGER NOT NULL,
+     goal TEXT NOT NULL,
+     root_pane TEXT NOT NULL,
+     root_part TEXT NOT NULL,
+     parent TEXT,
+     depth INTEGER NOT NULL,
+     state TEXT NOT NULL,
+     members TEXT NOT NULL,
+     created_by TEXT NOT NULL,
+     reason TEXT,
+     result TEXT,
+     created_at INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL
+   );
+   CREATE INDEX subtrees_by_project ON subtrees(project_id, created_at);
+   CREATE TABLE subtree_flows (
+     id TEXT PRIMARY KEY,
+     subtree_id TEXT NOT NULL REFERENCES subtrees(id) ON DELETE CASCADE,
+     from_part TEXT NOT NULL,
+     to_part TEXT NOT NULL,
+     kind TEXT NOT NULL,
+     summary TEXT NOT NULL,
+     size INTEGER NOT NULL,
+     source TEXT,
+     text TEXT,
+     from_pane TEXT,
+     to_pane TEXT,
+     pending INTEGER NOT NULL DEFAULT 0,
+     answered INTEGER NOT NULL DEFAULT 0,
+     at INTEGER NOT NULL
+   );
+   CREATE INDEX subtree_flows_by_subtree ON subtree_flows(subtree_id, at);`,
 ];
 
 export type Db = DatabaseSync;

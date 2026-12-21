@@ -11,6 +11,7 @@ export * from './repo.js';
 export * from './parts.js';
 export * from './thread.js';
 export * from './notes.js';
+export * from './subtrees.js';
 
 /** Default daemon port. Override with CIC_PORT. */
 export const DEFAULT_PORT = 7777;

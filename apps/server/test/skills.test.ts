@@ -84,7 +84,7 @@ afterAll(async () => {
 describe('skill library', () => {
   it('ships the built-in CIC skills, enabled by default', async () => {
     const list = (await call('skills.list', { projectId })).result;
-    expect(list.map((s: any) => `${s.name}/${s.scope}`)).toEqual(['cic-graph-navigator/builtin', 'cic-reviewer/builtin', 'cic-verifier/builtin']);
+    expect(list.map((s: any) => `${s.name}/${s.scope}`)).toEqual(['cic-graph-navigator/builtin', 'cic-reviewer/builtin', 'cic-subtrees/builtin', 'cic-verifier/builtin']);
     expect(list.every((s: any) => s.enabled && s.overriddenBy === null)).toBe(true);
   });
 
@@ -108,14 +108,14 @@ describe('skill library', () => {
     const pane = (await call('panes.create', { projectId, agent: 'shell', title: 'S' })).result;
     const agent = { kind: 'agent' as const, paneId: pane.id, projectId };
     const names = ((await server.invoke('agent.skills', {}, agent)) as any).result.map((s: any) => s.name);
-    expect(names.sort()).toEqual(['cic-graph-navigator', 'cic-verifier', 'house-style']);
+    expect(names.sort()).toEqual(['cic-graph-navigator', 'cic-subtrees', 'cic-verifier', 'house-style']);
     expect(await server.invoke('agent.skill', { name: 'cic-verifier' }, agent)).toMatchObject({ ok: true, result: { description: 'Our verifier' } });
     expect(await server.invoke('agent.skill', { name: 'cic-reviewer' }, agent)).toMatchObject({ ok: false, error: { code: 'not_found' } });
 
     // The pane got its skills as a private Claude plugin, never inside the worktree.
     const plugin = path.join(home, 'panes', pane.id, 'cic-skills');
     expect(JSON.parse(fs.readFileSync(path.join(plugin, '.claude-plugin', 'plugin.json'), 'utf8')).name).toBe('cic-skills');
-    expect(fs.readdirSync(path.join(plugin, 'skills')).sort()).toEqual(['cic-graph-navigator', 'cic-verifier', 'house-style']);
+    expect(fs.readdirSync(path.join(plugin, 'skills')).sort()).toEqual(['cic-graph-navigator', 'cic-subtrees', 'cic-verifier', 'house-style']);
     expect(fs.existsSync(path.join(pane.cwd, '.claude'))).toBe(false);
     expect(execFileSync('git', ['status', '--porcelain'], { cwd: pane.cwd }).toString().trim()).toBe('');
 

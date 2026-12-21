@@ -101,4 +101,8 @@ export const Topics = {
   agentMessage: 'agent.message',
   /** payload: { projectId } a note was written, corrected or removed */
   notesChanged: 'notes.changed',
+  /** payload: Subtree (a subtree opened, a member moved on, it finished) */
+  subtreeChanged: 'subtree.changed',
+  /** payload: Flow & { projectId } (something passed between panes of a subtree) */
+  subtreeFlow: 'subtree.flow',
 } as const;

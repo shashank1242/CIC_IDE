@@ -8,6 +8,7 @@ import { CoeditMethods } from './coedit.js';
 import { RepoMethods } from './repo.js';
 import { PartAgentMethods, PartMethods } from './parts.js';
 import { NoteAgentMethods, NoteMethods } from './notes.js';
+import { SubtreeAgentMethods, SubtreeMethods } from './subtrees.js';
 import { IndexStatus, Project, SnippetDetail, SnippetKind, SnippetSummary, SystemInfo } from './models.js';
 
 const ProjectRef = z.object({ projectId: z.string().min(1) });
@@ -142,6 +143,8 @@ export const Methods = {
   ...PartAgentMethods,
   ...NoteMethods,
   ...NoteAgentMethods,
+  ...SubtreeMethods,
+  ...SubtreeAgentMethods,
 } as const;
 
 export type MethodName = keyof typeof Methods;
