@@ -274,7 +274,9 @@ describe('handoffs when things change midway', () => {
     for (const h of sent) void w.call('handoffs.now', { id: h.id });
     for (const h of sent) void w.call('handoffs.now', { id: h.id });
     for (const h of sent) await reaches(h.id, 'delivered');
-    await sleep(500);
+    // Delivered is when CIC typed it; the stand-in writes its log a moment later, slower on a busy machine.
+    await until(() => prompts().filter((p) => /Job \w/.test(p)).length >= 6);
+    await sleep(500); // and nothing comes twice
     expect(prompts().map((p) => /Job (\w)/.exec(p)?.[1])).toEqual(['a', 'b', 'c', 'd', 'e', 'f']);
     expect((await panes()).filter((p) => p.part === 'infra/y.py')).toHaveLength(1);
   }, 30_000);

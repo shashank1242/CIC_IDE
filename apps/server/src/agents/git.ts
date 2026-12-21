@@ -259,7 +259,12 @@ export function worktreeChanges(cwd: string, baseRef: string): Promise<WorktreeC
   return withIndex(cwd, async (run, index) => {
     const own = (await git(cwd, ['rev-parse', '--git-path', 'index'])).stdout.trim();
     try {
-      fs.copyFileSync(path.resolve(cwd, own), index); // keeps git's record of unchanged files: much faster
+      const from = path.resolve(cwd, own);
+      fs.copyFileSync(from, index); // keeps git's record of unchanged files: much faster
+      // and its time, which git needs: a file written in the same second as the index, at the same size, is only
+      // re-read when git sees it as no older than the index. A fresh copy is newer, and such an edit would go unseen.
+      const { atime, mtime } = fs.statSync(from);
+      fs.utimesSync(index, atime, mtime);
     } catch {
       await run(['read-tree', 'HEAD']);
     }
