@@ -30,6 +30,12 @@ describe('the map of parts', () => {
     expect(t.aside).toEqual(['.github', '//files']);
   });
 
+  // A new project has no code that ties its parts together yet: its parts are the map, not a chip beside an empty one.
+  it('shows a project whose parts use nothing of each other as one row', () => {
+    const fresh = tiers([{ id: 'engine' }, { id: 'learner' }, { id: 'web' }], []);
+    expect(fresh).toEqual({ rows: [['engine', 'learner', 'web']], aside: [] });
+  });
+
   it('drops faint arrows that point back up', () => {
     const shown = tidy(rel, t);
     expect(shown.find((r) => r.from === 'packages/indexer' && r.to === 'apps/web')).toBeUndefined();

@@ -130,6 +130,8 @@ export function tiers(children: Pick<Part, 'id'>[], rel: Relation[]): Tiers {
     out.slice(1, last).forEach((r, i) => middle[Math.floor((i * (MAX_ROWS - 2)) / (last - 1))]!.push(...r));
     out = [out[0]!, ...middle.filter((r) => r.length), out[last]!];
   }
+  // Nothing is tied yet (a new project): then the parts are the map, in one row, not a chip beside an empty map.
+  if (!out.length) return { rows: aside.length ? [aside] : [], aside: [] };
   return { rows: out, aside };
 }
 
