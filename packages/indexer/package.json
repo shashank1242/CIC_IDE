@@ -20,7 +20,7 @@
   "dependencies": {
     "graphology": "^0.26.0",
     "graphology-communities-louvain": "^2.0.2",
-    "web-tree-sitter": "0.27.2"
+    "web-tree-sitter": "0.27.3"
   },
   "devDependencies": {
     "graphology-types": "^0.24.8"
